@@ -37,6 +37,7 @@
 | `scripts/schema-baseline/v43_grant_rehearsal.sh` | Developer tool, local only: rebuilds production's real **grant** state (Supabase roles, grants, both default ACLs) and rehearses v43 apply / re-apply / wrong sha / rollback / guards / lock timeout. Step D's rehearsal can't do that, because its dump has no privileges. |
 | `scripts/schema-baseline/v44_rehearsal.sh` | Developer tool, local only: production's post-v43 state (owner, grants, default ACLs), then v44 apply / seeds / a flipped switch surviving a re-apply / wrong sha / rollback / guards / applying while `orders`, `users` and `admins` are exclusively locked. |
 | `scripts/schema-baseline/v45_rehearsal.sh` | Developer tool, local only: production's post-v44 state (its baseline must hash to v45's BEFORE) plus one admin, then v45 apply / readiness / every `admins_totp_check` and recovery-code rule / a re-apply with MFA data present / wrong sha / cascade / rollback / guards / locks (applies while other busy tables are exclusively locked; gives up cleanly after `lock_timeout` while `admins` is in use). |
+| `scripts/schema-baseline/v46_rehearsal.sh` | Developer tool, local only: production's post-v45 state (its baseline must hash to v46's BEFORE) plus a return made under the old flow, then v46 apply (the old row untouched, new columns at their defaults) / readiness / every `return_requests_policy_check` rule / a re-apply / wrong sha / rollback (rows kept) / guards / locks (applies while other busy tables are exclusively locked; gives up cleanly after `lock_timeout` while `return_requests` is in use). |
 | `scripts/schema-baseline/production_schema_baseline.sql` | The committed baseline. After a migration PR, it is the **expected production schema after** the migration. |
 | `scripts/schema-baseline/baseline_to_restorable.py` | Developer tool: builds a local prod-shaped database from the baseline (§4). |
 | `schema-baseline-input/vNN/` (git-ignored) | Step working folder. **Schema dumps only, never table data.** |
@@ -160,6 +161,12 @@ A step therefore shows a container's output when it finishes, not live. If the m
 
 **If step E fails:** stop. Don't deploy code that depends on the change. Report the output, then decide (§7).
 
+**v46: the check after step E.** Run `R-RlsReadiness.ps1 -BackendRole postgres` (**without** `-PostV43`). v46 adds no table, so it should show the same as after v45:
+- `summary|tables=69|exempt=69|not_exempt=0|rls_enabled=69|tables_with_anon_or_auth_privs=0` and `verdict|OK`;
+- the `return_requests` row unchanged from before.
+
+Then the advisor: no ERROR or WARN, and INFO `rls_enabled_no_policy` on **69** tables (expected). v46 takes an ACCESS EXCLUSIVE lock on `return_requests` for the rest of its transaction (milliseconds in the rehearsal). If a customer is making a return at that moment, step D can fail with a lock timeout after 5 s and change nothing; just run step D again. The backend (PR G2) picks the new columns up within a minute of step E, with no restart; the admin panel's list and edit views show them after the next restart (the custom actions and the evidence on a return's page work either way).
+
 **v45: the check after step E.** Run `R-RlsReadiness.ps1 -BackendRole postgres` (**without** `-PostV43`). It should show:
 - `summary|tables=69|exempt=69|not_exempt=0|rls_enabled=69|tables_with_anon_or_auth_privs=0` and `verdict|OK`;
 - `table|admin_mfa_recovery_codes|postgres|t|f|t|t|0|0`, and the `admins` row unchanged from before.
@@ -263,6 +270,7 @@ Then revert the migration PR, so the committed baseline matches production again
 
 | v44 | #85 (merged `aae101a`) | **Applied 2026-11-21 14:17 SAST by the founder**; steps A–E and the v44 readiness check passed, verified 14:19 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/85#issuecomment-7063019801); [second review](https://github.com/VuyoMakasana/Flash-App/pull/85#issuecomment-7062314292)) | `689f03b4…5cf113` | `83a42d48…f9ceb001` (77,854 bytes, 68 tables) | `332926f437bf11a68f36b59810ff1f9881b1e6808ebffebfba22c6332c74d68c` = file sha; ledger `applied_at 2026-11-21 12:17:31 UTC` |
 | v45 | #92 (merged `1f36637`) | **Applied 2026-11-24 01:35 SAST by the founder**, outside the 06:45–19:45 awake window by founder decision (no traffic; `admins` lock only). Steps A–E and the v45 readiness check passed, verified 01:39 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7117592795); [second review](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7116188335)) | `83a42d48…f9ceb001` | `aefbc6af…ce91ccd9` (79,132 bytes, 69 tables) | `5b341cf5c1a9abcbffc6c831c31becc490764f5856a8ea6546395be9ac841d04` = file sha; ledger `applied_at 2026-11-23 23:35:27 UTC` |
+| v46 | (this PR, #108) | *pending: second review, then the founder runs A–E plus the v46 check (§5)* | `aefbc6af…ce91ccd9` | `be7b8ef2…2029d59` (80,115 bytes, 69 tables) | *pending* (file `aa70505e…be7cc83`) |
 
 **v44 details (from the step E record):**
 - **Backup (step B):** `flash_public_20261121_140851_pre-v44.dump`, sha256 `94563bd59daf5f30e690fe7a72a17317202c3740f038d685ee466a78e717de30`, verified by step C.

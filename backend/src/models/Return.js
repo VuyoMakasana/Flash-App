@@ -1,5 +1,18 @@
 const BaseModel = require("./BaseModel");
 const RefundService = require("../services/refundService");
+// PR G2 (#108): the Terms Part B returns flow (v46), next to the pre-v46 one.
+const policy = require("../services/returnPolicy");
+// Called through the module object, so tests can replace it.
+const returnsSchema = require("../services/returnsSchema");
+
+function clientError(message, status = 400, code = undefined) {
+  const err = new Error(message);
+  err.status = status;
+  if (code) err.code = code;
+  return err;
+}
+
+const toBool = (v) => v === true || v === "true" || v === "1" || v === 1;
 
 // Flat single-store return fee. Flash currently has exactly one physical
 // store/warehouse (FLASH_STORE_LOCATION, orderController.js) — there is no
@@ -285,6 +298,12 @@ class Return extends BaseModel {
     }
 
     const ret = returnResult.rows[0];
+    // PR G2 (#108): a return made under the Terms Part B flow is decided with
+    // decideAfterInspection (its refund follows B4, through adminRefund), never
+    // with this pre-v46 path.
+    if (ret.return_type) {
+      throw clientError("Use 'Decide after inspection' for this return.", 409);
+    }
     if (ret.status !== "approved") {
       throw new Error("Return request is not awaiting final review");
     }
@@ -305,6 +324,301 @@ class Return extends BaseModel {
     );
 
     return { returnId, status: "refunded", refund };
+  }
+
+  // ── PR G2 (#108): the Terms Part B flow (needs v46) ────────────────────
+  //
+  // The order a return is about, with the Part B time windows worked out in
+  // Postgres (interval arithmetic handles month ends). Shared by the options
+  // quote and the request.
+  static async loadOrderForReturn(db, orderId, userId) {
+    const r = await db.query(
+      `SELECT o.id, o.user_id, o.status, o.delivered_at, o.delivery_fee,
+              o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng,
+              (NOW() <= o.delivered_at + INTERVAL '7 days')   AS change_of_mind_open,
+              (NOW() <= o.delivered_at + INTERVAL '6 months') AS claim_open,
+              (NOW() <= o.delivered_at + INTERVAL '48 hours') AS reported_soon,
+              o.delivered_at + INTERVAL '7 days'   AS change_of_mind_deadline,
+              o.delivered_at + INTERVAL '6 months' AS claim_deadline
+       FROM orders o WHERE o.id = $1`,
+      [orderId],
+    );
+    if (!r.rows.length) throw clientError("Order not found", 404);
+    const order = r.rows[0];
+    if (String(order.user_id) !== String(userId)) throw clientError("Not your order", 403);
+    if (!["delivered", "completed"].includes(order.status)) throw clientError("Can only return delivered orders");
+    if (!order.delivered_at) throw clientError("Return eligibility cannot be verified for this order");
+    return order;
+  }
+
+  static async loadOrderItems(db, orderId) {
+    const r = await db.query(
+      `SELECT oi.id, oi.quantity, oi.unit_price, oi.product_name, oi.size, fi.category
+       FROM order_items oi
+       LEFT JOIN flash_inventory fi ON fi.id::text = oi.product_id
+       WHERE oi.order_id = $1`,
+      [orderId],
+    );
+    return r.rows;
+  }
+
+  // The collection fee for a change of mind: the same calculation as the
+  // delivery fee (Order.calculateDeliveryFee), for the trip between the store
+  // and the customer's delivery address.
+  static distanceFee(order) {
+    const Order = require("./Order");
+    return Order.calculateDeliveryFee({
+      pickupLat: order.pickup_lat, pickupLng: order.pickup_lng,
+      dropoffLat: order.dropoff_lat, dropoffLng: order.dropoff_lng,
+    });
+  }
+
+  // What the app shows before the customer confirms (B5 step 3): for each
+  // return reason, whether it's open, until when, what can be asked for,
+  // whether photos are needed, and the collection fee; and the items with
+  // their B3 status. Read-only.
+  static async getReturnOptions(orderId, userId) {
+    const order = await this.loadOrderForReturn(this, orderId, userId);
+    const available = await returnsSchema.hasReturnsPolicyColumns();
+    const existing = await this.query(
+      `SELECT id, status FROM return_requests WHERE order_id = $1`,
+      [orderId],
+    );
+    const items = await this.loadOrderItems(this, orderId);
+    const distanceFee = this.distanceFee(order);
+    const windows = {
+      changeOfMindOpen: order.change_of_mind_open,
+      claimOpen: order.claim_open,
+      reportedSoon: order.reported_soon,
+    };
+
+    const types = {};
+    for (const type of policy.RETURN_TYPES) {
+      const e = policy.eligibility(type, windows);
+      types[type] = {
+        allowed: e.allowed,
+        reason: e.reason || null,
+        reportedLate: Boolean(e.reportedLate),
+        deadline: type === "change_of_mind" ? order.change_of_mind_deadline : order.claim_deadline,
+        collectionFee: policy.collectionFeeFor(type, distanceFee),
+        resolutions: policy.RESOLUTIONS_BY_TYPE[type],
+        photosRequired: policy.PHOTOS_REQUIRED[type],
+        deliveryFeeRefunded: type !== "change_of_mind",
+      };
+    }
+
+    return {
+      available,
+      alreadyRequested: existing.rows.length ? { returnId: existing.rows[0].id, status: existing.rows[0].status } : null,
+      deliveredAt: order.delivered_at,
+      deliveryFee: parseFloat(order.delivery_fee || 0),
+      maxPhotos: policy.MAX_PHOTOS,
+      types,
+      items: items.map((it) => {
+        const h = policy.hygieneFor(it);
+        return {
+          order_item_id: it.id,
+          product_name: it.product_name,
+          size: it.size,
+          quantity: it.quantity,
+          unit_price: parseFloat(it.unit_price),
+          changeOfMindExcluded: h.excluded,
+          conditionNote: h.note,
+        };
+      }),
+    };
+  }
+
+  // A return under Terms Part B. Photos are uploaded by the caller first; their
+  // private storage ids arrive in photoKeys ([{ publicId, resourceType }]).
+  static async requestReturnV46(orderId, userId, input, photoKeys = [], io = null) {
+    const type = String(input.return_type || "");
+    if (!policy.RETURN_TYPES.includes(type)) throw clientError("Choose why you're returning the item.");
+    const resolution = type === "change_of_mind" ? "refund" : String(input.resolution || "");
+    if (!policy.resolutionAllowed(type, resolution)) {
+      throw clientError(`For this reason you can ask for: ${policy.RESOLUTIONS_BY_TYPE[type].join(", ")}.`);
+    }
+    if (policy.PHOTOS_REQUIRED[type] && photoKeys.length < 1) {
+      throw clientError("Add at least one clear photo of the item.");
+    }
+    if (photoKeys.length > policy.MAX_PHOTOS) throw clientError(`Add at most ${policy.MAX_PHOTOS} photos.`);
+    const conditionsConfirmed = toBool(input.conditions_confirmed);
+    if (type === "change_of_mind" && !conditionsConfirmed) {
+      throw clientError("Confirm the items are unworn, unwashed, with tags and in their packaging.");
+    }
+
+    return await this.transaction(async (client) => {
+      const order = await this.loadOrderForReturn(client, orderId, userId);
+      const e = policy.eligibility(type, {
+        changeOfMindOpen: order.change_of_mind_open,
+        claimOpen: order.claim_open,
+        reportedSoon: order.reported_soon,
+      });
+      if (!e.allowed) throw clientError(e.reason);
+
+      const items = Array.isArray(input.items) ? input.items : [];
+      if (!items.length) throw clientError("At least one item must be selected for return");
+      const owned = new Map((await this.loadOrderItems(client, orderId)).map((r) => [r.id, r]));
+
+      let itemsSubtotal = 0;
+      const lineItems = [];
+      for (const { order_item_id, quantity_returned } of items) {
+        const it = owned.get(order_item_id);
+        if (!it) throw clientError("One or more selected items do not belong to this order");
+        const qty = parseInt(quantity_returned, 10);
+        if (!Number.isInteger(qty) || qty <= 0) throw clientError("Quantity returned must be a positive whole number");
+        if (qty > it.quantity) throw clientError("Cannot return more than the originally purchased quantity");
+        if (type === "change_of_mind" && policy.hygieneFor(it).excluded) {
+          throw clientError(
+            `${it.product_name} can't be returned for a change of mind (for hygiene reasons). `
+            + "Report it as wrong or faulty if that applies.",
+          );
+        }
+        const unitPrice = parseFloat(it.unit_price);
+        const lineRefund = Math.round(unitPrice * qty * 100) / 100;
+        itemsSubtotal += lineRefund;
+        lineItems.push({ order_item_id, quantity_returned: qty, unit_price: unitPrice, lineRefund });
+      }
+      itemsSubtotal = Math.round(itemsSubtotal * 100) / 100;
+
+      const collectionFee = policy.collectionFeeFor(type, this.distanceFee(order));
+      if (type === "change_of_mind" && itemsSubtotal <= collectionFee) {
+        throw clientError(`Selected items must total more than the R${collectionFee.toFixed(2)} collection fee.`);
+      }
+      const refundAmount = policy.refundAmountFor({
+        type, resolution, itemsSubtotal, deliveryFee: order.delivery_fee, collectionFee,
+      });
+
+      const result = await client.query(
+        `INSERT INTO return_requests
+           (order_id, user_id, reason, fee_amount, refund_amount, return_type, resolution, photo_keys, conditions_confirmed)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+         ON CONFLICT (order_id) DO NOTHING RETURNING *`,
+        [orderId, userId, input.reason ? String(input.reason).slice(0, 1000) : null, collectionFee, refundAmount,
+          type, resolution, JSON.stringify(photoKeys), conditionsConfirmed],
+      );
+      if (!result.rows.length) throw clientError("Return already requested", 409);
+      const returnRow = result.rows[0];
+
+      for (const line of lineItems) {
+        await client.query(
+          `INSERT INTO return_request_items (return_id, order_item_id, quantity_returned, unit_price, line_refund_amount)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [returnRow.id, line.order_item_id, line.quantity_returned, line.unit_price, line.lineRefund],
+        );
+      }
+
+      if (io) {
+        io.to(`user:${userId}`).emit("return_requested", {
+          returnId: returnRow.id, orderId, returnType: type, feeAmount: collectionFee, refundAmount,
+        });
+      }
+      return { ...returnRow, items: lineItems, reportedLate: Boolean(e.reportedLate) };
+    });
+  }
+
+  // B5 steps 5-6: after the item is back at the store and inspected, an admin
+  // approves or rejects the return. Approving does what the customer asked
+  // for: a refund through RefundService.adminRefund (capped at what's left of
+  // what was paid, a payment_refunds row, the 3-failure alert), or a
+  // replacement / repair (arranged by the team; no money moves). The return
+  // is claimed ('refunding') under a row lock first, so two admins can never
+  // refund the same return twice.
+  static async decideAfterInspection(returnId, { decision, notes, adminId }) {
+    if (!["approve", "reject"].includes(decision)) throw clientError("Choose approve or reject.");
+    const text = String(notes ?? "").trim().slice(0, 1000);
+    if (decision === "reject" && !text) throw clientError("Type why the return is rejected; the customer is told.");
+    if (!(await returnsSchema.hasReturnsPolicyColumns())) {
+      throw clientError("The new returns policy isn't active yet (migration v46).", 409);
+    }
+
+    const claimed = await this.transaction(async (client) => {
+      const r = await client.query(
+        `SELECT rr.*, ro.status AS return_order_status
+         FROM return_requests rr
+         LEFT JOIN orders ro ON ro.id = rr.return_order_id
+         WHERE rr.id = $1
+         FOR UPDATE OF rr`,
+        [returnId],
+      );
+      if (!r.rows.length) throw clientError("Return not found", 404);
+      const ret = r.rows[0];
+      if (!ret.return_type) {
+        throw clientError("This return was made under the old flow; use Finalize refund or Reject.", 409);
+      }
+      if (ret.status !== "approved") throw clientError("This return isn't waiting for an inspection decision.", 409);
+      if (ret.return_order_status !== "completed") {
+        throw clientError("The item hasn't been collected and brought back yet.", 409);
+      }
+
+      let next;
+      if (decision === "reject") next = "rejected";
+      else if (ret.resolution === "refund") next = "refunding";
+      else if (ret.resolution === "replacement") next = "replacement_approved";
+      else next = "repair_approved";
+
+      const updated = await client.query(
+        `UPDATE return_requests
+         SET status = $2::text,
+             inspection_notes = $3::text, inspected_at = NOW(), inspected_by = $4::uuid,
+             rejected_at = CASE WHEN $2::text = 'rejected' THEN NOW() ELSE rejected_at END,
+             rejected_by = CASE WHEN $2::text = 'rejected' THEN $4::uuid ELSE rejected_by END,
+             rejection_reason = CASE WHEN $2::text = 'rejected' THEN $3::text ELSE rejection_reason END,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [returnId, next, text || null, adminId || null],
+      );
+      return updated.rows[0];
+    });
+
+    if (claimed.status !== "refunding") {
+      await this.notifyCustomer(claimed);
+      return { returnId, status: claimed.status, returnRequest: claimed };
+    }
+
+    let refund;
+    try {
+      refund = await RefundService.adminRefund(claimed.order_id, {
+        amount: String(claimed.refund_amount),
+        reason: `Return (${claimed.return_type}) approved after inspection${text ? `: ${text}` : ""}`,
+        adminId,
+      });
+    } catch (err) {
+      // Paystack accepted it but saving failed: the money is going back, so
+      // the return is refunded; the admin sees the warning. Otherwise release
+      // the claim so the decision can be made again.
+      const status = err.code === "REFUND_ACCEPTED_NOT_SAVED" ? "refunded" : "approved";
+      await this.query(
+        `UPDATE return_requests SET status = $2::text, updated_at = NOW() WHERE id = $1 AND status = 'refunding'`,
+        [returnId, status],
+      );
+      throw err;
+    }
+    const done = await this.query(
+      `UPDATE return_requests SET status = 'refunded', updated_at = NOW() WHERE id = $1 RETURNING *`,
+      [returnId],
+    );
+    await this.notifyCustomer(done.rows[0]);
+    return { returnId, status: "refunded", refund, returnRequest: done.rows[0] };
+  }
+
+  // B5 step 5: the customer is told the outcome in the app (push; best effort).
+  static async notifyCustomer(ret) {
+    const messages = {
+      refunded: "Your return was approved after inspection. Your refund has been started.",
+      replacement_approved: "Your return was approved. We'll be in touch to arrange your replacement.",
+      repair_approved: "Your return was approved. We'll be in touch to arrange the repair.",
+      rejected: `Your return wasn't approved after inspection${ret.rejection_reason ? `: ${ret.rejection_reason}` : "."}`,
+    };
+    const body = messages[ret.status];
+    if (!body) return;
+    try {
+      const { notifyUserReturnUpdate } = require("../services/notificationService");
+      await notifyUserReturnUpdate(ret.user_id, ret.order_id, ret.status, body);
+    } catch (err) {
+      console.warn("[Return] could not notify the customer:", err.message);
+    }
   }
 
   // There is no admin dashboard/app anywhere in this codebase — this is

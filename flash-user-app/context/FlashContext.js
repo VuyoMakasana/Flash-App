@@ -351,9 +351,30 @@ export const FlashProvider = ({ children }) => {
     }
   }, []);
 
-  const requestReturn = useCallback(async (orderId, items, reason) => {
-    await api.orders.return(orderId, { items, reason });
+  // PR G2 (#108): a return under the Terms, Part B. Sent as multipart so the
+  // evidence photos (local image URIs from expo-image-picker) travel with it;
+  // items go as a JSON string (the backend parses it). Returns the server's
+  // return request (its refund_amount is the amount that counts).
+  const requestReturn = useCallback(async (orderId, {
+    returnType, resolution, items, reason, conditionsConfirmed, photos = [],
+  }) => {
+    const form = new FormData();
+    form.append('return_type', returnType);
+    if (resolution) form.append('resolution', resolution);
+    form.append('items', JSON.stringify(items));
+    if (reason) form.append('reason', reason);
+    form.append('conditions_confirmed', conditionsConfirmed ? 'true' : 'false');
+    photos.forEach((p, i) => {
+      const isPng = (p.mimeType || '').toLowerCase() === 'image/png';
+      form.append('photos', {
+        uri: p.uri,
+        name: `return-${i + 1}.${isPng ? 'png' : 'jpg'}`,
+        type: isPng ? 'image/png' : 'image/jpeg',
+      });
+    });
+    const data = await api.orders.returnWithPhotos(orderId, form);
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, return_requested: true } : o));
+    return data.returnRequest;
   }, []);
 
   // ── Context value ─────────────────────────────────────────────────────────

@@ -12,6 +12,14 @@
 > verified from the source (runtime env values, device behaviour, production
 > data), it says so explicitly.
 
+> **Status update, 2026-11-28, later (PR G2, returns per Terms Part B, #108).**
+> - **PR #107 (G1) is merged.**
+> - **G2:** returns follow the live Terms, Part B (FI-102): open at delivery; change of mind within 7 days with a distance-based collection fee shown before confirming; wrong / damaged with photos and no fee; faulty up to 6 months; B3 for change of mind only; an admin decides after inspection; refunds through `RefundService.adminRefund`.
+> - **Migration v46** (`return_requests`: seven columns and one CHECK). Written, rehearsed, **not applied**: the founder applies it with steps A–E after the second review. The backend works before and after it (runtime check, `services/returnsSchema.js`).
+> - **App:** new return screen with photos (`expo-image-picker`, founder-approved); ships with the TestFlight build (FI-152).
+> - **Known limits:** FI-148 to FI-152; FI-103 (cash) and FI-108 (collection orders skip the state machine) still open.
+> - **Next, by the plan:** G3 (consent), F (Apple token revocation), G4 (admin MFA).
+
 > **Status update, 2026-11-28 (PR G1, money correctness, #106).**
 > - **PR #105 (PR E) is merged.** The founder decided the app must match the live Terms, Returns and Privacy pages; the plan for G1–G4 and F is `docs/TERMS_ALIGNMENT_PLAN.md`.
 > - **G1:**
@@ -233,7 +241,7 @@ AdminJS is mounted inside the same Express process at `/admin-panel` (`adminPane
 |---|---|---|
 | `drivers` | approve / reject | `Admin.updateDriverStatus`. Generic new/edit also enabled; `status` is hidden from the edit form (`:984`). |
 | `orders` | accept / reject / mark ready | State-machine functions above. Generic edit, new and delete are disabled. |
-| `return_requests` | approve / reject / finalize refund | `Return.approveReturn` / `rejectReturn` / `finalizeRefund`. Finalize issues a real Paystack refund. |
+| `return_requests` | approve collection / reject / finalize refund (pre-v46 returns) / **decide after inspection** (Part B returns, #108) | `Return.approveReturn` / `rejectReturn` / `finalizeRefund` / `decideAfterInspection` (`adminReturnActions.js`). Finalize issues a real Paystack refund; a Part B approval refunds through `RefundService.adminRefund` (or records a replacement / repair). The return's page shows its reason, remedy, late flag and signed photo links. |
 | `sos_alerts`, `chat_reports` | acknowledge / resolve | `SosAlert.acknowledge`, `ChatReport.resolve` |
 | `flash_inventory` | **generic new/edit** + deactivate | Hooks run `nullifyEmptyNonTextFields` → `validateInventoryPrices` → `clearInventoryCacheAfter`. `store_id` is an editable plain-text field (its reference is suppressed, `:1760`). `stock_by_size` is unvalidated (N-15). |
 | `stores` | approve / reject / suspend / reactivate, plus generic edit of details | `StoreOnboardingService.approve` (7-day invite token + welcome email), `.reject`, `Store.suspend`, `Store.reactivate`, gated by `STORE_STATUS_TRANSITIONS`. Status and review columns are hidden from edit. |

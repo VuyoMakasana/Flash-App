@@ -230,11 +230,33 @@ async function saveDriverPushToken(driverId, pushToken) {
   );
 }
 
+// PR G2 (#108), Terms B5 step 5: the customer hears the outcome of their
+// return in the app. Best effort, like every helper above.
+async function notifyUserReturnUpdate(userId, orderId, status, body) {
+  try {
+    const result = await db.query(
+      `SELECT push_token FROM users WHERE id = $1 AND push_token IS NOT NULL`,
+      [userId],
+    );
+    if (!result.rows.length) return;
+    const pushResult = await sendPushNotification({
+      tokens: [result.rows[0].push_token],
+      title: "Flash Return Update",
+      body,
+      data: { orderId, status, type: "return_update" },
+    });
+    reportPushFailure(pushResult, { orderId, userId, status, notificationType: "return_update" });
+  } catch (err) {
+    console.error("[PushNotification] notifyUserReturnUpdate error:", err.message);
+  }
+}
+
 module.exports = {
   sendPushNotification,
   reportPushFailure,
   notifyDriversNewOrder,
   notifyUserOrderUpdate,
+  notifyUserReturnUpdate,
   notifyNewMessage,
   saveUserPushToken,
   saveDriverPushToken,

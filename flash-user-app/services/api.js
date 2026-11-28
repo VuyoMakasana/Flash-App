@@ -62,11 +62,13 @@ export const setSessionExpiredHandler = (fn) => { onSessionExpired = fn; };
 // mobile connection while still giving the user a clear failure instead of
 // a frozen screen.
 const REQUEST_TIMEOUT_MS = 20_000;
+// PR G2 (#108): uploads (return photos) may pass a longer timeoutMs.
 async function fetchWithTimeout(url, options = {}) {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await fetch(url, { ...fetchOptions, signal: controller.signal });
   } catch (err) {
     if (err.name === 'AbortError') {
       throw new Error('Request timed out. Check your connection and try again.');
@@ -80,9 +82,12 @@ async function fetchWithTimeout(url, options = {}) {
 // ── Shared fetch wrapper ────────────────────────────────────────────────────
 async function request(path, options = {}) {
   const token = await getToken();
+  // PR G2 (#108): a FormData body (return photos) needs fetch to set its own
+  // multipart boundary, so no JSON Content-Type for it (as in the driver app).
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
 
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   };
@@ -217,6 +222,9 @@ const orders = {
   getCancellationPreview: (id)  => request(`/orders/${id}/cancellation-preview`),
   getPhotos:   (id)             => request(`/orders/${id}/photos`),
   return:      (id, body)       => request(`/orders/${id}/return`, { method: 'POST', body: JSON.stringify(body) }),
+  // PR G2 (#108): a return under the Terms, Part B, sent as multipart so the
+  // evidence photos travel with it (field "photos"; at most 5 JPG/PNG).
+  returnWithPhotos: (id, formData) => request(`/orders/${id}/return`, { method: 'POST', body: formData, timeoutMs: 120_000 }),
   selectDriver:(id, driverId)   => request(`/orders/${id}/select-driver`, { method: 'POST', body: JSON.stringify({ driverId }) }),
   rateDriver:  (id, rating, comment) => request(`/orders/${id}/rate-driver`, { method: 'POST', body: JSON.stringify({ rating, comment }) }),
 };
@@ -304,6 +312,9 @@ const sizing = {
 // ── Returns / Store credit ──────────────────────────────────────────────────
 const returns = {
   getCredits: () => request('/returns/credits'),
+  // PR G2 (#108): what the customer sees before confirming (reasons open,
+  // deadlines, collection fee, remedies, items and their B3 status).
+  getOptions: (orderId) => request(`/returns/${orderId}/options`),
 };
 
 // ── Messages (chat with driver) ─────────────────────────────────────────────

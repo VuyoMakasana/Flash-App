@@ -517,43 +517,6 @@ class OrderController {
     }
   }
 
-  static async requestReturn(req, res) {
-    const { orderId } = req.params;
-    const { items, reason } = req.body;
-    const io = req.app.get('io');
-    const Return = require('../models/Return');
-
-    try {
-      const returnRequest = await Return.requestReturn(orderId, req.userId, items, reason, io);
-      res.status(201).json({ returnRequest });
-    } catch (err) {
-      const clientErrors = [
-        'Order not found',
-        'Not your order',
-        'Can only return delivered orders',
-        'Return eligibility cannot be verified for this order',
-        'At least one item must be selected for return',
-        'One or more selected items do not belong to this order',
-        'Quantity returned must be a positive whole number',
-        'Cannot return more than the originally purchased quantity',
-      ];
-      // Startswith, not an exact string in the array above — this message
-      // embeds ELIGIBILITY_WINDOW_HOURS (Return.js), so an exact match would
-      // silently break again if that constant ever changes.
-      if (clientErrors.includes(err.message) || err.message.startsWith('Returns open')) {
-        return res.status(400).json({ error: err.message });
-      }
-      if (err.message === 'Return already requested') {
-        return res.status(409).json({ error: err.message });
-      }
-      if (err.message.startsWith('Selected items must total at least')) {
-        return res.status(400).json({ error: err.message });
-      }
-      console.error('[Order] requestReturn error:', err.message);
-      res.status(500).json({ error: 'Failed to request return' });
-    }
-  }
-
   static async selectDriver(req, res) {
     const { orderId } = req.params;
     const { driverId } = req.body;

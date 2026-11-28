@@ -40,6 +40,8 @@ const RefundService = require('./services/refundService');
 const { manualRetryOrderRefund } = require('./services/paymentReconciliationJob');
 // PR G1 (#106), audit H7: full or partial admin refund with a typed reason.
 const { refundOrderAction } = require('./adminRefundAction');
+// PR G2 (#108): returns under the Terms, Part B.
+const { decideReturnAction, attachReturnEvidence } = require('./adminReturnActions');
 const SosAlert = require('./models/SosAlert');
 const ChatReport = require('./models/ChatReport');
 const Inventory = require('./models/Inventory');
@@ -200,6 +202,10 @@ const RETURN_STATUS_VALUES = [
   { value: 'approved', label: 'Approved' },
   { value: 'rejected', label: 'Rejected' },
   { value: 'refunded', label: 'Refunded' },
+  // PR G2 (#108): the Terms Part B decision after inspection.
+  { value: 'refunding', label: 'Refund being sent' },
+  { value: 'replacement_approved', label: 'Replacement approved' },
+  { value: 'repair_approved', label: 'Repair approved' },
 ];
 
 const REFUND_MODE_VALUES = [
@@ -1412,6 +1418,9 @@ function buildResources(db, components = {}) {
             // Responsive fix (see drivers.name above).
             order_id: { isTitle: true },
             status: { availableValues: RETURN_STATUS_VALUES },
+            // PR G2 (#108): type, remedy, late-report flag and signed photo
+            // links, filled by attachReturnEvidence (adminReturnActions.js).
+            return_evidence: { type: 'richtext', isVisible: { list: false, show: true, edit: false, filter: false } },
           },
           actions: {
             // Same as orders — attachUserNames only on `list`, show keeps
@@ -1419,7 +1428,7 @@ function buildResources(db, components = {}) {
             // covers the populated driver_id -> drivers (password_hash) and
             // order_id -> orders (cash_otp_hash/cash_otp_plain) sub-records.
             list: { after: [attachUserNames('user_id'), stripSensitive] },
-            show: { after: [stripSensitive] },
+            show: { after: [stripSensitive, attachReturnEvidence] },
             // Generic new/edit/delete disabled — every real mutation on a
             // return goes through the three actions below, which call the
             // exact same Return.js model methods the JSON API's
@@ -1433,6 +1442,9 @@ function buildResources(db, components = {}) {
             bulkDelete: { isAccessible: false },
             approveReturn: {
               actionType: 'record',
+              // PR G2 (#108): stage 1 of 2 (send a driver to collect); stage 2
+              // is "Decide after inspection" below.
+              label: 'Approve collection',
               component: false,
               guard: 'Approve this return? This dispatches a real reverse-delivery order.',
               isAccessible: ({ record }) => record.param('status') === 'requested',
@@ -1466,6 +1478,10 @@ function buildResources(db, components = {}) {
                 return { record: record.toJSON(currentAdmin), notice: { message: 'Return rejected.', type: 'success' } };
               },
             },
+            // PR G2 (#108): stage 2 for returns under the Terms, Part B.
+            decideReturn: decideReturnAction(components.ReturnDecision),
+            // Old-flow returns only (made before v46); Return.finalizeRefund
+            // refuses a Terms Part B return.
             finalizeReturnRefund: {
               actionType: 'record',
               component: false,
@@ -2480,6 +2496,11 @@ async function mountAdminPanel(app) {
     'RefundOrder',
     path.join(__dirname, 'adminComponents', 'RefundOrder.jsx'),
   );
+  // PR G2 (#108): the approve / reject form for a return after inspection.
+  const returnDecisionComponent = componentLoader.add(
+    'ReturnDecision',
+    path.join(__dirname, 'adminComponents', 'ReturnDecision.jsx'),
+  );
 
   const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '');
   // Explicit `schema: 'public'` (previously unset, silently falling back to
@@ -2501,7 +2522,7 @@ async function mountAdminPanel(app) {
   // the marketing_* resources even before this section's own five
   // additions) — full visibility should extend to what the logs
   // themselves say is actually mounted, not just the panel's own UI.
-  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent }));
+  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent }));
 
   const admin = new AdminJS({
     rootPath: ADMIN_PANEL_PATH,

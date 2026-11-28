@@ -65,6 +65,37 @@ const uploadFeedPost = multer({
   },
 });
 
+// PR G2 (#108): evidence photos for a return (Terms B5: wrong, damaged or
+// faulty items). JPG/PNG only, at most 5, 10 MB each. The controller also
+// checks each file's real type from its bytes (fileSignature.js), since the
+// mimetype here is whatever the client claims.
+const MAX_RETURN_PHOTOS = 5;
+const uploadReturnPhotos = multer({
+  storage: storage,
+  limits: { fileSize: 10 * 1024 * 1024, files: MAX_RETURN_PHOTOS },
+  fileFilter: (req, file, cb) => {
+    if (["image/jpeg", "image/png", "image/jpg"].includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error("Only JPG and PNG photos are allowed."), false);
+    }
+  },
+});
+
+// Runs the return-photo upload and turns its errors into a clean 400.
+// JSON requests (no photos) pass straight through.
+function withReturnPhotos(req, res, next) {
+  uploadReturnPhotos.array("photos", MAX_RETURN_PHOTOS)(req, res, (err) => {
+    if (!err) return next();
+    let message = err.message;
+    if (err.code === "LIMIT_FILE_SIZE") message = "Each photo must be 10 MB or smaller.";
+    if (err.code === "LIMIT_FILE_COUNT" || err.code === "LIMIT_UNEXPECTED_FILE") {
+      message = `Add at most ${MAX_RETURN_PHOTOS} photos.`;
+    }
+    return res.status(400).json({ error: message });
+  });
+}
+
 // Error handler for multer
 const handleMulterError = (err, req, res, next) => {
   if (err instanceof multer.MulterError) {
@@ -83,4 +114,6 @@ module.exports = {
   uploadProfilePhoto,
   uploadFeedPost,
   handleMulterError,
+  withReturnPhotos,
+  MAX_RETURN_PHOTOS,
 };
