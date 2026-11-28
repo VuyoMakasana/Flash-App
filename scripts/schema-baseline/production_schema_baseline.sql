@@ -1585,7 +1585,7 @@ CREATE TABLE public.return_requests (
     inspection_notes text,
     inspected_at timestamp with time zone,
     inspected_by uuid,
-    CONSTRAINT return_requests_policy_check CHECK ((((return_type IS NULL) OR ((return_type)::text = ANY ((ARRAY['change_of_mind'::character varying, 'wrong_item'::character varying, 'damaged'::character varying, 'faulty'::character varying])::text[]))) AND ((resolution IS NULL) OR ((resolution)::text = ANY ((ARRAY['refund'::character varying, 'replacement'::character varying, 'repair'::character varying])::text[]))) AND (((resolution)::text IS DISTINCT FROM 'repair'::text) OR ((return_type)::text = 'faulty'::text)) AND (((return_type)::text IS DISTINCT FROM 'change_of_mind'::text) OR (resolution IS NULL) OR ((resolution)::text = 'refund'::text)) AND (jsonb_typeof(photo_keys) = 'array'::text)))
+    CONSTRAINT return_requests_policy_check CHECK ((((return_type IS NULL) OR ((return_type)::text = ANY ((ARRAY['change_of_mind'::character varying, 'wrong_item'::character varying, 'damaged'::character varying, 'faulty'::character varying])::text[]))) AND ((resolution IS NULL) OR ((resolution)::text = ANY ((ARRAY['refund'::character varying, 'replacement'::character varying, 'repair'::character varying])::text[]))) AND ((return_type IS NOT NULL) OR (resolution IS NULL)) AND (((resolution)::text IS DISTINCT FROM 'repair'::text) OR (NOT ((return_type)::text IS DISTINCT FROM 'faulty'::text))) AND (((return_type)::text IS DISTINCT FROM 'change_of_mind'::text) OR (resolution IS NULL) OR ((resolution)::text = 'refund'::text)) AND (jsonb_typeof(photo_keys) = 'array'::text)))
 );
 
 CREATE TABLE public.revoked_tokens (

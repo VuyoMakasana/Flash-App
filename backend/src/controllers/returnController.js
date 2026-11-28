@@ -19,11 +19,16 @@ class ReturnController {
     const io = req.app.get("io");
     const newFlow = body.return_type !== undefined && body.return_type !== null && body.return_type !== "";
 
+    // Review of #109: if the check fails, nothing is written (neither flow);
+    // the customer is asked to try again.
     let v46;
     try {
-      v46 = await returnsSchema.hasReturnsPolicyColumns();
+      v46 = await returnsSchema.hasReturnsPolicyColumns({ throwOnError: true });
     } catch (_) {
-      v46 = false;
+      return res.status(503).json({
+        error: "Returns are unavailable for a moment. Please try again shortly.",
+        code: "RETURNS_UNAVAILABLE",
+      });
     }
     if (v46 || newFlow) {
       return ReturnController.requestReturnV46(req, res, { v46, newFlow, orderId, body, io });
@@ -105,8 +110,12 @@ class ReturnController {
       const returnRequest = await Return.requestReturnV46(orderId, req.userId, { ...body, items }, uploaded, io);
       return res.status(201).json({ returnRequest });
     } catch (err) {
+      // Review of #109: a failed clean-up is logged with the storage id, so
+      // an orphaned photo can be found and removed.
       for (const photo of uploaded) {
-        s3Service.deleteFile(photo.publicId, photo.resourceType).catch(() => {});
+        Promise.resolve()
+          .then(() => s3Service.deleteFile(photo.publicId, photo.resourceType))
+          .catch((e) => console.warn(`[Return] could not delete an unused return photo ${photo.publicId}:`, e?.message));
       }
       if (err.status) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
       console.error("[Return] requestReturnV46 error:", err.message);

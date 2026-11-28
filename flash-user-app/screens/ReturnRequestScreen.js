@@ -52,7 +52,7 @@ export default function ReturnRequestScreen() {
   const [type, setType] = useState(null);
   const [resolution, setResolution] = useState(null);
   const [selected, setSelected] = useState({}); // order_item_id -> quantity
-  const [photos, setPhotos] = useState([]); // [{ uri, mimeType }]
+  const [photos, setPhotos] = useState([]); // [{ uri, mimeType, file (web only) }]
   const [conditionsConfirmed, setConditionsConfirmed] = useState(false);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -128,7 +128,7 @@ export default function ReturnRequestScreen() {
         });
       }
       if (result.canceled || !result.assets?.length) return;
-      const picked = result.assets.slice(0, remaining).map((a) => ({ uri: a.uri, mimeType: a.mimeType }));
+      const picked = result.assets.slice(0, remaining).map((a) => ({ uri: a.uri, mimeType: a.mimeType, file: a.file }));
       setPhotos((prev) => [...prev, ...picked].slice(0, maxPhotos));
     } catch (e) {
       Alert.alert('Could not add the photo', e.message || 'Please try again.');

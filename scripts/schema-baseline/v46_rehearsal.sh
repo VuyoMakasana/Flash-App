@@ -150,6 +150,8 @@ REFUSED "$R return_type = 'change_of_mind', resolution = 'replacement' $W" "a re
 REFUSED "$R photo_keys = '{\"a\":1}'::jsonb $W" "photo_keys that is not a JSON array"
 REFUSED "$R photo_keys = NULL $W" "photo_keys NULL"
 REFUSED "$R conditions_confirmed = NULL $W" "conditions_confirmed NULL"
+REFUSED "$R resolution = 'repair' $W" "a repair on a return with no type (review of #109)"
+REFUSED "$R resolution = 'refund' $W" "a resolution on a return with no type"
 for combo in "change_of_mind|refund" "change_of_mind|NULL" "wrong_item|refund" "wrong_item|replacement" "damaged|replacement" "faulty|repair" "faulty|refund" "faulty|replacement"; do
   t="${combo%%|*}"; r="${combo##*|}"; [ "$r" = NULL ] && rv=NULL || rv="'$r'"
   PGQ -c "$R return_type = '$t', resolution = $rv, photo_keys = '[{\"publicId\":\"x\",\"resourceType\":\"image\"}]'::jsonb $W" >/dev/null || fail "refused a valid combination: $combo"
@@ -227,14 +229,20 @@ FREE
 ROLLBACK >/dev/null
 HOLD "public.return_requests" "ACCESS SHARE"
 for _ in $(seq 1 20); do [ "$(HELD "'public.return_requests'::regclass" AccessShareLock)" -ge 1 ] && break; sleep 0.5; done
+# The wall clock includes docker exec + psql start-up, which varies a lot on
+# Docker Desktop; measure that overhead with a no-op call the same way first
+# and judge only the rest (review of #109).
+OV0=$(date +%s%3N); PGQ -c "SELECT 1" >/dev/null; OV1=$(date +%s%3N)
+OVERHEAD=$((OV1 - OV0))
 T0=$(date +%s%3N)
 if APPLY "$SHA" >/dev/null 2>"$WORK/lock.err"; then fail "v46 applied while return_requests was in use (it must wait for its lock)"; fi
 T1=$(date +%s%3N)
 grep -q 'lock timeout' "$WORK/lock.err" || fail "expected a lock timeout: $(cat "$WORK/lock.err")"
-[ $((T1 - T0)) -lt 15000 ] || fail "waited $((T1 - T0)) ms, not ~5 s"
+WAITED=$((T1 - T0 - OVERHEAD))
+[ "$WAITED" -lt 10000 ] || fail "waited about $WAITED ms beyond the ${OVERHEAD} ms docker/psql overhead, not ~5 s"
 FREE
 DUMP d6; cmp -s "$WORK/d4.sql" "$WORK/d6.sql" || fail "the timed-out attempt changed something"
-pass "while an open transaction reads return_requests, v46 gives up after $((T1 - T0)) ms (lock_timeout 5s) and changes nothing"
+pass "while an open transaction reads return_requests, v46 gives up with a lock timeout after about $WAITED ms (lock_timeout 5s; $((T1 - T0)) ms wall clock including ${OVERHEAD} ms docker/psql overhead) and changes nothing"
 
 echo "== 9. final apply"
 APPLY "$SHA" >/dev/null

@@ -465,8 +465,10 @@ class Return extends BaseModel {
       for (const { order_item_id, quantity_returned } of items) {
         const it = owned.get(order_item_id);
         if (!it) throw clientError("One or more selected items do not belong to this order");
-        const qty = parseInt(quantity_returned, 10);
-        if (!Number.isInteger(qty) || qty <= 0) throw clientError("Quantity returned must be a positive whole number");
+        // Review of #109: whole numbers only ("1.5" is refused, not read as 1).
+        const rawQty = String(quantity_returned ?? "").trim();
+        const qty = /^\d+$/.test(rawQty) ? Number(rawQty) : NaN;
+        if (!Number.isSafeInteger(qty) || qty <= 0) throw clientError("Quantity returned must be a positive whole number");
         if (qty > it.quantity) throw clientError("Cannot return more than the originally purchased quantity");
         if (type === "change_of_mind" && policy.hygieneFor(it).excluded) {
           throw clientError(
@@ -546,6 +548,7 @@ class Return extends BaseModel {
       if (!ret.return_type) {
         throw clientError("This return was made under the old flow; use Finalize refund or Reject.", 409);
       }
+      if (ret.status === "refunding") return { recovered: await this.reconcileRefunding(client, ret) };
       if (ret.status !== "approved") throw clientError("This return isn't waiting for an inspection decision.", 409);
       if (ret.return_order_status !== "completed") {
         throw clientError("The item hasn't been collected and brought back yet.", 409);
@@ -572,8 +575,13 @@ class Return extends BaseModel {
       return updated.rows[0];
     });
 
+    if (claimed.recovered) {
+      const fixed = claimed.recovered;
+      if (fixed.status === "refunded") this.notifyCustomerLater(fixed);
+      return { returnId, status: fixed.status, returnRequest: fixed, recovered: true };
+    }
     if (claimed.status !== "refunding") {
-      await this.notifyCustomer(claimed);
+      this.notifyCustomerLater(claimed);
       return { returnId, status: claimed.status, returnRequest: claimed };
     }
 
@@ -589,18 +597,62 @@ class Return extends BaseModel {
       // the return is refunded; the admin sees the warning. Otherwise release
       // the claim so the decision can be made again.
       const status = err.code === "REFUND_ACCEPTED_NOT_SAVED" ? "refunded" : "approved";
-      await this.query(
-        `UPDATE return_requests SET status = $2::text, updated_at = NOW() WHERE id = $1 AND status = 'refunding'`,
+      const moved = await this.query(
+        `UPDATE return_requests SET status = $2::text, updated_at = NOW() WHERE id = $1 AND status = 'refunding' RETURNING *`,
         [returnId, status],
       );
+      // Review of #109: the money is going back, so the customer is told.
+      if (status === "refunded" && moved.rows?.length) this.notifyCustomerLater(moved.rows[0]);
       throw err;
     }
     const done = await this.query(
       `UPDATE return_requests SET status = 'refunded', updated_at = NOW() WHERE id = $1 RETURNING *`,
       [returnId],
     );
-    await this.notifyCustomer(done.rows[0]);
+    this.notifyCustomerLater(done.rows[0]);
     return { returnId, status: "refunded", refund, returnRequest: done.rows[0] };
+  }
+
+  // Review of #109: a return can stay 'refunding' if the server stopped (or
+  // the database failed) between claiming it and recording the outcome.
+  // "Decide after inspection" on such a return never refunds again: it looks
+  // for the refund this decision created (same order, made by adminRefund for
+  // a return, after the claim) and settles the return from it:
+  //   processing / completed -> 'refunded' (the money is going back);
+  //   failed, or none        -> 'approved' (decide again; adminRefund caps the
+  //                             amount and refuses while one is in flight).
+  // Only after two minutes, so a decision still in progress is left alone.
+  static async reconcileRefunding(client, ret) {
+    const age = await client.query(
+      `SELECT (inspected_at IS NULL OR inspected_at < NOW() - INTERVAL '2 minutes') AS stale
+       FROM return_requests WHERE id = $1`,
+      [ret.id],
+    );
+    if (!age.rows[0]?.stale) {
+      throw clientError("This refund is still being sent. Wait a couple of minutes, then open the return again.", 409);
+    }
+    const r = await client.query(
+      `SELECT id, status FROM payment_refunds
+       WHERE order_id = $1
+         AND reason LIKE 'admin\\_%:Return (%) approved after inspection%'
+         AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [ret.order_id, ret.inspected_at],
+    );
+    const refund = r.rows[0];
+    const next = refund && ["processing", "completed"].includes(refund.status) ? "refunded" : "approved";
+    const updated = await client.query(
+      `UPDATE return_requests SET status = $2::text, updated_at = NOW() WHERE id = $1 RETURNING *`,
+      [ret.id, next],
+    );
+    return updated.rows[0];
+  }
+
+  // The customer notification never holds up the admin's answer (the push
+  // helper has no timeout of its own). notifyCustomer never throws.
+  static notifyCustomerLater(ret) {
+    Promise.resolve().then(() => this.notifyCustomer(ret)).catch(() => {});
   }
 
   // B5 step 5: the customer is told the outcome in the app (push; best effort).

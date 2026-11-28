@@ -2,7 +2,7 @@
 -- name: returns_policy
 -- issue: #108
 -- before-schema-sha256: aefbc6affe4dc1b2041aaa318721620f4abf5289810b945dae11d013ce91ccd9
--- after-schema-sha256: be7b8ef2bae7671980ac1a9d693e6fab6a381a9210bbf7d423871b1dd2029d59
+-- after-schema-sha256: 3c793d4b651777b126ab898f6d309bf703ef28dc5900a5ecf906d96b095245bc
 --
 -- What (PR G2: returns per the live Terms, Part B; founder decision 2026-11-27):
 --   public.return_requests gets seven columns, all safe for existing rows:
@@ -20,8 +20,10 @@
 --     inspected_at         timestamptz NULL, inspected_by uuid NULL: who
 --                          decided after inspection, and when (no foreign key,
 --                          like approved_by and rejected_by).
---   return_requests_policy_check: the allowed values above, repair only for
---   faulty, change of mind only as a refund, photo_keys always an array.
+--   return_requests_policy_check: the allowed values above, a resolution only
+--   on a typed return, repair only for faulty, change of mind only as a
+--   refund, photo_keys always an array. (Written so that no part evaluates to
+--   NULL for a pre-v46 row: a NULL CHECK result would pass.)
 --   Nothing is removed or rewritten: adding nullable columns, and NOT NULL
 --   columns with a constant default, is a catalog change (no table rewrite).
 --   The one-return-per-order rule (return_requests_order_id_key) is kept;
@@ -111,7 +113,8 @@ BEGIN
       ADD CONSTRAINT return_requests_policy_check CHECK (
         (return_type IS NULL OR return_type IN ('change_of_mind', 'wrong_item', 'damaged', 'faulty'))
         AND (resolution IS NULL OR resolution IN ('refund', 'replacement', 'repair'))
-        AND (resolution IS DISTINCT FROM 'repair' OR return_type = 'faulty')
+        AND (return_type IS NOT NULL OR resolution IS NULL)
+        AND (resolution IS DISTINCT FROM 'repair' OR return_type IS NOT DISTINCT FROM 'faulty')
         AND (return_type IS DISTINCT FROM 'change_of_mind' OR resolution IS NULL OR resolution = 'refund')
         AND jsonb_typeof(photo_keys) = 'array');
   END IF;

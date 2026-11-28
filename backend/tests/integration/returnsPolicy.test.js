@@ -383,6 +383,8 @@ d('PR G2: returns before and after v46 (real database)', () => {
       ['damaged', 'repair', '[]'],
       ['other', null, '[]'],
       ['faulty', 'repair', '{}'],
+      [null, 'repair', '[]'], // review of #109: no NULL CHECK result for an untyped row
+      [null, 'refund', '[]'],
     ];
     for (const [type, resolution, photos] of bad) {
       await expect(pool.query(
@@ -391,6 +393,43 @@ d('PR G2: returns before and after v46 (real database)', () => {
         [o.id, userId, type, resolution, photos],
       )).rejects.toMatchObject({ code: '23514' });
     }
+  });
+
+  test('after v46: a decision interrupted after the refund was sent is settled from that refund, never refunded twice', async () => {
+    const o = await deliveredOrder();
+    const ret = await Return.requestReturnV46(o.id, userId, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: o.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/s1`, resourceType: 'image' }]);
+    await collected(ret.id);
+    await Return.decideAfterInspection(ret.id, { decision: 'approve', adminId });
+    // As if the server stopped before recording the outcome, three minutes ago.
+    await pool.query(
+      "UPDATE return_requests SET status = 'refunding', inspected_at = NOW() - INTERVAL '3 minutes' WHERE id = $1", [ret.id],
+    );
+    await pool.query(
+      "UPDATE payment_refunds SET created_at = NOW() - INTERVAL '2 minutes' WHERE order_id = $1", [o.id],
+    );
+    const out = await Return.decideAfterInspection(ret.id, { decision: 'approve', adminId });
+    expect(out).toMatchObject({ status: 'refunded', recovered: true });
+    expect((await pool.query('SELECT count(*)::int AS n FROM payment_refunds WHERE order_id = $1', [o.id])).rows[0].n).toBe(1);
+    expect(paystackService.refundTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  test('after v46: interrupted before any refund was made: back to approved, to decide again', async () => {
+    const o = await deliveredOrder();
+    const ret = await Return.requestReturnV46(o.id, userId, {
+      return_type: 'wrong_item', resolution: 'refund', items: [{ order_item_id: o.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/s2`, resourceType: 'image' }]);
+    await collected(ret.id);
+    await pool.query(
+      "UPDATE return_requests SET status = 'refunding', inspected_at = NOW() - INTERVAL '3 minutes' WHERE id = $1", [ret.id],
+    );
+    const out = await Return.decideAfterInspection(ret.id, { decision: 'approve', adminId });
+    expect(out).toMatchObject({ status: 'approved', recovered: true });
+    expect(paystackService.refundTransaction).not.toHaveBeenCalled();
+    const again = await Return.decideAfterInspection(ret.id, { decision: 'approve', adminId });
+    expect(again.status).toBe('refunded');
+    expect(paystackService.refundTransaction).toHaveBeenCalledTimes(1);
   });
 
   test('after v46: the pre-v46 return can still be finalized the old way', async () => {

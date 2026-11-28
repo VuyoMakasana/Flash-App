@@ -1346,7 +1346,8 @@ function buildResources(db, components = {}) {
             // PR G1 (#106), audit H7: refund a delivered, completed or
             // cancelled card order, in full or in part, with a typed reason
             // (adminRefundAction.js; audited in admin_actions).
-            refundOrder: refundOrderAction(components.RefundOrder),
+            // Review of #109: strip like every custom action that returns a record.
+            refundOrder: { ...refundOrderAction(components.RefundOrder), after: [stripSensitive] },
             // Step 1 (#102), founder rule: refunds stop retrying automatically
             // after 3 failures (an admin is alerted). This is the manual
             // retry, for a cancelled card order whose money hasn't gone back.
@@ -1448,6 +1449,8 @@ function buildResources(db, components = {}) {
               component: false,
               guard: 'Approve this return? This dispatches a real reverse-delivery order.',
               isAccessible: ({ record }) => record.param('status') === 'requested',
+              // Review of #109: like every custom action that returns a record.
+              after: [stripSensitive],
               handler: async (request, response, context) => {
                 const { record, currentAdmin } = context;
                 await Return.approveReturn(record.id(), currentAdmin.id);
@@ -1461,6 +1464,7 @@ function buildResources(db, components = {}) {
               component: false,
               guard: 'Reject this return?',
               isAccessible: ({ record }) => ['requested', 'approved'].includes(record.param('status')),
+              after: [stripSensitive],
               // PROTOTYPE NOTE: the old hand-written admin.js page had a
               // free-text rejection-reason modal. A generic reason here
               // instead of a real text-input form is a deliberate, honest
@@ -1479,7 +1483,7 @@ function buildResources(db, components = {}) {
               },
             },
             // PR G2 (#108): stage 2 for returns under the Terms, Part B.
-            decideReturn: decideReturnAction(components.ReturnDecision),
+            decideReturn: { ...decideReturnAction(components.ReturnDecision), after: [stripSensitive] },
             // Old-flow returns only (made before v46); Return.finalizeRefund
             // refuses a Terms Part B return.
             finalizeReturnRefund: {
@@ -1487,6 +1491,7 @@ function buildResources(db, components = {}) {
               component: false,
               guard: "Finalize this refund? This charges the customer's original payment method for real.",
               isAccessible: ({ record }) => record.param('status') === 'approved',
+              after: [stripSensitive],
               handler: async (request, response, context) => {
                 const { record, currentAdmin } = context;
                 await Return.finalizeRefund(record.id(), currentAdmin.id);

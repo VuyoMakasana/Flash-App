@@ -41,7 +41,9 @@ function decideReturnAction(component) {
     // a plain confirm; the handler still validates everything.
     component: component || false,
     guard: component ? undefined : 'Record the inspection decision for this return?',
-    isAccessible: ({ record }) => Boolean(record) && record.param('status') === 'approved',
+    // 'refunding': a decision interrupted before its outcome was recorded;
+    // opening it again settles it from the refund itself, never refunding twice.
+    isAccessible: ({ record }) => Boolean(record) && ['approved', 'refunding'].includes(record.param('status')),
     handler: async (request, _response, context) => {
       const { record, currentAdmin } = context;
       if (request.method !== 'post') {
@@ -54,9 +56,13 @@ function decideReturnAction(component) {
         const result = await Return.decideAfterInspection(returnId, { decision, notes, adminId: currentAdmin.id });
         await AdminAction.log(currentAdmin.id, 'return_inspection_decision', 'return_requests', returnId, {
           decision, status: result.status, notes: notes || null, refundId: result.refund?.id || null,
+          recovered: Boolean(result.recovered),
         });
         record.set('status', result.status);
-        const messages = {
+        const messages = result.recovered ? {
+          refunded: 'Checked: the refund for this return was sent; the return is now marked refunded.',
+          approved: 'Checked: no refund went through for this return. Decide again.',
+        } : {
           refunded: 'Approved: the refund has been sent to Paystack.',
           replacement_approved: 'Approved: arrange the replacement with the customer.',
           repair_approved: 'Approved: arrange the repair with the customer.',

@@ -436,3 +436,119 @@ describe('Return.decideAfterInspection', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 });
+
+// ─── review of #109 ───────────────────────────────────────────────────────
+describe('review of #109', () => {
+  const notifications = require('../../src/services/notificationService');
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  test('the v46 check can fail closed for writers: { throwOnError } rethrows and caches nothing', async () => {
+    pool.query = jest.fn().mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce({ rows: [{ n: 7 }] });
+    await expect(schema.hasReturnsPolicyColumns({ now: 0, throwOnError: true })).rejects.toThrow('db down');
+    expect(await schema.hasReturnsPolicyColumns({ now: 1, throwOnError: true })).toBe(true);
+  });
+
+  test('a request while the v46 check fails: 503, neither flow runs, nothing uploaded', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockRejectedValue(new Error('db down'));
+    const legacy = jest.spyOn(Return, 'requestReturn');
+    const v46 = jest.spyOn(Return, 'requestReturnV46');
+    for (const body of [{ items: [] }, { return_type: 'damaged' }]) {
+      const r = res();
+      await ReturnController.requestReturn(req(body, [{ buffer: JPG }]), r);
+      expect(r.status).toHaveBeenCalledWith(503);
+      expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'RETURNS_UNAVAILABLE' }));
+    }
+    expect(legacy).not.toHaveBeenCalled();
+    expect(v46).not.toHaveBeenCalled();
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+  });
+
+  test('a photo that cannot be deleted after a failed request is logged with its storage id', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    jest.spyOn(Return, 'loadOrderForReturn').mockResolvedValue({});
+    jest.spyOn(Return, 'requestReturnV46').mockRejectedValue(Object.assign(new Error('Return already requested'), { status: 409 }));
+    s3.deleteFile.mockRejectedValueOnce(new Error('cloudinary down'));
+    const r = res();
+    await ReturnController.requestReturn(req({ return_type: 'damaged', resolution: 'refund', items: '[]' }, [{ buffer: JPG }]), r);
+    await flush();
+    expect(r.status).toHaveBeenCalledWith(409);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('returns/p1'), 'cloudinary down');
+  });
+
+  test.each(['1.5', '2abc', '', -1, 0, 1.5])('quantity %p is refused, never rounded', async (q) => {
+    setupRequest();
+    await expect(Return.requestReturnV46(ORDER, USER, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: 'oi-1', quantity_returned: q }],
+    }, [{ publicId: 'p', resourceType: 'image' }])).rejects.toThrow(/positive whole number/);
+  });
+
+  test.each([2, '2', ' 2 '])('quantity %p is accepted as 2', async (q) => {
+    const calls = setupRequest();
+    await Return.requestReturnV46(ORDER, USER, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: 'oi-1', quantity_returned: q }],
+    }, [{ publicId: 'p', resourceType: 'image' }]);
+    const item = calls.find(([s]) => /INSERT INTO return_request_items/.test(s))[1];
+    expect(item[2]).toBe(2);
+  });
+
+  test('Paystack accepted the refund but saving failed: the customer is still told', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    setupDecision(base);
+    jest.spyOn(RefundService, 'adminRefund').mockRejectedValue(Object.assign(new Error('accepted, not saved'), { code: 'REFUND_ACCEPTED_NOT_SAVED' }));
+    await expect(Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' })).rejects.toThrow('accepted');
+    await flush();
+    expect(notifications.notifyUserReturnUpdate).toHaveBeenCalledWith(USER, ORDER, 'refunded', expect.any(String));
+  });
+
+  test('a push that never answers does not hold up the decision', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    setupDecision({ ...base, return_type: 'change_of_mind' });
+    notifications.notifyUserReturnUpdate.mockImplementationOnce(() => new Promise(() => {}));
+    const r = await Return.decideAfterInspection('ret-1', { decision: 'reject', notes: 'Worn', adminId: 'a' });
+    expect(r.status).toBe('rejected');
+  });
+
+  // A return left in 'refunding' (the outcome was never recorded).
+  function setupStuck({ stale = true, refund = null } = {}) {
+    const ret = { ...base, status: 'refunding', inspected_at: new Date(0) };
+    const calls = [];
+    const client = {
+      query: jest.fn(async (sql, params) => {
+        const s = String(sql); calls.push([s, params]);
+        if (/FROM return_requests rr/.test(s)) return { rows: [{ ...ret }] };
+        if (/AS stale/.test(s)) return { rows: [{ stale }] };
+        if (/FROM payment_refunds/.test(s)) return { rows: refund ? [refund] : [] };
+        if (/UPDATE return_requests/.test(s)) return { rows: [{ ...ret, status: params[1] }] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect = jest.fn().mockResolvedValue(client);
+    return calls;
+  }
+
+  test.each([
+    ['processing', 'refunded'],
+    ['completed', 'refunded'],
+    ['failed', 'approved'],
+    [null, 'approved'],
+  ])('stuck in refunding, refund %p: settled to %p, never a second refund', async (refundStatus, next) => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    const calls = setupStuck({ refund: refundStatus ? { id: 'pr-1', status: refundStatus } : null });
+    const spy = jest.spyOn(RefundService, 'adminRefund');
+    const r = await Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' });
+    expect(spy).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ status: next, recovered: true });
+    const look = calls.find(([s]) => /FROM payment_refunds/.test(s));
+    expect(look[0]).toMatch(/approved after inspection/);
+    expect(look[1]).toEqual([ORDER, new Date(0)]);
+  });
+
+  test('stuck in refunding for under two minutes: left alone (a decision may still be running)', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    const calls = setupStuck({ stale: false });
+    await expect(Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being sent/) });
+    expect(calls.some(([s]) => /UPDATE return_requests/.test(s))).toBe(false);
+  });
+});

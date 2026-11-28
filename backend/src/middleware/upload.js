@@ -72,7 +72,16 @@ const uploadFeedPost = multer({
 const MAX_RETURN_PHOTOS = 5;
 const uploadReturnPhotos = multer({
   storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024, files: MAX_RETURN_PHOTOS },
+  // Review of #109: the text fields are bounded too (busboy's defaults are
+  // unlimited fields and parts, 1 MB each). The form has six text fields;
+  // items is a JSON list, well under 100 KB for any real order.
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+    files: MAX_RETURN_PHOTOS,
+    fields: 20,
+    fieldSize: 100 * 1024,
+    parts: 20 + MAX_RETURN_PHOTOS,
+  },
   fileFilter: (req, file, cb) => {
     if (["image/jpeg", "image/png", "image/jpg"].includes(file.mimetype)) {
       cb(null, true);

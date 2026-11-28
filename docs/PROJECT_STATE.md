@@ -17,7 +17,7 @@
 > - **G2:** returns follow the live Terms, Part B (FI-102): open at delivery; change of mind within 7 days with a distance-based collection fee shown before confirming; wrong / damaged with photos and no fee; faulty up to 6 months; B3 for change of mind only; an admin decides after inspection; refunds through `RefundService.adminRefund`.
 > - **Migration v46** (`return_requests`: seven columns and one CHECK). Written, rehearsed, **not applied**: the founder applies it with steps A–E after the second review. The backend works before and after it (runtime check, `services/returnsSchema.js`).
 > - **App:** new return screen with photos (`expo-image-picker`, founder-approved); ships with the TestFlight build (FI-152).
-> - **Known limits:** FI-148 to FI-152; FI-103 (cash) and FI-108 (collection orders skip the state machine) still open.
+> - **Known limits:** FI-148 to FI-155 (FI-154: bump the app version before any EAS update of this code); FI-103 (cash) and FI-108 (collection orders skip the state machine) still open.
 > - **Next, by the plan:** G3 (consent), F (Apple token revocation), G4 (admin MFA).
 
 > **Status update, 2026-11-28 (PR G1, money correctness, #106).**

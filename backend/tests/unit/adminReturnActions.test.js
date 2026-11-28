@@ -55,7 +55,7 @@ describe('Decide after inspection', () => {
     const out = await action.handler({ method: 'post', payload: { decision: 'approve', notes: ' Seam torn ' } }, {}, context());
     expect(Return.decideAfterInspection).toHaveBeenCalledWith('ret-1', { decision: 'approve', notes: 'Seam torn', adminId: 'admin-1' });
     expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'return_inspection_decision', 'return_requests', 'ret-1',
-      { decision: 'approve', status: 'refunded', notes: 'Seam torn', refundId: 'pr-1' });
+      { decision: 'approve', status: 'refunded', notes: 'Seam torn', refundId: 'pr-1', recovered: false });
     expect(out.notice).toEqual({ message: expect.stringMatching(/refund has been sent/), type: 'success' });
   });
 
@@ -111,5 +111,18 @@ describe('the evidence on a return\'s page', () => {
     const response = { record: { id: 'ret-1', params: {} } };
     await attachReturnEvidence(response);
     expect(response.record.params.return_evidence).toMatch(/old flow/);
+  });
+});
+
+describe('review of #109: a return stuck in refunding', () => {
+  const action = decideReturnAction(null);
+
+  test('the action is offered for it, and says what the check found', async () => {
+    expect(action.isAccessible({ record: record('refunding') })).toBe(true);
+    jest.spyOn(Return, 'decideAfterInspection').mockResolvedValue({ status: 'approved', recovered: true });
+    const out = await action.handler({ method: 'post', payload: { decision: 'approve' } }, {}, context('refunding'));
+    expect(out.notice.message).toMatch(/no refund went through/i);
+    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'return_inspection_decision', 'return_requests', 'ret-1',
+      expect.objectContaining({ recovered: true }));
   });
 });

@@ -9,9 +9,12 @@
 // new flow starts within a minute, with no restart (and a rollback switches
 // back the same way).
 //
-// Reads the catalog (pg_attribute), never information_schema, and never
-// throws: if the check itself fails, the answer is "not applied" (the old,
-// working flow), and the next call tries again.
+// Reads the catalog (pg_attribute), never information_schema. If the check
+// itself fails, the answer is "not applied" and the next call tries again;
+// readers (the options quote, the admin evidence) can live with that. A
+// caller that would WRITE a return passes { throwOnError: true } instead, so
+// a failed check is a retryable error, never a return written the old way
+// (review of #109).
 
 const pool = require('../config/database');
 
@@ -19,7 +22,7 @@ const CACHE_MS = 60 * 1000;
 let cached = null;
 let checkedAt = 0;
 
-async function hasReturnsPolicyColumns({ now = Date.now() } = {}) {
+async function hasReturnsPolicyColumns({ now = Date.now(), throwOnError = false } = {}) {
   if (cached !== null && now - checkedAt < CACHE_MS) return cached;
   try {
     const result = await pool.query(
@@ -36,6 +39,7 @@ async function hasReturnsPolicyColumns({ now = Date.now() } = {}) {
     console.warn('[Returns] could not check for the v46 columns; using the pre-v46 flow:', err.message);
     cached = null;
     checkedAt = 0;
+    if (throwOnError) throw err;
     return false;
   }
   return cached;

@@ -13,6 +13,8 @@ const ReturnDecision = (props) => {
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const addNotice = useNotice();
+  // Review of #109: a decision interrupted before its outcome was saved.
+  const stuck = record?.params?.status === 'refunding';
 
   const send = async (decision) => {
     if (decision === 'reject' && !notes.trim()) {
@@ -38,6 +40,20 @@ const ReturnDecision = (props) => {
       setBusy(false);
     }
   };
+
+  if (stuck) {
+    return (
+      <Box p="xl" variant="white">
+        <H3>Refund being sent</H3>
+        <Text mb="lg">
+          This return was approved but its outcome wasn't saved. Checking looks up the refund it created: if it went to Paystack, the return is marked refunded; if not, you can decide again. It never sends a second refund.
+        </Text>
+        <Button type="button" variant="primary" disabled={busy} onClick={() => send('approve')}>
+          {busy ? 'Checking…' : 'Check the refund'}
+        </Button>
+      </Box>
+    );
+  }
 
   return (
     <Box p="xl" variant="white">

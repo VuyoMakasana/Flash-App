@@ -366,11 +366,10 @@ export const FlashProvider = ({ children }) => {
     form.append('conditions_confirmed', conditionsConfirmed ? 'true' : 'false');
     photos.forEach((p, i) => {
       const isPng = (p.mimeType || '').toLowerCase() === 'image/png';
-      form.append('photos', {
-        uri: p.uri,
-        name: `return-${i + 1}.${isPng ? 'png' : 'jpg'}`,
-        type: isPng ? 'image/png' : 'image/jpeg',
-      });
+      const name = `return-${i + 1}.${isPng ? 'png' : 'jpg'}`;
+      // On web the picker gives a real File; native uses the URI form.
+      if (p.file) form.append('photos', p.file, name);
+      else form.append('photos', { uri: p.uri, name, type: isPng ? 'image/png' : 'image/jpeg' });
     });
     const data = await api.orders.returnWithPhotos(orderId, form);
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, return_requested: true } : o));
