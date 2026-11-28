@@ -528,13 +528,14 @@ describe('review of #109', () => {
   }
 
   test.each([
-    ['processing', 'refunded'],
-    ['completed', 'refunded'],
-    ['failed', 'approved'],
-    [null, 'approved'],
-  ])('stuck in refunding, refund %p: settled to %p, never a second refund', async (refundStatus, next) => {
+    ['processing with the Paystack refund id', { status: 'processing', refund_reference: 'rf_1' }, 'refunded'],
+    ['processing, accepted by Paystack (marker)', { status: 'processing', refund_reference: null, accepted_by_paystack: true }, 'refunded'],
+    ['completed', { status: 'completed', refund_reference: 'rf_1' }, 'refunded'],
+    ['failed', { status: 'failed', refund_reference: null }, 'approved'],
+    ['none', null, 'approved'],
+  ])('stuck in refunding, refund %s: settled to %p, never a second refund', async (_l, refundRow, next) => {
     jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
-    const calls = setupStuck({ refund: refundStatus ? { id: 'pr-1', status: refundStatus } : null });
+    const calls = setupStuck({ refund: refundRow ? { id: 'pr-1', ...refundRow } : null });
     const spy = jest.spyOn(RefundService, 'adminRefund');
     const r = await Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' });
     expect(spy).not.toHaveBeenCalled();
@@ -542,6 +543,16 @@ describe('review of #109', () => {
     const look = calls.find(([s]) => /FROM payment_refunds/.test(s));
     expect(look[0]).toMatch(/approved after inspection/);
     expect(look[1]).toEqual([ORDER, new Date(0)]);
+  });
+
+  test('stuck in refunding, refund saved but never sent to Paystack: left as is (the sweep fails it), no second refund', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    const calls = setupStuck({ refund: { id: 'pr-1', status: 'processing', refund_reference: null, accepted_by_paystack: null } });
+    const spy = jest.spyOn(RefundService, 'adminRefund');
+    await expect(Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/hasn't reached Paystack/) });
+    expect(calls.some(([s]) => /UPDATE return_requests/.test(s))).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   test('stuck in refunding for under two minutes: left alone (a decision may still be running)', async () => {

@@ -14,7 +14,12 @@ const ReturnDecision = (props) => {
   const [busy, setBusy] = useState(false);
   const addNotice = useNotice();
   // Review of #109: a decision interrupted before its outcome was saved.
-  const stuck = record?.params?.status === 'refunding';
+  // The status is kept here and updated from each answer, because AdminJS
+  // doesn't refresh the record after this custom call: after a check that
+  // finds no refund, the form must offer approve / reject again, never a
+  // second "check" that would approve.
+  const [status, setStatus] = useState(record?.params?.status);
+  const stuck = status === 'refunding';
 
   const send = async (decision) => {
     if (decision === 'reject' && !notes.trim()) {
@@ -34,12 +39,23 @@ const ReturnDecision = (props) => {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       if (response.data.notice) addNotice(response.data.notice);
+      const next = response.data.record?.params?.status;
+      if (next) setStatus(next);
     } catch (err) {
       addNotice({ message: err.message || 'Could not save the decision.', type: 'error' });
     } finally {
       setBusy(false);
     }
   };
+
+  if (status && !['approved', 'refunding'].includes(status)) {
+    return (
+      <Box p="xl" variant="white">
+        <H3>Decided</H3>
+        <Text>This return is now: {status}.</Text>
+      </Box>
+    );
+  }
 
   if (stuck) {
     return (

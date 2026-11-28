@@ -618,7 +618,11 @@ class Return extends BaseModel {
   // "Decide after inspection" on such a return never refunds again: it looks
   // for the refund this decision created (same order, made by adminRefund for
   // a return, after the claim) and settles the return from it:
-  //   processing / completed -> 'refunded' (the money is going back);
+  //   completed, or processing that Paystack accepted (its refund id, or
+  //     the acceptedByPaystack marker, is saved) -> 'refunded';
+  //   processing that never reached Paystack -> unchanged, with a message:
+  //     the reconciliation job fails it after 5 minutes (review of #109),
+  //     and the next check then moves the return back to 'approved';
   //   failed, or none        -> 'approved' (decide again; adminRefund caps the
   //                             amount and refuses while one is in flight).
   // Only after two minutes, so a decision still in progress is left alone.
@@ -632,7 +636,9 @@ class Return extends BaseModel {
       throw clientError("This refund is still being sent. Wait a couple of minutes, then open the return again.", 409);
     }
     const r = await client.query(
-      `SELECT id, status FROM payment_refunds
+      `SELECT id, status, refund_reference,
+              (provider_response->>'acceptedByPaystack') = 'true' AS accepted_by_paystack
+       FROM payment_refunds
        WHERE order_id = $1
          AND reason LIKE 'admin\\_%:Return (%) approved after inspection%'
          AND ($2::timestamptz IS NULL OR created_at >= $2::timestamptz)
@@ -641,7 +647,14 @@ class Return extends BaseModel {
       [ret.order_id, ret.inspected_at],
     );
     const refund = r.rows[0];
-    const next = refund && ["processing", "completed"].includes(refund.status) ? "refunded" : "approved";
+    const reachedPaystack = Boolean(refund?.refund_reference) || refund?.accepted_by_paystack === true;
+    if (refund?.status === "processing" && !reachedPaystack) {
+      throw clientError(
+        "This return's refund was saved but hasn't reached Paystack. It's checked automatically within about 5 minutes; open the return again after that. No second refund is sent.",
+        409,
+      );
+    }
+    const next = refund && (refund.status === "completed" || refund.status === "processing") ? "refunded" : "approved";
     const updated = await client.query(
       `UPDATE return_requests SET status = $2::text, updated_at = NOW() WHERE id = $1 RETURNING *`,
       [ret.id, next],
