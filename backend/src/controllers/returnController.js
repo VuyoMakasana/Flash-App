@@ -115,7 +115,7 @@ class ReturnController {
       for (const photo of uploaded) {
         Promise.resolve()
           .then(() => s3Service.deleteFile(photo.publicId, photo.resourceType))
-          .catch((e) => console.warn(`[Return] could not delete an unused return photo ${photo.publicId}:`, e?.message));
+          .catch((e) => console.warn(`[Return] could not delete an unused return photo ${photo.publicId} (${photo.resourceType}):`, e?.message));
       }
       if (err.status) return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
       console.error("[Return] requestReturnV46 error:", err.message);
@@ -220,6 +220,9 @@ class ReturnController {
       if (err.message === "Return request is not in a rejectable state") {
         return res.status(409).json({ error: err.message });
       }
+      // Second review of #109: Part B rules (reason required; collected
+      // returns go through "Decide after inspection").
+      if (err.status) return res.status(err.status).json({ error: err.message });
       console.error("[Return] rejectReturn error:", err.message);
       res.status(500).json({ error: "Failed to reject return" });
     }

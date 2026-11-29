@@ -126,3 +126,38 @@ describe('review of #109: a return stuck in refunding', () => {
       expect.objectContaining({ recovered: true }));
   });
 });
+
+describe('second review of #109: Reject in the admin panel', () => {
+  const { rejectReturnAction, LEGACY_PANEL_REASON } = require('../../src/adminReturnActions');
+  const action = rejectReturnAction(null);
+  const rec = (status, returnType) => ({
+    id: () => 'ret-1',
+    param: (k) => ({ status, return_type: returnType })[k],
+    set: jest.fn(),
+    toJSON: () => ({}),
+  });
+  const ctx = (status, returnType) => ({ record: rec(status, returnType), currentAdmin: { id: 'admin-1' } });
+
+  test('offered for pre-v46 returns while requested or approved; for Part B returns only before collection', () => {
+    expect(action.isAccessible({ record: rec('requested', undefined) })).toBe(true);
+    expect(action.isAccessible({ record: rec('approved', undefined) })).toBe(true);
+    expect(action.isAccessible({ record: rec('requested', 'damaged') })).toBe(true);
+    expect(action.isAccessible({ record: rec('approved', 'damaged') })).toBe(false);
+    expect(action.isAccessible({ record: rec('refunded', undefined) })).toBe(false);
+  });
+
+  test('passes the typed reason, with the old panel default for pre-v46 returns only; audited', async () => {
+    jest.spyOn(Return, 'rejectReturn').mockResolvedValue({ status: 'rejected', rejection_reason: 'Worn' });
+    const out = await action.handler({ method: 'post', payload: { reason: ' Worn ' } }, {}, ctx('requested', 'damaged'));
+    expect(Return.rejectReturn).toHaveBeenCalledWith('ret-1', 'admin-1', 'Worn', { defaultReason: LEGACY_PANEL_REASON });
+    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'return_reject', 'return_requests', 'ret-1', { rejectionReason: 'Worn' });
+    expect(out.notice.type).toBe('success');
+  });
+
+  test('a refusal (e.g. a collected Part B return) is shown and audited, not thrown', async () => {
+    jest.spyOn(Return, 'rejectReturn').mockRejectedValue(Object.assign(new Error("Reject it with 'Decide after inspection'"), { status: 409 }));
+    const out = await action.handler({ method: 'post', payload: { reason: 'x' } }, {}, ctx('approved', undefined));
+    expect(out.notice).toEqual({ message: expect.stringMatching(/Decide after inspection/), type: 'error' });
+    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'return_reject_failed', 'return_requests', 'ret-1', expect.objectContaining({ error: expect.any(String) }));
+  });
+});

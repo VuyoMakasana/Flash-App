@@ -246,8 +246,16 @@ class Return extends BaseModel {
   // order-completion path regardless of this decision (see
   // orderStateMachineService.js's delivered->completed handling, which
   // never reads return_requests.status).
-  static async rejectReturn(returnId, adminId, rejectionReason) {
-    return await this.transaction(async (client) => {
+  //
+  // PR G2, second review of #109: a Terms Part B return (return_type set) can
+  // be rejected here only BEFORE collection is dispatched ('requested'), with
+  // a reason the customer is told. Once it's 'approved' (a driver is sent to
+  // collect it), the only way to reject it is "Decide after inspection",
+  // which records the inspection. Pre-v46 returns are unchanged.
+  // `defaultReason` (admin panel) is used for a pre-v46 return when no reason
+  // was typed, exactly as before; it never stands in for a Part B reason.
+  static async rejectReturn(returnId, adminId, rejectionReason, { defaultReason = null } = {}) {
+    const rejected = await this.transaction(async (client) => {
       const returnResult = await client.query(
         `SELECT * FROM return_requests WHERE id = $1 FOR UPDATE`,
         [returnId],
@@ -258,6 +266,20 @@ class Return extends BaseModel {
       }
 
       const ret = returnResult.rows[0];
+      if (ret.return_type) {
+        if (ret.status === "approved") {
+          throw clientError(
+            "This return has been sent for collection. Reject it with 'Decide after inspection' once the item is back.",
+            409,
+          );
+        }
+        if (ret.status === "requested") {
+          rejectionReason = String(rejectionReason ?? "").trim().slice(0, 1000);
+          if (!rejectionReason) throw clientError("Type why the return is rejected; the customer is told.", 400);
+        }
+      } else if (!rejectionReason && defaultReason) {
+        rejectionReason = defaultReason;
+      }
       if (!["requested", "approved"].includes(ret.status)) {
         throw new Error("Return request is not in a rejectable state");
       }
@@ -276,6 +298,10 @@ class Return extends BaseModel {
 
       return updated.rows[0];
     });
+    // Part B (B5 step 5): the customer is told, as after an inspection
+    // decision; never holds up the admin. Pre-v46 returns: unchanged.
+    if (rejected?.return_type) this.notifyCustomerLater(rejected);
+    return rejected;
   }
 
   // Admin finalizes the refund — only reachable once the return is
@@ -399,7 +425,9 @@ class Return extends BaseModel {
         allowed: e.allowed,
         reason: e.reason || null,
         reportedLate: Boolean(e.reportedLate),
-        deadline: type === "change_of_mind" ? order.change_of_mind_deadline : order.claim_deadline,
+        // Wrong / damaged have no outer limit (FI-155), so no deadline.
+        deadline: type === "change_of_mind" ? order.change_of_mind_deadline
+          : type === "faulty" ? order.claim_deadline : null,
         collectionFee: policy.collectionFeeFor(type, distanceFee),
         resolutions: policy.RESOLUTIONS_BY_TYPE[type],
         photosRequired: policy.PHOTOS_REQUIRED[type],
@@ -605,10 +633,27 @@ class Return extends BaseModel {
       if (status === "refunded" && moved.rows?.length) this.notifyCustomerLater(moved.rows[0]);
       throw err;
     }
+    // Second review of #109: never overwrite a decision made meanwhile (a
+    // recovery that found no refund yet moves the return back to 'approved',
+    // which this still completes). If another decision got there first, the
+    // money is still going back: say so loudly instead of hiding it.
     const done = await this.query(
-      `UPDATE return_requests SET status = 'refunded', updated_at = NOW() WHERE id = $1 RETURNING *`,
+      `UPDATE return_requests SET status = 'refunded', updated_at = NOW()
+       WHERE id = $1 AND status IN ('refunding', 'approved')
+       RETURNING *`,
       [returnId],
     );
+    if (!done.rows.length) {
+      const now = await this.query(`SELECT * FROM return_requests WHERE id = $1`, [returnId]);
+      const current = now.rows[0];
+      if (current?.status !== "refunded") {
+        console.error(
+          `[Return] CRITICAL: refund ${refund?.id || "?"} for return ${returnId} was sent to Paystack, `
+          + `but the return is now '${current?.status}' (another decision was saved meanwhile). Reconcile by hand.`,
+        );
+      }
+      return { returnId, status: current?.status, refund, returnRequest: current, superseded: current?.status !== "refunded" };
+    }
     this.notifyCustomerLater(done.rows[0]);
     return { returnId, status: "refunded", refund, returnRequest: done.rows[0] };
   }
@@ -634,6 +679,18 @@ class Return extends BaseModel {
     );
     if (!age.rows[0]?.stale) {
       throw clientError("This refund is still being sent. Wait a couple of minutes, then open the return again.", 409);
+    }
+    // Second review of #109: adminRefund holds this order's row lock until
+    // its refund row is committed. If anything holds it now (that refund
+    // still being written, or waiting), the refund may be about to appear:
+    // don't read "no refund" into that; leave the return as it is.
+    try {
+      await client.query("SELECT id FROM orders WHERE id = $1 FOR UPDATE NOWAIT", [ret.order_id]);
+    } catch (err) {
+      if (err.code === "55P03") {
+        throw clientError("This refund is still being sent. Wait a couple of minutes, then open the return again.", 409);
+      }
+      throw err;
     }
     const r = await client.query(
       `SELECT id, status, refund_reference,
@@ -674,7 +731,8 @@ class Return extends BaseModel {
       refunded: "Your return was approved after inspection. Your refund has been started.",
       replacement_approved: "Your return was approved. We'll be in touch to arrange your replacement.",
       repair_approved: "Your return was approved. We'll be in touch to arrange the repair.",
-      rejected: `Your return wasn't approved after inspection${ret.rejection_reason ? `: ${ret.rejection_reason}` : "."}`,
+      rejected: `${ret.inspected_at ? "Your return wasn't approved after inspection" : "Your return request wasn't approved"}`
+        + `${ret.rejection_reason ? `: ${ret.rejection_reason}` : "."}`,
     };
     const body = messages[ret.status];
     if (!body) return;

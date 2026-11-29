@@ -17,7 +17,7 @@ module.exports = () => ({
     name: 'Flash',
     slug: 'flash-user-app',
     owner: 'vuyomakasana',
-    version: '1.0.0',
+    version: '1.1.0',
     // Required for EAS Update — added by `eas update:configure`'s own
     // recommendation (it couldn't auto-write these into this dynamic
     // app.config.js). runtimeVersion "appVersion" ties update compatibility

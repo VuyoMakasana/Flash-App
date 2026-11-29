@@ -48,11 +48,17 @@ describe('Terms Part B rules', () => {
       .toEqual({ allowed: false, reason: expect.stringMatching(/7 days/) });
   });
 
-  test('wrong, damaged, faulty: open for 6 months', () => {
-    for (const t of ['wrong_item', 'damaged', 'faulty']) {
+  test('faulty: open for 6 months, then closed', () => {
+    expect(policy.eligibility('faulty', open).allowed).toBe(true);
+    expect(policy.eligibility('faulty', { ...open, changeOfMindOpen: false }).allowed).toBe(true);
+    expect(policy.eligibility('faulty', { ...open, claimOpen: false })).toEqual({ allowed: false, reason: expect.stringMatching(/6 months/) });
+  });
+
+  test('wrong or damaged (FI-155): no outer limit; after 6 months still accepted, flagged as reported late', () => {
+    for (const t of ['wrong_item', 'damaged']) {
       expect(policy.eligibility(t, open).allowed).toBe(true);
-      expect(policy.eligibility(t, { ...open, changeOfMindOpen: false }).allowed).toBe(true);
-      expect(policy.eligibility(t, { ...open, claimOpen: false })).toEqual({ allowed: false, reason: expect.stringMatching(/6 months/) });
+      expect(policy.eligibility(t, { ...open, changeOfMindOpen: false, claimOpen: false, reportedSoon: false }))
+        .toEqual({ allowed: true, reportedLate: true });
     }
   });
 
@@ -561,5 +567,144 @@ describe('review of #109', () => {
     await expect(Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' }))
       .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being sent/) });
     expect(calls.some(([s]) => /UPDATE return_requests/.test(s))).toBe(false);
+  });
+});
+
+// ─── second review of #109: reject, recovery race ─────────────────────────
+describe('second review of #109: Return.rejectReturn', () => {
+  const notifications = require('../../src/services/notificationService');
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  function setupReject(ret) {
+    const calls = [];
+    const client = {
+      query: jest.fn(async (sql, params) => {
+        const s = String(sql); calls.push([s, params]);
+        if (/FROM return_requests WHERE id = \$1 FOR UPDATE/.test(s)) return { rows: [{ ...ret }] };
+        if (/UPDATE return_requests/.test(s)) return { rows: [{ ...ret, status: 'rejected', rejection_reason: params[2] }] };
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect = jest.fn().mockResolvedValue(client);
+    return calls;
+  }
+  const updateOf = (calls) => calls.find(([s]) => /UPDATE return_requests/.test(s));
+  const legacy = { id: 'ret-1', order_id: ORDER, user_id: USER, return_type: null };
+  const partB = { ...legacy, return_type: 'damaged', resolution: 'refund' };
+
+  test.each(['requested', 'approved'])('a pre-v46 return (%s): unchanged, no reason needed, the panel default applies, no push', async (status) => {
+    const calls = setupReject({ ...legacy, status });
+    const r = await Return.rejectReturn('ret-1', 'admin-1', '', { defaultReason: 'Rejected via admin panel' });
+    expect(r.status).toBe('rejected');
+    expect(updateOf(calls)[1]).toEqual(['ret-1', 'admin-1', 'Rejected via admin panel']);
+    await flush();
+    expect(notifications.notifyUserReturnUpdate).not.toHaveBeenCalled();
+  });
+
+  test('a pre-v46 return through the API with no reason: saved with none, as before', async () => {
+    const calls = setupReject({ ...legacy, status: 'approved' });
+    await Return.rejectReturn('ret-1', 'admin-1', undefined);
+    expect(updateOf(calls)[1]).toEqual(['ret-1', 'admin-1', null]);
+  });
+
+  test('a Part B return before collection: the reason is required (the panel default never stands in)', async () => {
+    for (const reason of ['', '   ', undefined]) {
+      const calls = setupReject({ ...partB, status: 'requested' });
+      await expect(Return.rejectReturn('ret-1', 'admin-1', reason, { defaultReason: 'Rejected via admin panel' }))
+        .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/why/) });
+      expect(updateOf(calls)).toBeUndefined();
+    }
+  });
+
+  test('a Part B return before collection, with a reason: rejected, and the customer is told why', async () => {
+    const calls = setupReject({ ...partB, status: 'requested' });
+    const r = await Return.rejectReturn('ret-1', 'admin-1', '  Outside the 7-day window  ');
+    expect(r.status).toBe('rejected');
+    expect(updateOf(calls)[1]).toEqual(['ret-1', 'admin-1', 'Outside the 7-day window']);
+    await flush();
+    expect(notifications.notifyUserReturnUpdate).toHaveBeenCalledWith(
+      USER, ORDER, 'rejected', "Your return request wasn't approved: Outside the 7-day window",
+    );
+  });
+
+  test('a Part B return sent for collection (approved): 409, use "Decide after inspection"; nothing changes', async () => {
+    const calls = setupReject({ ...partB, status: 'approved' });
+    await expect(Return.rejectReturn('ret-1', 'admin-1', 'Changed my mind'))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Decide after inspection/) });
+    expect(updateOf(calls)).toBeUndefined();
+    await flush();
+    expect(notifications.notifyUserReturnUpdate).not.toHaveBeenCalled();
+  });
+
+  test('the API maps the Part B refusals: 409 when approved, 400 without a reason', async () => {
+    setupReject({ ...partB, status: 'approved' });
+    let r = res();
+    await ReturnController.rejectReturn({ params: { returnId: 'ret-1' }, body: { rejectionReason: 'x' }, userId: 'admin-1' }, r);
+    expect(r.status).toHaveBeenCalledWith(409);
+    setupReject({ ...partB, status: 'requested' });
+    r = res();
+    await ReturnController.rejectReturn({ params: { returnId: 'ret-1' }, body: {}, userId: 'admin-1' }, r);
+    expect(r.status).toHaveBeenCalledWith(400);
+  });
+});
+
+describe('second review of #109: the recovery race', () => {
+  beforeEach(() => jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true));
+
+  test('recovery while the order is locked (a refund may still be committing): left as is, never read as "no refund"', async () => {
+    const ret = { ...base, status: 'refunding', inspected_at: new Date(0) };
+    const calls = [];
+    const client = {
+      query: jest.fn(async (sql, params) => {
+        const s = String(sql); calls.push([s, params]);
+        if (/FROM return_requests rr/.test(s)) return { rows: [{ ...ret }] };
+        if (/AS stale/.test(s)) return { rows: [{ stale: true }] };
+        if (/FOR UPDATE NOWAIT/.test(s)) throw Object.assign(new Error('could not obtain lock'), { code: '55P03' });
+        return { rows: [] };
+      }),
+      release: jest.fn(),
+    };
+    pool.connect = jest.fn().mockResolvedValue(client);
+    await expect(Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being sent/) });
+    expect(calls.some(([s]) => /FROM payment_refunds/.test(s))).toBe(false);
+    expect(calls.some(([s]) => /UPDATE return_requests/.test(s))).toBe(false);
+  });
+
+  test('the final "refunded" write never overwrites a decision saved meanwhile; it is logged as CRITICAL', async () => {
+    setupDecision(base);
+    pool.query = jest.fn(async (sql) => {
+      const s = String(sql);
+      if (/SET status = 'refunded'/.test(s)) return { rows: [] };
+      if (/SELECT \* FROM return_requests/.test(s)) return { rows: [{ ...base, status: 'rejected' }] };
+      return { rows: [] };
+    });
+    jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({ id: 'pr-9' });
+    const r = await Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' });
+    expect(r).toMatchObject({ status: 'rejected', superseded: true });
+    expect(pool.query.mock.calls.find(([s]) => /SET status = 'refunded'/.test(String(s)))[0])
+      .toMatch(/status IN \('refunding', 'approved'\)/);
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/CRITICAL: refund pr-9 .* is now 'rejected'/));
+  });
+});
+
+describe('second review of #109: wrong / damaged have no deadline in the quote (FI-155)', () => {
+  test('only change of mind and faulty carry a deadline', async () => {
+    jest.spyOn(schema, 'hasReturnsPolicyColumns').mockResolvedValue(true);
+    const order = {
+      id: ORDER, user_id: USER, status: 'completed', delivered_at: new Date(), delivery_fee: '90.00',
+      change_of_mind_open: false, claim_open: false, reported_soon: false,
+      change_of_mind_deadline: new Date(1), claim_deadline: new Date(2),
+    };
+    pool.query = jest.fn(async (sql) => {
+      const s = String(sql);
+      if (/FROM orders o WHERE o.id/.test(s)) return { rows: [order] };
+      return { rows: [] };
+    });
+    const q = await Return.getReturnOptions(ORDER, USER);
+    expect(q.types.change_of_mind).toMatchObject({ allowed: false, deadline: new Date(1) });
+    expect(q.types.faulty).toMatchObject({ allowed: false, deadline: new Date(2) });
+    for (const t of ['wrong_item', 'damaged']) expect(q.types[t]).toMatchObject({ allowed: true, reportedLate: true, deadline: null });
   });
 });

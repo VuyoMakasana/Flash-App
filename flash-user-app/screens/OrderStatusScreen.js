@@ -31,21 +31,15 @@ const ORDER_RANK = {
 };
 
 // PR G2 (#108), Terms Part B1: returns open at delivery; change of mind
-// within 7 days, faulty items up to 6 months. A UX convenience only: the
-// return screen shows each reason's own window from the server, which is the
-// real, authoritative check. delivered_at missing (an order delivered before
-// that column existed) is treated as the backend treats it: not eligible,
-// since there's no way to verify the window.
-const LONGEST_RETURN_WINDOW_MONTHS = 6;
-
+// within 7 days, faulty items up to 6 months, wrong or damaged items with no
+// outer limit (founder decision FI-155). So the button stays from delivery
+// on; the return screen shows each reason's own window from the server,
+// which is the real, authoritative check. delivered_at missing (an order
+// delivered before that column existed) is treated as the backend treats
+// it: not eligible, since there's no way to verify the window.
 function getReturnEligibility(order) {
   if (!order.delivered_at) {
     return { canRequest: false, message: 'Returns aren’t available for this order.' };
-  }
-  const lastDay = new Date(order.delivered_at);
-  lastDay.setMonth(lastDay.getMonth() + LONGEST_RETURN_WINDOW_MONTHS);
-  if (Date.now() > lastDay.getTime()) {
-    return { canRequest: false, message: 'The return period for this order has ended.' };
   }
   return { canRequest: true, message: null };
 }

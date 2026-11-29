@@ -432,6 +432,60 @@ d('PR G2: returns before and after v46 (real database)', () => {
     expect(paystackService.refundTransaction).toHaveBeenCalledTimes(1);
   });
 
+  test('after v46 (second review): a Part B return is rejected only before collection, with a reason', async () => {
+    const o = await deliveredOrder();
+    const ret = await Return.requestReturnV46(o.id, userId, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: o.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/r1`, resourceType: 'image' }]);
+    await expect(Return.rejectReturn(ret.id, adminId, '', { defaultReason: 'Rejected via admin panel' }))
+      .rejects.toMatchObject({ status: 400 });
+    const r = await Return.rejectReturn(ret.id, adminId, 'Photos show wear, not damage');
+    expect(r).toMatchObject({ status: 'rejected', rejection_reason: 'Photos show wear, not damage', rejected_by: adminId });
+
+    const o2 = await deliveredOrder();
+    const ret2 = await Return.requestReturnV46(o2.id, userId, {
+      return_type: 'wrong_item', resolution: 'replacement', items: [{ order_item_id: o2.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/r2`, resourceType: 'image' }]);
+    await Return.approveReturn(ret2.id, adminId);
+    await expect(Return.rejectReturn(ret2.id, adminId, 'too late'))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Decide after inspection/) });
+    expect((await pool.query('SELECT status FROM return_requests WHERE id = $1', [ret2.id])).rows[0].status).toBe('approved');
+  });
+
+  test('after v46 (FI-155): damaged reported 7 months after delivery is accepted and flagged; faulty is refused', async () => {
+    const o = await deliveredOrder({ deliveredAgo: '7 months' });
+    const quote = await Return.getReturnOptions(o.id, userId);
+    expect(quote.types.damaged).toMatchObject({ allowed: true, reportedLate: true, deadline: null });
+    expect(quote.types.faulty.allowed).toBe(false);
+    const ret = await Return.requestReturnV46(o.id, userId, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: o.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/late`, resourceType: 'image' }]);
+    expect(ret.reportedLate).toBe(true);
+  });
+
+  test('after v46 (second review): recovery while another session holds the order lock leaves the return alone', async () => {
+    const o = await deliveredOrder();
+    const ret = await Return.requestReturnV46(o.id, userId, {
+      return_type: 'damaged', resolution: 'refund', items: [{ order_item_id: o.items[0], quantity_returned: 1 }],
+    }, [{ publicId: `${tag}/lk`, resourceType: 'image' }]);
+    await collected(ret.id);
+    await pool.query(
+      "UPDATE return_requests SET status = 'refunding', inspected_at = NOW() - INTERVAL '3 minutes' WHERE id = $1", [ret.id],
+    );
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [o.id]);
+      await expect(Return.decideAfterInspection(ret.id, { decision: 'approve', adminId }))
+        .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/still being sent/) });
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    expect((await pool.query('SELECT status FROM return_requests WHERE id = $1', [ret.id])).rows[0].status).toBe('refunding');
+    expect(paystackService.refundTransaction).not.toHaveBeenCalled();
+  });
+
   test('after v46: the pre-v46 return can still be finalized the old way', async () => {
     await collected(oldReturnId);
     const out = await Return.finalizeRefund(oldReturnId, adminId);

@@ -13,8 +13,8 @@ import {
 } from '../services/returnQuote';
 
 // PR G2 (#108): a return under the Terms, Part B.
-//   1. why (change of mind within 7 days; wrong / damaged / faulty up to
-//      6 months, wrong / damaged ideally within 48 hours);
+//   1. why (change of mind within 7 days; faulty up to 6 months; wrong /
+//      damaged ideally within 48 hours, later reports flagged, never refused);
 //   2. which items (B3: underwear, lingerie and earrings can't be returned for
 //      a change of mind);
 //   3. what the customer wants (refund, replacement or repair);
@@ -26,8 +26,8 @@ import {
 
 const TYPE_HINTS = {
   change_of_mind: 'Within 7 days of delivery. A collection fee applies; the delivery fee isn’t refunded.',
-  wrong_item: 'Not what you ordered. Photos needed. No fee.',
-  damaged: 'Damaged when it arrived. Photos needed. No fee.',
+  wrong_item: 'Not what you ordered. Photos needed. No fee. Best reported within 48 hours of delivery.',
+  damaged: 'Damaged when it arrived. Photos needed. No fee. Best reported within 48 hours of delivery.',
   faulty: 'A fault that appeared within 6 months. Photos needed. No fee.',
 };
 
@@ -267,7 +267,7 @@ export default function ReturnRequestScreen() {
                 <View style={styles.info}>
                   <Text style={[styles.name, !info.allowed && styles.disabledText]}>{RETURN_TYPE_LABELS[t]}</Text>
                   <Text style={styles.meta}>
-                    {info.allowed ? `${TYPE_HINTS[t]} Until ${formatDate(info.deadline)}.` : info.reason}
+                    {info.allowed ? `${TYPE_HINTS[t]}${info.deadline ? ` Until ${formatDate(info.deadline)}.` : ''}` : info.reason}
                   </Text>
                   {info.allowed && t === 'change_of_mind' && (
                     <Text style={styles.fee}>Collection fee {rand(info.collectionFee)}</Text>

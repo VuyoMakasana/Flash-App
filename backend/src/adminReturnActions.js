@@ -85,6 +85,53 @@ function decideReturnAction(component) {
   };
 }
 
+// Second review of #109: "Reject" on a return, with a typed reason.
+//   - pre-v46 returns: as before (requested or approved; no reason typed ->
+//     "Rejected via admin panel");
+//   - Part B returns: only while 'requested' (before collection), reason
+//     required, the customer is told (Return.rejectReturn). Hidden once a
+//     Part B return is approved; if AdminJS hasn't loaded return_type yet
+//     (it does after the restart that follows step E, FI-151), the model
+//     refuses with a 409 that says to use "Decide after inspection".
+const LEGACY_PANEL_REASON = 'Rejected via admin panel';
+
+function rejectReturnAction(component) {
+  return {
+    actionType: 'record',
+    icon: 'XCircle',
+    label: 'Reject',
+    component: component || false,
+    guard: component ? undefined : 'Reject this return?',
+    isAccessible: ({ record }) => {
+      if (!record) return false;
+      const status = record.param('status');
+      if (record.param('return_type')) return status === 'requested';
+      return ['requested', 'approved'].includes(status);
+    },
+    handler: async (request, _response, context) => {
+      const { record, currentAdmin } = context;
+      if (request.method !== 'post') {
+        return { record: record.toJSON(currentAdmin) };
+      }
+      const returnId = record.id();
+      const reason = String(request.payload?.reason ?? '').trim();
+      try {
+        const result = await Return.rejectReturn(returnId, currentAdmin.id, reason, { defaultReason: LEGACY_PANEL_REASON });
+        await AdminAction.log(currentAdmin.id, 'return_reject', 'return_requests', returnId, {
+          rejectionReason: result?.rejection_reason || reason || null,
+        });
+        record.set('status', 'rejected');
+        return { record: record.toJSON(currentAdmin), notice: { message: 'Return rejected.', type: 'success' } };
+      } catch (err) {
+        await AdminAction.log(currentAdmin.id, 'return_reject_failed', 'return_requests', returnId, {
+          rejectionReason: reason || null, error: err.message,
+        });
+        return { record: record.toJSON(currentAdmin), notice: { message: `Not rejected: ${err.message}`, type: 'error' } };
+      }
+    },
+  };
+}
+
 async function attachReturnEvidence(response) {
   const record = response?.record;
   if (!record?.params || !record.id) return response;
@@ -126,4 +173,4 @@ async function attachReturnEvidence(response) {
   return response;
 }
 
-module.exports = { decideReturnAction, attachReturnEvidence, TYPE_LABELS };
+module.exports = { decideReturnAction, rejectReturnAction, attachReturnEvidence, TYPE_LABELS, LEGACY_PANEL_REASON };

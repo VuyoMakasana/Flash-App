@@ -71,12 +71,15 @@ function eligibility(type, windows) {
       ? { allowed: true }
       : { allowed: false, reason: 'Change-of-mind returns close 7 days after delivery.' };
   }
-  if (!windows.claimOpen) {
-    return { allowed: false, reason: 'Returns for wrong, damaged or faulty items close 6 months after delivery.' };
+  if (type === 'faulty') {
+    return windows.claimOpen
+      ? { allowed: true, reportedLate: false }
+      : { allowed: false, reason: 'Faulty-item claims close 6 months after delivery.' };
   }
-  // Wrong or damaged: "ideally within 48 hours" (B1). Flagged, not refused.
-  const reportedLate = (type === 'wrong_item' || type === 'damaged') && !windows.reportedSoon;
-  return { allowed: true, reportedLate };
+  // Wrong or damaged: "ideally within 48 hours" (B1), with no outer limit
+  // (founder decision FI-155, second review of #109): never refused for
+  // lateness; after 48 hours it is flagged for the admin.
+  return { allowed: true, reportedLate: !windows.reportedSoon };
 }
 
 // Who pays the collection: the customer for a change of mind (the distance-

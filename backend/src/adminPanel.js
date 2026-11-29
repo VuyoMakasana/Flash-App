@@ -41,7 +41,7 @@ const { manualRetryOrderRefund } = require('./services/paymentReconciliationJob'
 // PR G1 (#106), audit H7: full or partial admin refund with a typed reason.
 const { refundOrderAction } = require('./adminRefundAction');
 // PR G2 (#108): returns under the Terms, Part B.
-const { decideReturnAction, attachReturnEvidence } = require('./adminReturnActions');
+const { decideReturnAction, rejectReturnAction, attachReturnEvidence } = require('./adminReturnActions');
 const SosAlert = require('./models/SosAlert');
 const ChatReport = require('./models/ChatReport');
 const Inventory = require('./models/Inventory');
@@ -1459,29 +1459,10 @@ function buildResources(db, components = {}) {
                 return { record: record.toJSON(currentAdmin), notice: { message: 'Return approved — reverse-delivery order dispatched.', type: 'success' } };
               },
             },
-            rejectReturn: {
-              actionType: 'record',
-              component: false,
-              guard: 'Reject this return?',
-              isAccessible: ({ record }) => ['requested', 'approved'].includes(record.param('status')),
-              after: [stripSensitive],
-              // PROTOTYPE NOTE: the old hand-written admin.js page had a
-              // free-text rejection-reason modal. A generic reason here
-              // instead of a real text-input form is a deliberate, honest
-              // scope cut for this pass — a real text input needs a custom
-              // AdminJS frontend component (its own bundling/registration
-              // step, not proven yet in this setup), not just a backend
-              // handler. Return.rejectReturn's rejectionReason parameter is
-              // already nullable, so this isn't a data-model gap, only a
-              // UI one — worth a real follow-up, not silently dropped.
-              handler: async (request, response, context) => {
-                const { record, currentAdmin } = context;
-                await Return.rejectReturn(record.id(), currentAdmin.id, 'Rejected via admin panel');
-                AdminAction.log(currentAdmin.id, 'return_reject', 'return_requests', record.id());
-                record.set('status', 'rejected');
-                return { record: record.toJSON(currentAdmin), notice: { message: 'Return rejected.', type: 'success' } };
-              },
-            },
+            // Second review of #109: a typed reason; Part B returns only before
+            // collection (reason required, customer told); see
+            // adminReturnActions.js. Replaces the generic-reason prototype.
+            rejectReturn: { ...rejectReturnAction(components.RejectReturn), after: [stripSensitive] },
             // PR G2 (#108): stage 2 for returns under the Terms, Part B.
             decideReturn: { ...decideReturnAction(components.ReturnDecision), after: [stripSensitive] },
             // Old-flow returns only (made before v46); Return.finalizeRefund
@@ -2506,6 +2487,11 @@ async function mountAdminPanel(app) {
     'ReturnDecision',
     path.join(__dirname, 'adminComponents', 'ReturnDecision.jsx'),
   );
+  // Second review of #109: Reject with a typed reason.
+  const rejectReturnComponent = componentLoader.add(
+    'RejectReturn',
+    path.join(__dirname, 'adminComponents', 'RejectReturn.jsx'),
+  );
 
   const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '');
   // Explicit `schema: 'public'` (previously unset, silently falling back to
@@ -2527,7 +2513,7 @@ async function mountAdminPanel(app) {
   // the marketing_* resources even before this section's own five
   // additions) — full visibility should extend to what the logs
   // themselves say is actually mounted, not just the panel's own UI.
-  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent }));
+  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent, RejectReturn: rejectReturnComponent }));
 
   const admin = new AdminJS({
     rootPath: ADMIN_PANEL_PATH,
