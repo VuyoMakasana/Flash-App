@@ -106,6 +106,7 @@ Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 - Publish from an up-to-date `main`, after the backend change it needs is deployed.
 - **How it reaches phones:** the app downloads the update on launch and uses it **the next time it's opened**, so close and reopen the app twice to be sure.
 - **When a new build is needed instead:** a new native module, a permission or other `app.config.js` change, or an SDK change. For these, raise `version` in `app.config.js` (e.g. 1.0.0 → 1.0.1), because updates are tied to the version (`runtimeVersion: appVersion`). Then repeat steps 3–5.
+  - **The customer app is at 1.1.0 since PR #109** (the return screen needs the new native module `expo-image-picker`). Never publish an update of that code to 1.0.0 builds (FI-154).
 
 ## 7. The day the TestFlight builds install: Sunday's real-money test
 Formerly "Sunday 29 November" (L-16 in `LAUNCH_INFRA_CHECKLIST.md`). It now runs on the first day both TestFlight builds are installed on the testers' iPhones (steps 3–5). The money rules are unchanged: Flash Closet only, card only, cash off.

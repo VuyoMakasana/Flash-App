@@ -30,23 +30,16 @@ const ORDER_RANK = {
   completed: 6,
 };
 
-// Mirrors the backend's own eligibility window (Return.js's
-// ELIGIBILITY_WINDOW_HOURS) — this is a UX convenience only, the server is
-// the real, authoritative check. Blocked for the first RETURN_WINDOW_HOURS
-// after delivery, open at and after that mark indefinitely (no upper
-// bound). delivered_at missing entirely (an order that reached
-// delivered/completed before that column existed) is treated the same
-// conservative way the backend treats it: not eligible, since there's no
-// way to verify the window.
-const RETURN_WINDOW_HOURS = 48;
-
+// PR G2 (#108), Terms Part B1: returns open at delivery; change of mind
+// within 7 days, faulty items up to 6 months, wrong or damaged items with no
+// outer limit (founder decision FI-155). So the button stays from delivery
+// on; the return screen shows each reason's own window from the server,
+// which is the real, authoritative check. delivered_at missing (an order
+// delivered before that column existed) is treated as the backend treats
+// it: not eligible, since there's no way to verify the window.
 function getReturnEligibility(order) {
   if (!order.delivered_at) {
     return { canRequest: false, message: 'Returns aren’t available for this order.' };
-  }
-  const elapsedHours = (Date.now() - new Date(order.delivered_at).getTime()) / 36e5;
-  if (elapsedHours < RETURN_WINDOW_HOURS) {
-    return { canRequest: false, message: `Returns open ${RETURN_WINDOW_HOURS} hours after delivery` };
   }
   return { canRequest: true, message: null };
 }
@@ -372,7 +365,7 @@ export default function OrderStatusScreen() {
       )}
 
       {/* Return */}
-      {order.status === 'completed' && !order.return_requested && (() => {
+      {['delivered', 'completed'].includes(order.status) && !order.is_return_order && !order.return_requested && (() => {
         const { canRequest, message } = getReturnEligibility(order);
         return (
           <View>

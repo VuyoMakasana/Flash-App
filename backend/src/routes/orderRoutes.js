@@ -4,6 +4,8 @@ const { authenticate, requireRole } = require("../middleware/auth");
 const { validateId } = require("../middleware/validation");
 const { orderLimiter } = require("../middleware/rateLimiter");
 const OrderController = require("../controllers/orderController");
+const ReturnController = require("../controllers/returnController");
+const { withReturnPhotos } = require("../middleware/upload");
 const { requireFeature } = require("../middleware/requireFeature");
 
 // orderLimiter (5/min) is scoped to this exact route, not the whole
@@ -39,12 +41,15 @@ router.put(
   validateId,
   OrderController.updateOrderStatus,
 );
+// PR G2 (#108): the same handler as POST /api/returns/:orderId (it used to be
+// a second copy in OrderController), with up to 5 evidence photos.
 router.post(
   "/:orderId/return",
   authenticate,
   requireRole("user"),
   validateId,
-  OrderController.requestReturn,
+  withReturnPhotos,
+  ReturnController.requestReturn,
 );
 router.post(
   "/:orderId/select-driver",

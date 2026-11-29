@@ -4,6 +4,34 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-11-28 — PR G2: returns per the Terms, Part B (#108, `launch/g2-returns`)
+- **Migration v46** (`v46_returns_policy.sql`, rollback, SHA256SUMS, baseline `aefbc6af` → `3c793d4b`, `v46_rehearsal.sh`): `return_requests` gets `return_type`, `resolution`, `photo_keys`, `conditions_confirmed`, `inspection_notes`, `inspected_at`, `inspected_by` and `return_requests_policy_check`. No new table (rule 9: RLS already on). **Not applied**; the founder runs A–E after the second review.
+- **Deploy order:** `services/returnsSchema.js` checks for the seven columns (cached 60 s, fails safe). Before v46: the old flow, unchanged; a new-style request gets 503 `RETURNS_UPGRADING`. After: the Part B flow; a request without a type gets 400 `RETURN_TYPE_REQUIRED`.
+- **Rules** (`services/returnPolicy.js`): windows computed in Postgres (7 days, 6 months, 48 hours); collection fee = `Order.calculateDeliveryFee` for the order's trip; B3 exclusions for change of mind only; refunds per B4 (change of mind: items less the fee; wrong / damaged / faulty refund: items plus the delivery fee).
+- **Customer:** `GET /api/returns/:orderId/options` (the quote shown before confirming); `POST /api/orders/:orderId/return` accepts multipart with up to 5 photos (real JPG / PNG bytes, uploaded only after the order is checked as theirs, deleted again if the request fails).
+- **Admin:** *Approve collection* (was Approve), then *Decide after inspection* (approve / reject with notes) → `Return.decideAfterInspection`, claimed under a row lock, refund through `RefundService.adminRefund`, audited in `admin_actions`; evidence on the return's page.
+- **App:** `ReturnRequestScreen` rewritten (reason, items, remedy, photos, B2 tick, fee and refund before confirming); `expo-image-picker` ~17.0.11 (founder-approved; same as the driver app; no microphone; camera / photo texts about returns); the order screen offers returns from delivery for 6 months.
+- **Tests:** unit `returnsTermsPartB.test.js` (54) and `adminReturnActions.test.js` (8); integration `returnsPolicy.test.js` (15) on real Postgres: rollback → old flow and 503 → re-apply → Part B flow, refunds, replacement, rejection, the CHECK, and an old return finalized the old way. App preview vs server formula: 320 cases, 0 mismatches. Both apps bundle.
+- **Review of #109 (CodeRabbit, each checked against the code):**
+  - the CHECK could evaluate to NULL (and so pass) for a repair on an untyped row: now `return_type IS NOT DISTINCT FROM 'faulty'`, and a resolution needs a type. v46 re-fingerprinted (AFTER `3c793d4b`, file `da804b1a`), re-rehearsed;
+  - a failed v46 check no longer falls back to writing an old-flow return: 503 `RETURNS_UNAVAILABLE`;
+  - whole-number quantities only (`1.5` was read as 1);
+  - multipart text fields and parts are bounded;
+  - a photo that can't be deleted after a failed request is logged;
+  - the customer is told when Paystack accepted a refund that couldn't be saved; pushes never hold up the admin's answer;
+  - a return stuck in `refunding` is settled from its own refund by opening *Decide after inspection* again (never a second refund);
+  - `stripSensitive` on the return actions and G1's refund action, as the panel's rule says;
+  - web uploads send the real `File`.
+  - **Not changed, recorded:** FI-153 to FI-155; v45's rehearsal derives its fixture from the current baseline, so it only runs at its own commit, like v44's (documented).
+- **Founder's second review of #109 (2026-11-29):**
+  - **Reject (CodeRabbit, outside the diff):** a Part B return can be rejected with Reject only while `requested`, with a reason the customer is told; once `approved` it is refused (409) and must go through *Decide after inspection*. Pre-v46 returns unchanged. The admin panel's Reject now takes a typed reason (`adminComponents/RejectReturn.jsx`) and is hidden for collected Part B returns.
+  - **FI-155 (founder):** no outer time limit for wrong / damaged; flagged after 48 hours; faulty keeps 6 months.
+  - **FI-154 (founder):** user app `version` 1.1.0. **No OTA (EAS) update of this code may go to 1.0.0 builds**: they don't have `expo-image-picker`; the 1.1.0 runtime version keeps them apart.
+  - **Recovery race (CodeRabbit):** recovery takes the order row lock with `NOWAIT`, so a refund still being written is never read as "no refund"; the final "refunded" write never overwrites a decision saved meanwhile (logged as CRITICAL instead).
+  - FOUND_ISSUES: the FI-092..FI-114 table gets its Area column; FI-102 wording.
+  - **v46 unchanged** (file `da804b1a…`, baseline `3c793d4b…`).
+- **Limits recorded:** FI-148 to FI-153 (FI-153 stays open for a later PR).
+
 ## 2026-11-28 — PR G1: money correctness, matching the Terms (#106, `launch/g1-money-correctness`)
 - **Plan:** `docs/TERMS_ALIGNMENT_PLAN.md` (G1–G4, F; which need a migration, always through PROD_MIGRATIONS).
 - **Cancellation (Terms A9):** new `services/cancellationPolicy.js`.

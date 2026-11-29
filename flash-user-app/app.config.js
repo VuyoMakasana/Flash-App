@@ -17,7 +17,7 @@ module.exports = () => ({
     name: 'Flash',
     slug: 'flash-user-app',
     owner: 'vuyomakasana',
-    version: '1.0.0',
+    version: '1.1.0',
     // Required for EAS Update — added by `eas update:configure`'s own
     // recommendation (it couldn't auto-write these into this dynamic
     // app.config.js). runtimeVersion "appVersion" ties update compatibility
@@ -72,8 +72,10 @@ module.exports = () => ({
         googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY,
       },
       infoPlist: {
-        NSCameraUsageDescription: 'Flash needs camera access to take photos of your documents.',
-        NSPhotoLibraryUsageDescription: 'Flash needs access to your photo library so you can upload a profile photo.',
+        // PR G2 (#108): the only camera / photo use is return evidence
+        // (Terms, Part B). Kept identical to the expo-image-picker plugin below.
+        NSCameraUsageDescription: 'Flash uses your camera to photograph an item you\'re returning.',
+        NSPhotoLibraryUsageDescription: 'Flash uses your photos so you can choose a photo of an item you\'re returning.',
         // PR E (#104): while-using only. The user app never asks for
         // background ("Always") location; the expo-location plugin below
         // is told to leave those keys out.
@@ -92,6 +94,8 @@ module.exports = () => ({
         'ACCESS_COARSE_LOCATION',
         'RECEIVE_BOOT_COMPLETED',
         'VIBRATE',
+        // PR G2 (#108): photographing an item being returned.
+        'CAMERA',
       ],
       config: {
         googleMaps: {
@@ -108,6 +112,18 @@ module.exports = () => ({
           locationAlwaysAndWhenInUsePermission: false,
           locationAlwaysPermission: false,
           locationWhenInUsePermission: 'Flash uses your location to check your delivery address is in our area and to show nearby stores.',
+        },
+      ],
+      [
+        // PR G2 (#108): photos of an item being returned (Terms, Part B).
+        // Photos only, so no microphone permission (false removes it on iOS
+        // and blocks RECORD_AUDIO on Android). It ships no privacy manifest
+        // of its own (checked in node_modules, 17.0.11).
+        'expo-image-picker',
+        {
+          cameraPermission: 'Flash uses your camera to photograph an item you\'re returning.',
+          photosPermission: 'Flash uses your photos so you can choose a photo of an item you\'re returning.',
+          microphonePermission: false,
         },
       ],
       'expo-notifications',
