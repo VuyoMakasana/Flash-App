@@ -490,9 +490,14 @@ class Return extends BaseModel {
 
       let itemsSubtotal = 0;
       const lineItems = [];
+      const seen = new Set();
       for (const { order_item_id, quantity_returned } of items) {
         const it = owned.get(order_item_id);
         if (!it) throw clientError("One or more selected items do not belong to this order");
+        // Review of #109: each item once (its quantity says how many), so it
+        // is never counted twice in the refund.
+        if (seen.has(order_item_id)) throw clientError("Each item can be listed once; set its quantity instead.");
+        seen.add(order_item_id);
         // Review of #109: whole numbers only ("1.5" is refused, not read as 1).
         const rawQty = String(quantity_returned ?? "").trim();
         const qty = /^\d+$/.test(rawQty) ? Number(rawQty) : NaN;

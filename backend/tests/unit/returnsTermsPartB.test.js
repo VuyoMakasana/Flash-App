@@ -708,3 +708,14 @@ describe('second review of #109: wrong / damaged have no deadline in the quote (
     for (const t of ['wrong_item', 'damaged']) expect(q.types[t]).toMatchObject({ allowed: true, reportedLate: true, deadline: null });
   });
 });
+
+describe('third review of #109: an item listed twice', () => {
+  test('is refused with a 400 before anything is written (never counted twice)', async () => {
+    const calls = setupRequest();
+    await expect(Return.requestReturnV46(ORDER, USER, {
+      return_type: 'damaged', resolution: 'refund',
+      items: [{ order_item_id: 'oi-1', quantity_returned: 1 }, { order_item_id: 'oi-1', quantity_returned: 1 }],
+    }, [{ publicId: 'p', resourceType: 'image' }])).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/listed once/) });
+    expect(calls.some(([s]) => /INSERT INTO return_requests/.test(s))).toBe(false);
+  });
+});
