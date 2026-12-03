@@ -257,7 +257,9 @@ async function reconcileStuckRefunds() {
         // FI-029 (#58): the webhook was missed, so this poll is the only place
         // the failure is seen; email the admins (the socket room has no listener).
         if (done && !done.alreadyFinalized) {
-          await RefundService.alertRefundFailed({ orderId: done.orderId, stray: done.stray });
+          await RefundService.alertRefundFailed({
+            orderId: done.orderId, refundId: done.refundId, paymentId: done.paymentId, stray: done.stray,
+          });
         }
       }
       // pending/processing: still in flight, leave it for the next poll.

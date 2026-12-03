@@ -197,21 +197,27 @@ export const DriverProvider = ({ children }) => {
     return data;
   }, [_postLogin]);
 
+  // Review of #110: a failing early step (stopping location tracking,
+  // clearing storage) must never leave the driver signed in, so each step is
+  // isolated and the session is always cleared in `finally`.
   const logout = useCallback(async () => {
-    await stopBackgroundLocation();
-    await AsyncStorage.removeItem(AS_KEYS.activeOrder);
-    // driverApi.auth.logout() revokes the refresh token server-side (POST
-    // /auth/logout) before clearing local tokens — previously this called
-    // clearTokens() directly, leaving the refresh_tokens row live
-    // server-side until it expired naturally or the periodic purge job ran.
-    await driverApi.auth.logout();
-    // Clear non-sensitive data
-    await AsyncStorage.removeItem(AS_KEYS.driver).catch(() => {});
-
-    setToken(null);
-    setDriver(null);
-    setIsOnlineState(false);
-    setActiveOrderState(null);
+    try {
+      await stopBackgroundLocation().catch(() => {});
+      await AsyncStorage.removeItem(AS_KEYS.activeOrder).catch(() => {});
+      // driverApi.auth.logout() revokes the refresh token server-side (POST
+      // /auth/logout) before clearing local tokens — previously this called
+      // clearTokens() directly, leaving the refresh_tokens row live
+      // server-side until it expired naturally or the periodic purge job ran.
+      // It clears the stored tokens itself, even if the server call fails.
+      await driverApi.auth.logout();
+    } finally {
+      // Clear non-sensitive data
+      await AsyncStorage.removeItem(AS_KEYS.driver).catch(() => {});
+      setToken(null);
+      setDriver(null);
+      setIsOnlineState(false);
+      setActiveOrderState(null);
+    }
   }, []);
 
   const handleSessionExpired = useCallback(async () => {

@@ -65,23 +65,51 @@ describe('sendAdminAlertEmail', () => {
 
 describe('RefundService.alertRefundFailed', () => {
   const RefundService = require('../../src/services/refundService');
+  const sent = () => emailMock.sendPaymentAlertEmail.mock.calls[0][0];
 
-  test('first or second failure: the admins are emailed with the amount and Paystack\'s refund id', async () => {
-    const spy = emailMock.sendPaymentAlertEmail;
+  test('describes the exact attempt that failed (by refund id), not the latest failed row', async () => {
     jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
-    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '130.00', refund_reference: 'rf_9' }] });
-    expect(await RefundService.alertRefundFailed({ orderId: 'o1' })).toBe(true);
-    expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '130.00', refund_reference: 'rf_9', reason: 'customer_cancel', order_status: 'cancelled' }] });
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' })).toBe(true);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/WHERE pr\.id = \$1/);
+    expect(params).toEqual(['pr-9']);
+    expect(sent()).toEqual(expect.objectContaining({
       title: 'A refund failed on Paystack', orderId: 'o1', amount: '130.00',
-      details: expect.arrayContaining(['Paystack refund id: rf_9']),
+      details: expect.arrayContaining(['Paystack refund id: rf_9', "This was the order's refund."]),
     }));
+    expect(sent().details.join(' ')).toMatch(/retried automatically \(attempt 1 of 3\)/);
   });
 
-  test('third failure: not sent here (alertIfRefundRetriesExhausted already emailed "keeps failing")', async () => {
-    const spy = emailMock.sendPaymentAlertEmail;
+  test('an admin refund on a delivered order: says it is NOT retried automatically', async () => {
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '30.00', refund_reference: 'rf_2', reason: 'admin_partial:One item damaged', order_status: 'delivered' }] });
+    await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-2' });
+    expect(sent().details).toEqual(expect.arrayContaining(['This was a refund an admin made.']));
+    expect(sent().details.join(' ')).toMatch(/NOT retried automatically/);
+  });
+
+  test('third failure of the order: not sent here (alertIfRefundRetriesExhausted already emailed "keeps failing")', async () => {
     jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(3);
-    expect(await RefundService.alertRefundFailed({ orderId: 'o1' })).toBe(false);
-    expect(spy).not.toHaveBeenCalled();
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' })).toBe(false);
+    expect(emailMock.sendPaymentAlertEmail).not.toHaveBeenCalled();
+  });
+
+  test('an extra payment: counted per payment; the 3rd failure is not sent twice', async () => {
+    const orderCount = jest.spyOn(RefundService, 'countFailedOrderRefunds');
+    jest.spyOn(RefundService, 'countFailedStrayRefunds').mockResolvedValue(3);
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-s', paymentId: 'pay-s', stray: true })).toBe(false);
+    expect(RefundService.countFailedStrayRefunds).toHaveBeenCalledWith(expect.anything(), 'pay-s');
+    expect(orderCount).not.toHaveBeenCalled();
+    expect(emailMock.sendPaymentAlertEmail).not.toHaveBeenCalled();
+  });
+
+  test('an extra payment, first failure: sent, retried automatically', async () => {
+    jest.spyOn(RefundService, 'countFailedStrayRefunds').mockResolvedValue(1);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '180.00', refund_reference: 'rf_s', reason: 'stray_charge:late', order_status: 'completed' }] });
+    await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-s', paymentId: 'pay-s', stray: true });
+    expect(sent().details).toEqual(expect.arrayContaining(['This was a refund of an extra payment.']));
+    expect(sent().details.join(' ')).toMatch(/retried automatically/);
   });
 
   test('never throws (a webhook must still answer 200)', async () => {
@@ -95,11 +123,11 @@ describe('where a refund failure is seen', () => {
 
   test('the refund.failed webhook emails (and still emits the socket alert)', async () => {
     const WebhookController = require('../../src/controllers/webhookController');
-    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o1', alreadyFinalized: false, stray: false });
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o1', alreadyFinalized: false, stray: false, refundId: 'pr-1', paymentId: 'pay-1' });
     const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockResolvedValue(true);
     const emit = jest.fn();
     await WebhookController.handleRefundFailed({ data: { id: 123, transaction: { id: 456 } } }, { to: jest.fn(() => ({ emit })) });
-    expect(alert).toHaveBeenCalledWith({ orderId: 'o1', stray: false });
+    expect(alert).toHaveBeenCalledWith({ orderId: 'o1', refundId: 'pr-1', paymentId: 'pay-1', stray: false });
     expect(emit).toHaveBeenCalledWith('fleet_alert', expect.objectContaining({ type: 'refund_failed' }));
   });
 
@@ -116,10 +144,10 @@ describe('where a refund failure is seen', () => {
     const job = require('../../src/services/paymentReconciliationJob');
     pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'pr1', refund_reference: 'rf_1' }] });
     jest.spyOn(paystackService, 'fetchRefund').mockResolvedValue({ data: { status: 'failed' } });
-    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o2', alreadyFinalized: false, stray: true });
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o2', alreadyFinalized: false, stray: true, refundId: 'pr-2', paymentId: 'pay-2' });
     const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockResolvedValue(true);
     await job.reconcileStuckRefunds();
-    expect(alert).toHaveBeenCalledWith({ orderId: 'o2', stray: true });
+    expect(alert).toHaveBeenCalledWith({ orderId: 'o2', refundId: 'pr-2', paymentId: 'pay-2', stray: true });
   });
 });
 

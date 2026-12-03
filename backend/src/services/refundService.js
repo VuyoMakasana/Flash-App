@@ -90,29 +90,51 @@ class RefundService {
   // FI-029 (#58): Paystack reported a refund as failed (the refund.failed
   // webhook, or the reconciliation job's poll when that webhook was missed).
   // The admin socket room has no listener, so email is the alert channel.
-  // The 3rd failure is already emailed by alertIfRefundRetriesExhausted, so
-  // it isn't sent twice. Alert only; never moves money; never throws.
-  static async alertRefundFailed({ orderId, stray = false }) {
+  //   - It describes the exact attempt that failed (refundId from
+  //     finalizeRefund), never "the latest failed row" (review of #110).
+  //   - The 3rd failure (per order, or per extra payment for a stray charge)
+  //     is already emailed by alertIfRefundRetriesExhausted, so it isn't sent
+  //     twice.
+  //   - It says whether the refund is retried automatically: only cancelled
+  //     card orders (reconcileMissingRefunds) and extra payments
+  //     (reconcileStrayRefunds) are; an admin refund on a delivered order is
+  //     not.
+  // Alert only; never moves money; never throws.
+  static async alertRefundFailed({ orderId, refundId = null, paymentId = null, stray = false }) {
     try {
       if (!orderId) return false;
-      if (!stray && await RefundService.countFailedOrderRefunds(db, orderId) >= MAX_AUTOMATIC_REFUND_ATTEMPTS) {
-        return false;
-      }
-      const last = await db.query(
-        `SELECT amount, refund_reference FROM payment_refunds
-         WHERE order_id = $1 AND status = 'failed'
-         ORDER BY updated_at DESC NULLS LAST LIMIT 1`,
-        [orderId],
+      const failures = stray
+        ? (paymentId ? await RefundService.countFailedStrayRefunds(db, paymentId) : 0)
+        : await RefundService.countFailedOrderRefunds(db, orderId);
+      if (failures >= MAX_AUTOMATIC_REFUND_ATTEMPTS) return false;
+
+      const found = await db.query(
+        refundId
+          ? `SELECT pr.amount, pr.refund_reference, pr.reason, o.status AS order_status
+             FROM payment_refunds pr LEFT JOIN orders o ON o.id = pr.order_id
+             WHERE pr.id = $1`
+          : `SELECT pr.amount, pr.refund_reference, pr.reason, o.status AS order_status
+             FROM payment_refunds pr LEFT JOIN orders o ON o.id = pr.order_id
+             WHERE pr.order_id = $1 AND pr.status = 'failed'
+             ORDER BY pr.updated_at DESC NULLS LAST LIMIT 1`,
+        [refundId || orderId],
       );
-      const row = last.rows[0] || {};
+      const row = found.rows[0] || {};
+      const adminRefund = String(row.reason || "").startsWith("admin_");
+      const retried = stray || (row.order_status === "cancelled" && !String(row.reason || "").startsWith("admin_partial:"));
+      let kind = "This was the order's refund.";
+      if (stray) kind = "This was a refund of an extra payment.";
+      else if (adminRefund) kind = "This was a refund an admin made.";
       await sendPaymentAlertEmail({
         title: "A refund failed on Paystack",
         orderId,
         amount: row.amount ?? null,
         details: [
           `Paystack refund id: ${row.refund_reference || "unknown"}`,
-          stray ? "This was a refund of an extra payment." : "This was the order's refund.",
-          "The customer has not been paid back. It is retried automatically (up to 3 attempts); check it in the admin panel.",
+          kind,
+          retried
+            ? `The customer has not been paid back yet. It is retried automatically (attempt ${failures} of ${MAX_AUTOMATIC_REFUND_ATTEMPTS}); check it in the admin panel.`
+            : "The customer has not been paid back. It is NOT retried automatically: review it and refund again from the admin panel.",
         ],
       });
       return true;
@@ -664,7 +686,7 @@ class RefundService {
       if (outcome === "failed") {
         await RefundService.alertIfRefundRetriesExhausted({ orderId, paymentId, amount, stray });
       }
-      return { orderId, alreadyFinalized: false, stray };
+      return { orderId, alreadyFinalized: false, stray, refundId, paymentId };
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
