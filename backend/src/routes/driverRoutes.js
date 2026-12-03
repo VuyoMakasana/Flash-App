@@ -130,12 +130,16 @@ router.get(
   "/earnings",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getEarnings,
 );
 router.get(
   "/wallet",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getWallet,
 );
 // Driver withdrawals are permanently off for launch (founder decision,
@@ -154,6 +158,8 @@ router.get(
   "/active-order",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getActiveOrder,
 );
 // SECURITY FIX: this had no auth middleware at all — unlike every other

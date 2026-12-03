@@ -52,6 +52,32 @@ async function issueTokenPair(id, role) {
   return { accessToken, refreshToken };
 }
 
+// ─── DRIVER SIGN-IN GATE (FI-025, #54) ─────────────────────────────────────
+// Founder decision 2026-12-03: a driver who is still onboarding signs in
+// normally (the usual token pair, with their status in the response), so the
+// app can take them to document upload or the review screen. Every order,
+// earnings, wallet and online route stays behind requireApprovedDriver, which
+// reads the status from the database on each request (tokens never carry it).
+// Rejected and suspended drivers are still refused, as before.
+const DRIVER_SIGN_IN_STATUSES = ['approved', 'pending_documents', 'documents_submitted', 'under_review'];
+const DRIVER_REFUSED_MESSAGES = {
+  rejected:  'Application not approved. Contact support.',
+  suspended: 'Account suspended. Contact support@flashdelivery.co.za.',
+};
+const DRIVER_NEXT_STEP = {
+  pending_documents:   'upload_documents',
+  documents_submitted: 'await_review',
+  under_review:        'await_review',
+};
+function driverSignInRefusal(driver) {
+  if (DRIVER_SIGN_IN_STATUSES.includes(driver.status)) return null;
+  return { error: DRIVER_REFUSED_MESSAGES[driver.status] || 'Account not approved', status: driver.status };
+}
+function driverSignInExtras(driver) {
+  const nextStep = DRIVER_NEXT_STEP[driver.status];
+  return nextStep ? { status: driver.status, nextStep } : { status: driver.status };
+}
+
 // ─── SEND EMAIL VERIFICATION ───────────────────────────────────────────────
 
 async function sendVerificationEmail(userId, email) {
@@ -394,13 +420,11 @@ class AuthController {
       const byGoogle = await pool.query('SELECT * FROM drivers WHERE google_id = $1', [googleId]);
       if (byGoogle.rows.length) {
         const driver = byGoogle.rows[0];
-        if (driver.status !== 'approved') {
-          const msgs = { pending_documents: 'Upload documents.', documents_submitted: 'Under review.', under_review: 'Being reviewed.', rejected: 'Not approved.' };
-          return res.status(403).json({ error: msgs[driver.status] || 'Not approved', status: driver.status });
-        }
+        const refusal = driverSignInRefusal(driver);
+        if (refusal) return res.status(403).json(refusal);
         const { accessToken, refreshToken } = await issueTokenPair(driver.id, 'driver');
         const { password_hash, ...safe } = driver;
-        return res.json({ token: accessToken, refreshToken, driver: safe, isNewDriver: false });
+        return res.json({ token: accessToken, refreshToken, driver: safe, isNewDriver: false, ...driverSignInExtras(driver) });
       }
 
       // Never linked by email: driver emails are not verified (FI-013).
@@ -591,21 +615,11 @@ class AuthController {
       const driver = await Driver.verifyPassword(email, password);
       if (!driver) return res.status(401).json({ error: 'Invalid email or password' });
 
-      if (driver.status !== 'approved') {
-        const msgs = {
-          pending_documents:   'Please upload your required documents.',
-          documents_submitted: 'Documents under review.',
-          under_review:        'Application being reviewed.',
-          rejected:            'Application not approved. Contact support.',
-          // Previously missing — fell through to the generic "Account not
-          // approved" message, indistinguishable from a brand-new applicant.
-          suspended:           'Account suspended. Contact support@flashdelivery.co.za.',
-        };
-        return res.status(403).json({ error: msgs[driver.status] || 'Account not approved', status: driver.status });
-      }
+      const refusal = driverSignInRefusal(driver);
+      if (refusal) return res.status(403).json(refusal);
 
       const { accessToken, refreshToken } = await issueTokenPair(driver.id, 'driver');
-      return res.json({ token: accessToken, refreshToken, driver });
+      return res.json({ token: accessToken, refreshToken, driver, ...driverSignInExtras(driver) });
     } catch (err) {
       console.error('[Auth] loginDriver:', err.message);
       return res.status(500).json({ error: 'Login failed' });
@@ -686,13 +700,11 @@ class AuthController {
       const byApple = await pool.query('SELECT * FROM drivers WHERE apple_id = $1', [appleId]);
       if (byApple.rows.length) {
         const driver = byApple.rows[0];
-        if (driver.status !== 'approved') {
-          const msgs = { pending_documents: 'Upload documents.', documents_submitted: 'Under review.', under_review: 'Being reviewed.', rejected: 'Not approved.' };
-          return res.status(403).json({ error: msgs[driver.status] || 'Not approved', status: driver.status });
-        }
+        const refusal = driverSignInRefusal(driver);
+        if (refusal) return res.status(403).json(refusal);
         const { accessToken, refreshToken } = await issueTokenPair(driver.id, 'driver');
         const { password_hash, ...safe } = driver;
-        return res.json({ token: accessToken, refreshToken, driver: safe, isNewDriver: false });
+        return res.json({ token: accessToken, refreshToken, driver: safe, isNewDriver: false, ...driverSignInExtras(driver) });
       }
 
       const email = appleUser.email || null;

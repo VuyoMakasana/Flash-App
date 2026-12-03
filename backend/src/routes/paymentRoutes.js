@@ -9,7 +9,7 @@
 
 const express           = require('express');
 const router            = express.Router();
-const { authenticate, requireRole } = require('../middleware/auth');
+const { authenticate, requireRole, requireApprovedDriver } = require('../middleware/auth');
 const { validateId } = require('../middleware/validation');
 const PaymentController = require('../controllers/paymentController');
 const { otpLimiter, paymentLimiter } = require('../middleware/rateLimiter');
@@ -78,6 +78,8 @@ router.post(
   '/cash/send-otp',
   authenticate,
   requireRole('driver'),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   otpLimiter,
   PaymentController.sendCashOtp,
 );
@@ -94,6 +96,7 @@ router.post(
   '/cash/confirm',
   authenticate,
   requireRole('driver'),
+  requireApprovedDriver,
   otpLimiter,
   PaymentController.confirmCashReceived,
 );
@@ -102,6 +105,7 @@ router.post(
   '/cash/fail',
   authenticate,
   requireRole('driver'),
+  requireApprovedDriver,
   otpLimiter,
   PaymentController.markCashFailed,
 );

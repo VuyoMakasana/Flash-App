@@ -19,6 +19,8 @@ const {
 const { autoAssignNearestDriver } = require('../services/autoMatchService');
 const paystackService = require('../services/paystackService');
 const { saveDriverPushToken, sendPushNotification, reportPushFailure } = require('../services/notificationService');
+// FI-029 (#58): admin alerts go by email (the 'admin' socket room has no listener).
+const { sendAdminAlertEmail } = require('../services/emailService');
 const bcrypt = require('bcryptjs');
 const { isClosedNow } = require('../services/operatingHoursService');
 const {
@@ -143,11 +145,28 @@ class DriverController {
       const allDone  = REQUIRED_DOCS.every((d) => uploaded.includes(d));
 
       if (allDone) {
-        await db.query(
+        const submitted = await db.query(
           `UPDATE drivers SET status = 'documents_submitted', updated_at = NOW()
-           WHERE id = $1 AND status = 'pending_documents'`,
+           WHERE id = $1 AND status = 'pending_documents'
+           RETURNING id, name, email`,
           [req.userId],
         );
+
+        // FI-029 (#58): nothing listens on the 'admin' socket room, so the
+        // admins are emailed. Only on the real transition (the UPDATE moved
+        // the driver to documents_submitted), so a re-upload doesn't email
+        // again. Best effort: never fails the upload.
+        if (submitted.rows?.length) {
+          const d = submitted.rows[0];
+          sendAdminAlertEmail({
+            subject: 'a new driver application is ready to review',
+            lines: [
+              `Driver: ${d.name || '(no name)'} (${d.email || 'no email'})`,
+              `Driver ID: ${d.id}`,
+              'All required documents are uploaded. Review and approve or reject the driver in the admin panel.',
+            ],
+          }).catch((mailErr) => console.warn('[Driver] Could not email the application alert:', mailErr.message));
+        }
 
         const io = req.app.get('io');
         if (io) {

@@ -4,6 +4,15 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-04 — FI-024, FI-020, FI-025, FI-029 and the R20 wallet mismatch (#110, `launch/fi-024-020-025-029`)
+- **From `main` at `6bed149`** (v46 applied and verified on production). No migration.
+- **FI-024 (#53):** `OrderStatusScreen` no longer crashes when opened with only `{ orderId }` and the fetch fails (the one pre-guard read is null-safe); it shows "We couldn’t load your order" with **Try again**. First render tests in the customer app (`flash-user-app/__tests__/`, jest-expo + Testing Library, founder-approved, local only); the test fails on the old code with the exact crash.
+- **FI-020 (#49):** `PUT /api/orders/:orderId/status` refuses `cancelled` (409 `USE_DRIVER_CANCEL`) and points to `POST /api/drivers/orders/:orderId/cancel`, now covered by its own test (one transaction: count, payout reversal, R20 penalty, re-queue). The driver app never sends `cancelled` there.
+- **FI-025 (#54), founder decision:** onboarding drivers (`pending_documents`, `documents_submitted`, `under_review`) sign in on all three paths with `status` and `nextStep`; rejected / suspended still refused. `requireApprovedDriver` now also gates earnings, wallet, active order, the generic status endpoint, cash actions, the delivery-count increment and trusted-driver requests (a test reads the real routers). Driver app: approved → dashboard, otherwise → onboarding (with **Sign out**).
+- **FI-029 (#58):** the `admin` socket room has no listener; email is the alert channel. New emails: refund failed on Paystack (webhook and poll, no duplicate on the 3rd failure), driver connection lost, new driver application ready. New `sendAdminAlertEmail` (every value escaped).
+- **Wallet mismatch (2026-11-29, R20):** cash commission collected from the wallet (`recordCashCommission`) changed `wallet_balance` with no ledger row. Now ledgered as `commission_debit` and subtracted by the daily check (FI-156). No data changed: the historic R20 keeps showing until the founder decides on a correction. Read-only confirmation query in the #110 report; it was checked on a rolled-back reproduction in the local test database.
+- **Recorded:** FI-156 to FI-161.
+
 ## 2026-11-28 — PR G2: returns per the Terms, Part B (#108, `launch/g2-returns`)
 - **Migration v46** (`v46_returns_policy.sql`, rollback, SHA256SUMS, baseline `aefbc6af` → `3c793d4b`, `v46_rehearsal.sh`): `return_requests` gets `return_type`, `resolution`, `photo_keys`, `conditions_confirmed`, `inspection_notes`, `inspected_at`, `inspected_by` and `return_requests_policy_check`. No new table (rule 9: RLS already on). **Not applied**; the founder runs A–E after the second review.
 - **Deploy order:** `services/returnsSchema.js` checks for the seven columns (cached 60 s, fails safe). Before v46: the old flow, unchanged; a new-style request gets 503 `RETURNS_UPGRADING`. After: the Part B flow; a request without a type gets 400 `RETURN_TYPE_REQUIRED`.

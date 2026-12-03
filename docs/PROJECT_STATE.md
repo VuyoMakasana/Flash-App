@@ -12,6 +12,11 @@
 > verified from the source (runtime env values, device behaviour, production
 > data), it says so explicitly.
 
+> **Status update, 2026-12-04 (#110: FI-024, FI-020, FI-025, FI-029, wallet ledger).**
+> - **PR #109 (G2) is merged and v46 is applied and verified on production.**
+> - **#110:** the customer app no longer crashes after paying when the order can't be loaded (FI-024); drivers can't cancel through the generic status endpoint (FI-020); onboarding drivers can sign back in while every order, earnings, wallet and online route stays approved-only (FI-025); admin alerts go by email (FI-029); commission taken from a driver's wallet is now in the ledger (FI-156). No migration.
+> - **Founder to check on Render:** `RESEND_API_KEY` (or `SMTP_HOST` on resend.com + `SMTP_PASS`) and `EMAIL_FROM` on a verified domain, or admin alert emails are only logged.
+
 > **Status update, 2026-11-28, later (PR G2, returns per Terms Part B, #108).**
 > - **PR #107 (G1) is merged.**
 > - **G2:** returns follow the live Terms, Part B (FI-102): open at delivery; change of mind within 7 days with a distance-based collection fee shown before confirming; wrong / damaged with photos and no fee; faulty up to 6 months; B3 for change of mind only; an admin decides after inspection; refunds through `RefundService.adminRefund`.

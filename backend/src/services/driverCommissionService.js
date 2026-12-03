@@ -126,6 +126,17 @@ async function recordCashCommission(client, driverId, orderId) {
         [driverId],
       );
     }
+
+    // Every wallet_balance change has a ledger row (the daily
+    // wallet-and-refund-reconciliation check rebuilds the balance from the
+    // ledger). This deduction never wrote one, so each commission collected
+    // from the wallet showed up as a mismatch of exactly its amount (seen on
+    // production 2026-11-29: R20). Same transaction as the deduction.
+    await client.query(
+      `INSERT INTO driver_wallet_ledger (driver_id, order_id, amount, entry_type, note)
+       VALUES ($1, $2, $3, 'commission_debit', 'cash_commission_collected_from_wallet')`,
+      [driverId, orderId, commissionAmount],
+    );
   } else {
     // Cannot auto-deduct — check thresholds with new values
     if (currentDebt >= DEBT_THRESHOLD || unpaidCount >= COUNT_THRESHOLD) {

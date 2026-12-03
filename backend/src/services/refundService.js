@@ -87,6 +87,41 @@ class RefundService {
   }
 
 
+  // FI-029 (#58): Paystack reported a refund as failed (the refund.failed
+  // webhook, or the reconciliation job's poll when that webhook was missed).
+  // The admin socket room has no listener, so email is the alert channel.
+  // The 3rd failure is already emailed by alertIfRefundRetriesExhausted, so
+  // it isn't sent twice. Alert only; never moves money; never throws.
+  static async alertRefundFailed({ orderId, stray = false }) {
+    try {
+      if (!orderId) return false;
+      if (!stray && await RefundService.countFailedOrderRefunds(db, orderId) >= MAX_AUTOMATIC_REFUND_ATTEMPTS) {
+        return false;
+      }
+      const last = await db.query(
+        `SELECT amount, refund_reference FROM payment_refunds
+         WHERE order_id = $1 AND status = 'failed'
+         ORDER BY updated_at DESC NULLS LAST LIMIT 1`,
+        [orderId],
+      );
+      const row = last.rows[0] || {};
+      await sendPaymentAlertEmail({
+        title: "A refund failed on Paystack",
+        orderId,
+        amount: row.amount ?? null,
+        details: [
+          `Paystack refund id: ${row.refund_reference || "unknown"}`,
+          stray ? "This was a refund of an extra payment." : "This was the order's refund.",
+          "The customer has not been paid back. It is retried automatically (up to 3 attempts); check it in the admin panel.",
+        ],
+      });
+      return true;
+    } catch (err) {
+      console.error("[Refund] Could not send the refund-failed alert:", err.message);
+      return false;
+    }
+  }
+
   // PR G1 (#106), found in review: sends a recorded refund attempt to
   // Paystack. If Paystack refuses (or doesn't answer), the attempt is marked
   // failed and the 3-failure alert is checked. Once Paystack has ACCEPTED it,

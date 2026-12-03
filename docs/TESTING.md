@@ -23,6 +23,9 @@ npm run test:db:down      # remove the container (data is discarded)
 - Error messages name only the offending **host**, never the password or key.
 - Precedence: variables already set in your shell or in CI win over `backend/.env.test`. `backend/.env` (the app's env file) is never loaded by tests.
 
+## Customer app (render tests)
+`cd flash-user-app && npm test` runs the screen tests in `flash-user-app/__tests__/` with jest-expo and Testing Library (dev-only packages, added with founder approval in #110; React and `react-test-renderer` are pinned to the same version, 19.1.0). They run locally only: CI's mobile job installs the packages but doesn't run them. The first run is slow (about a minute) while React Native is transformed.
+
 ## CI
 `.github/workflows/ci.yml` runs Postgres in a service container on `localhost:5432` with placeholder secrets (`PAYSTACK_SECRET_KEY: sk_test_placeholder`), which the guard accepts. CI still uses `postgres:15`; moving it to 17 to match production is Phase 6 (FI-068). Locally, `docker-compose.test.yml` already uses 17.
 

@@ -487,6 +487,39 @@ function escapeHtmlLite(value) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// FI-029 (#58): the admin socket room has no listener (the AdminJS panel
+// never joins it), so email is the admin alert channel. A general alert for
+// things that need a person but aren't money (sendPaymentAlertEmail covers
+// those): a driver's connection lost mid-delivery, a new driver application
+// ready to review. Every value is escaped (names come from users).
+async function sendAdminAlertEmail({ subject, lines = [] }) {
+  const adminEmails = await getAdminEmails();
+  if (!adminEmails.length) {
+    console.warn('[Email] No admin accounts found — skipping admin alert');
+    return null;
+  }
+  const textLines = lines.map((l) => String(l ?? ''));
+  return sendEmail({
+    to:      adminEmails,
+    subject: `Flash alert — ${subject}`,
+    text:    `${subject}\n\n${textLines.join('\n')}\n\nOpen the admin panel to act on it.`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:sans-serif;background:#f5f5f5;padding:20px;margin:0">
+  <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:32px;border:2px solid #f59e0b">
+    <h2 style="color:#111827;margin-top:0">${escapeHtmlLite(subject)}</h2>
+    ${textLines.map((l) => `<p style="color:#374151;margin:4px 0">${escapeHtmlLite(l)}</p>`).join('\n    ')}
+    <p style="color:#9ca3af;font-size:12px;border-top:1px solid #f3f4f6;padding-top:16px;margin-bottom:0">
+      Open the admin panel to act on it.
+    </p>
+  </div>
+</body>
+</html>`,
+  });
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // STORE PORTAL EMAILS (ported from test/close-coverage-gaps, store subset only).
 // That branch's sendAdminPasswordResetEmail is deliberately NOT ported: it
@@ -702,7 +735,7 @@ module.exports = {
   TRACKED_EMAIL_KINDS,
   sendPasswordResetEmail, sendEmailVerificationEmail, sendReturnAwaitingReviewEmail,
   sendSosAlertEmail, sendOrderEscalationEmail, sendOrderMissedEmail, sendMarketingLeadEmail,
-  sendPaymentAlertEmail,
+  sendPaymentAlertEmail, sendAdminAlertEmail,
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,
   sendStorePayoutDestinationChangedEmail,
 };

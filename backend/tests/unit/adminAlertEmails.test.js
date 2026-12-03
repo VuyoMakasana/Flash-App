@@ -1,0 +1,204 @@
+'use strict';
+/**
+ * tests/unit/adminAlertEmails.test.js
+ *
+ * FI-029 (#58): nothing in the AdminJS panel joins the 'admin' socket room,
+ * so every io.to('admin').emit reaches no one. Email to the admins is the
+ * alert channel. Added where it was missing:
+ *   - a refund failed on Paystack (webhook, and the reconciliation poll when
+ *     the webhook was missed); the 3rd failure keeps its own "keeps failing"
+ *     email, so it isn't sent twice;
+ *   - a driver's connection lost mid-delivery (the 10-minute job);
+ *   - a new driver application ready to review (once, on the transition).
+ * The socket emits are unchanged.
+ */
+jest.mock('node-cron', () => ({ schedule: jest.fn(() => ({ stop: jest.fn() })) }));
+jest.mock('../../src/config/database');
+// The callers take these functions at load time, so they are mocked here;
+// the real sendAdminAlertEmail is tested through jest.requireActual below.
+jest.mock('../../src/services/emailService', () => ({
+  ...jest.requireActual('../../src/services/emailService'),
+  sendPaymentAlertEmail: jest.fn().mockResolvedValue({}),
+  sendAdminAlertEmail: jest.fn().mockResolvedValue({}),
+}));
+const emailMock = require('../../src/services/emailService');
+
+const pool = require('../../src/config/database');
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => jest.restoreAllMocks());
+
+describe('sendAdminAlertEmail', () => {
+  test('goes to every admin, with every value escaped (names come from users)', async () => {
+    let sent;
+    await jest.isolateModulesAsync(async () => {
+      const saved = process.env.RESEND_API_KEY;
+      process.env.RESEND_API_KEY = 're_test_key_for_unit_tests';
+      global.fetch = jest.fn(async (_url, init) => {
+        sent = JSON.parse(init.body);
+        return { ok: true, json: async () => ({ id: 'em_1' }) };
+      });
+      const db = require('../../src/config/database');
+      db.query = jest.fn().mockResolvedValue({ rows: [{ email: 'a@flash.test' }, { email: 'b@flash.test' }] });
+      const { sendAdminAlertEmail } = jest.requireActual('../../src/services/emailService');
+      await sendAdminAlertEmail({ subject: 'a new driver application', lines: ['Driver: <script>x</script>'] });
+      if (saved === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = saved;
+    });
+    expect(sent.to).toEqual(['a@flash.test', 'b@flash.test']);
+    expect(sent.subject).toBe('Flash alert — a new driver application');
+    expect(sent.html).not.toMatch(/<script>/);
+    expect(sent.html).toMatch(/&lt;script&gt;/);
+    expect(sent.text).toMatch(/Driver: <script>x<\/script>/); // plain text is not HTML
+  });
+
+  test('no admins: nothing is sent', async () => {
+    const { sendAdminAlertEmail } = jest.requireActual('../../src/services/emailService');
+    pool.query = jest.fn().mockResolvedValue({ rows: [] });
+    expect(await sendAdminAlertEmail({ subject: 's' })).toBeNull();
+  });
+});
+
+describe('RefundService.alertRefundFailed', () => {
+  const RefundService = require('../../src/services/refundService');
+
+  test('first or second failure: the admins are emailed with the amount and Paystack\'s refund id', async () => {
+    const spy = emailMock.sendPaymentAlertEmail;
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '130.00', refund_reference: 'rf_9' }] });
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1' })).toBe(true);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'A refund failed on Paystack', orderId: 'o1', amount: '130.00',
+      details: expect.arrayContaining(['Paystack refund id: rf_9']),
+    }));
+  });
+
+  test('third failure: not sent here (alertIfRefundRetriesExhausted already emailed "keeps failing")', async () => {
+    const spy = emailMock.sendPaymentAlertEmail;
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(3);
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1' })).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('never throws (a webhook must still answer 200)', async () => {
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockRejectedValue(new Error('db down'));
+    await expect(RefundService.alertRefundFailed({ orderId: 'o1' })).resolves.toBe(false);
+  });
+});
+
+describe('where a refund failure is seen', () => {
+  const RefundService = require('../../src/services/refundService');
+
+  test('the refund.failed webhook emails (and still emits the socket alert)', async () => {
+    const WebhookController = require('../../src/controllers/webhookController');
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o1', alreadyFinalized: false, stray: false });
+    const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockResolvedValue(true);
+    const emit = jest.fn();
+    await WebhookController.handleRefundFailed({ data: { id: 123, transaction: { id: 456 } } }, { to: jest.fn(() => ({ emit })) });
+    expect(alert).toHaveBeenCalledWith({ orderId: 'o1', stray: false });
+    expect(emit).toHaveBeenCalledWith('fleet_alert', expect.objectContaining({ type: 'refund_failed' }));
+  });
+
+  test('a webhook replay (already finalized) does not email again', async () => {
+    const WebhookController = require('../../src/controllers/webhookController');
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o1', alreadyFinalized: true });
+    const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockResolvedValue(true);
+    await WebhookController.handleRefundFailed({ data: { id: 123 } }, null);
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  test('the reconciliation poll (webhook missed) emails when it records a failure', async () => {
+    const paystackService = require('../../src/services/paystackService');
+    const job = require('../../src/services/paymentReconciliationJob');
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'pr1', refund_reference: 'rf_1' }] });
+    jest.spyOn(paystackService, 'fetchRefund').mockResolvedValue({ data: { status: 'failed' } });
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o2', alreadyFinalized: false, stray: true });
+    const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockResolvedValue(true);
+    await job.reconcileStuckRefunds();
+    expect(alert).toHaveBeenCalledWith({ orderId: 'o2', stray: true });
+  });
+});
+
+describe('a new driver application ready to review', () => {
+  const Driver = require('../../src/models/Driver');
+  const DriverController = require('../../src/controllers/driverController');
+  const PDF = Buffer.from('%PDF-1.4\n%');
+  const ALL = ['government_id', 'drivers_license', 'police_certified', 'profile_photo', 'vehicle_registration'];
+
+  function upload(transitioned) {
+    jest.spyOn(Driver, 'uploadDocument').mockResolvedValue({ ok: true });
+    pool.query = jest.fn(async (sql) => {
+      const s = String(sql);
+      if (/SELECT document_type FROM driver_documents/.test(s)) return { rows: ALL.map((document_type) => ({ document_type })) };
+      if (/UPDATE drivers SET status = 'documents_submitted'/.test(s)) {
+        return { rows: transitioned ? [{ id: 'd1', name: '<b>Thandi</b>', email: 't@example.test' }] : [] };
+      }
+      return { rows: [] };
+    });
+    const emit = jest.fn();
+    const req = {
+      body: { document_type: 'vehicle_registration' },
+      file: { buffer: PDF, mimetype: 'application/pdf', originalname: 'v.pdf' },
+      userId: 'd1',
+      app: { get: () => ({ to: () => ({ emit }) }) },
+    };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    return { req, res };
+  }
+
+  test('the upload that completes the documents emails the admins once', async () => {
+    const spy = emailMock.sendAdminAlertEmail;
+    const { req, res } = upload(true);
+    await DriverController.uploadDocument(req, res);
+    expect(res.status).not.toHaveBeenCalledWith(500);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].lines).toEqual(expect.arrayContaining(['Driver: <b>Thandi</b> (t@example.test)']));
+  });
+
+  test('a later re-upload (already documents_submitted) does not email again', async () => {
+    const spy = emailMock.sendAdminAlertEmail;
+    const { req, res } = upload(false);
+    await DriverController.uploadDocument(req, res);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('an email failure never fails the upload', async () => {
+    emailMock.sendAdminAlertEmail.mockRejectedValueOnce(new Error('resend down'));
+    const { req, res } = upload(true);
+    await DriverController.uploadDocument(req, res);
+    await new Promise((r) => setImmediate(r));
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
+  });
+});
+
+describe('a driver\'s connection lost mid-delivery (10-minute job)', () => {
+  test('each newly flagged order emails the admins', async () => {
+    const cron = require('node-cron');
+      const spy = emailMock.sendAdminAlertEmail;
+    const server = require('../../src/server');
+    server.createApp({ withCronJobs: true });
+    const names = server.cronJobs().map((j) => j.name);
+    const i = names.indexOf('flag-driver-connection-lost');
+    expect(i).toBeGreaterThanOrEqual(0);
+    const tick = cron.schedule.mock.calls[i][1];
+
+    pool.query = jest.fn(async (sql) => {
+      if (/FROM orders o\s+JOIN drivers d/.test(String(sql))) {
+        return { rows: [{ id: 'o9', order_number: 'FL-9', driver_id: 'd9', status: 'in_transit' }] };
+      }
+      return { rows: [] };
+    });
+    await tick();
+
+    expect(pool.query.mock.calls.some(([s]) => /SET driver_connection_flagged_at = NOW\(\)/.test(String(s)))).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toEqual(expect.objectContaining({
+      subject: 'driver connection lost on order FL-9',
+      lines: expect.arrayContaining(['Order: FL-9 (o9)', 'Status: in_transit', 'Driver: d9']),
+    }));
+  });
+});
