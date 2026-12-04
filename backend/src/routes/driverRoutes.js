@@ -130,12 +130,16 @@ router.get(
   "/earnings",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getEarnings,
 );
 router.get(
   "/wallet",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getWallet,
 );
 // Driver withdrawals are permanently off for launch (founder decision,
@@ -154,6 +158,8 @@ router.get(
   "/active-order",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   DriverController.getActiveOrder,
 );
 // SECURITY FIX: this had no auth middleware at all — unlike every other
@@ -193,18 +199,23 @@ router.post(
   "/bank/verify",
   authenticate,
   requireRole("driver"),
+  // Review of #110: resolves an account holder's name through Paystack, so
+  // approved drivers only (the app offers bank setup only once approved).
+  requireApprovedDriver,
   DriverController.verifyBankAccount,
 );
 router.post(
   "/bank/save",
   authenticate,
   requireRole("driver"),
+  requireApprovedDriver,
   DriverController.saveBankAccount,
 );
 router.get(
   "/bank/account",
   authenticate,
   requireRole("driver"),
+  requireApprovedDriver,
   DriverController.getBankAccount,
 );
 

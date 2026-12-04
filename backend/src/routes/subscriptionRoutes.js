@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { authenticate, requireRole } = require("../middleware/auth");
+const { authenticate, requireRole, requireApprovedDriver } = require("../middleware/auth");
 const SubscriptionController = require("../controllers/subscriptionController");
 const { requireFeature } = require("../middleware/requireFeature");
 
@@ -24,6 +24,8 @@ router.post(
   "/driver/increment",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   SubscriptionController.incrementDeliveryCount,
 );
 router.post(

@@ -258,7 +258,7 @@ describe('a stray charge\'s refund never changes the order', () => {
     };
     pool.connect = jest.fn().mockResolvedValue(client);
     const result = await RefundService.finalizeRefund('9', null, 'completed', {});
-    expect(result).toEqual({ orderId: 'order-1', alreadyFinalized: false, stray: true });
+    expect(result).toEqual({ orderId: 'order-1', alreadyFinalized: false, stray: true, refundId: 'ref-1', paymentId: 'pay-stray-1' });
     expect(calls.some((s) => /UPDATE payments SET status = 'stray_refunded'/.test(s))).toBe(true);
     expect(calls.some((s) => /UPDATE orders/.test(s))).toBe(false);
     // Postgres refuses FOR UPDATE on the nullable side of a LEFT JOIN.

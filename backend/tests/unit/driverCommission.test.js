@@ -344,3 +344,54 @@ describe('getWalletWithDebt', () => {
     expect(w.unblock_amount_needed).toBeGreaterThan(0);
   });
 });
+
+// Wallet mismatch on production, 2026-11-29 (R20): the auto-deduction changed
+// wallet_balance without a ledger row, so the daily reconciliation (which
+// rebuilds the balance from the ledger) reported its amount as a mismatch.
+describe('recordCashCommission writes a ledger row for every wallet deduction', () => {
+  const DRIVER_ID = 'driver-uuid-001';
+  const ORDER_ID  = 'order-uuid-001';
+  const ledger = (client) => client.query.mock.calls.filter(([s]) => /INSERT INTO driver_wallet_ledger/.test(String(s)));
+
+  test('collected from the wallet: one commission_debit row for the same amount and order', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [{ delivery_fee: '40.00' }] }) // commission = R10 minimum
+      .mockResolvedValueOnce({ rows: [{ id: 'debt-uuid' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ wallet_balance: '32.45', cash_commission_debt: '10.00', unpaid_cash_deliveries: '1' }] })
+      .mockResolvedValueOnce({ rows: [] }) // UPDATE wallet (deduct)
+      .mockResolvedValueOnce({ rows: [] }) // UPDATE debt status
+      .mockResolvedValueOnce({ rows: [{ cash_commission_debt: '0.00', unpaid_cash_deliveries: '0' }] });
+
+    await commissionService.recordCashCommission(client, DRIVER_ID, ORDER_ID);
+
+    const rows = ledger(client);
+    expect(rows).toHaveLength(1);
+    expect(rows[0][0]).toMatch(/'commission_debit'/);
+    expect(rows[0][1]).toEqual([DRIVER_ID, ORDER_ID, 10]);
+  });
+
+  test('not enough in the wallet (left as debt): no wallet change, so no ledger row', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [{ delivery_fee: '80.00' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'debt-uuid' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ wallet_balance: '5.00', cash_commission_debt: '20.00', unpaid_cash_deliveries: '1' }] });
+
+    await commissionService.recordCashCommission(client, DRIVER_ID, ORDER_ID);
+
+    expect(ledger(client)).toHaveLength(0);
+    expect(client.query.mock.calls.some(([s]) => /wallet_balance\s*=\s*wallet_balance\s*-/.test(String(s)))).toBe(false);
+  });
+
+  test('a repeat for the same order (already recorded): nothing at all', async () => {
+    const client = makeClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [{ delivery_fee: '80.00' }] })
+      .mockResolvedValueOnce({ rows: [] }); // ON CONFLICT DO NOTHING
+    await commissionService.recordCashCommission(client, DRIVER_ID, ORDER_ID);
+    expect(ledger(client)).toHaveLength(0);
+  });
+});

@@ -164,6 +164,17 @@ describe('finalizeRefund and admin refunds', () => {
     await RefundService.finalizeRefund('9001', null, 'completed', {});
     expect(calls.some((s) => /UPDATE orders SET payment_status/.test(s))).toBe(true);
   });
+
+  // Review of #110: the "keeps failing" alert never holds up the webhook's
+  // answer (the result is already committed).
+  test('a failed refund: returns without waiting for the 3-failure alert email', async () => {
+    const calls = finalizeClient({ ...base, reason: 'customer_cancel' });
+    const alertSpy = jest.spyOn(RefundService, 'alertIfRefundRetriesExhausted').mockImplementation(() => new Promise(() => {}));
+    const out = await RefundService.finalizeRefund('9001', null, 'failed', {});
+    expect(out).toEqual(expect.objectContaining({ alreadyFinalized: false, refundId: 'ref-1' }));
+    expect(calls).toContain('COMMIT');
+    expect(alertSpy).toHaveBeenCalledWith({ orderId: 'order-1', paymentId: 'pay-1', amount: '30.00', stray: false });
+  });
 });
 
 describe('the admin panel action (audited in admin_actions)', () => {

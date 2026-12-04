@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { authenticate, requireRole } = require("../middleware/auth");
+const { authenticate, requireRole, requireApprovedDriver } = require("../middleware/auth");
 const { validateId } = require("../middleware/validation");
 const { orderLimiter } = require("../middleware/rateLimiter");
 const OrderController = require("../controllers/orderController");
@@ -38,6 +38,8 @@ router.put(
   "/:orderId/status",
   authenticate,
   requireRole("driver"),
+  // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
+  requireApprovedDriver,
   validateId,
   OrderController.updateOrderStatus,
 );

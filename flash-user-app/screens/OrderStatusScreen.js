@@ -56,6 +56,7 @@ export default function OrderStatusScreen() {
   const [ratingSubmitted, setRatingSubmitted]   = useState(false);
   const [fetchingCashOtp, setFetchingCashOtp]   = useState(false);
   const [photos, setPhotos] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Package protection — pickup/drop-off proof photos. Fetched once the
   // order has actually reached a status where a photo could exist; signed
@@ -67,14 +68,24 @@ export default function OrderStatusScreen() {
     api.orders.getPhotos(id).then(setPhotos).catch(() => {});
   }, [order?.id, order?.status]);
 
-  // If we were only passed an orderId (e.g. from PaymentScreen fallback), fetch the full order
+  // If we were only passed an orderId (e.g. from PaymentScreen fallback), fetch the full order.
+  // FI-024 (#53): this fallback runs right after a customer has paid (e.g. the
+  // server was cold-starting), so a failed fetch must leave a working screen
+  // with a retry, never a crash.
+  const loadOrder = () => {
+    if (!orderId) return;
+    setLoading(true);
+    setLoadFailed(false);
+    api.orders.getOrder(orderId)
+      .then((data) => {
+        if (data?.order) setOrder(data.order);
+        else setLoadFailed(true);
+      })
+      .catch(() => setLoadFailed(true))
+      .finally(() => setLoading(false));
+  };
   useEffect(() => {
-    if (!routeOrder && orderId) {
-      api.orders.getOrder(orderId)
-        .then(data => setOrder(data.order))
-        .catch(() => {})
-        .finally(() => setLoading(false));
-    }
+    if (!routeOrder && orderId) loadOrder();
   }, [routeOrder, orderId]);
 
   // While payment is pending, poll briefly so the screen can move to
@@ -121,7 +132,8 @@ export default function OrderStatusScreen() {
   // There was no cancel entry point anywhere in the app before this; the
   // backend route and API wrapper already existed but nothing ever called
   // them.
-  const canCancel = !!order.status
+  // FI-024: null-safe; this runs before the loading / no-order returns below.
+  const canCancel = !!order?.status
     && !['picked_up', 'in_transit', 'delivered', 'completed', 'cancelled'].includes(order.status);
 
   const handleCancel = () => {
@@ -170,10 +182,24 @@ export default function OrderStatusScreen() {
   }
 
   if (!order) {
+    // FI-024: with only an orderId, a failed fetch (e.g. the server waking up
+    // right after payment) offers a retry. The payment itself is not affected.
     return (
       <View style={styles.center}>
         <Ionicons name="alert-circle-outline" size={48} color="#d1d5db" />
-        <Text style={{ color: '#9ca3af', marginTop: 12 }}>Order not found</Text>
+        <Text style={styles.notFoundTitle}>
+          {loadFailed ? 'We couldn’t load your order' : 'Order not found'}
+        </Text>
+        {loadFailed && (
+          <Text style={styles.notFoundBody}>
+            Your payment is safe. Check your connection and try again.
+          </Text>
+        )}
+        {orderId ? (
+          <Pressable style={styles.retryBtn} onPress={loadOrder} accessibilityRole="button" testID="order-retry">
+            <Text style={styles.retryText}>Try again</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   }
@@ -451,6 +477,10 @@ const styles = StyleSheet.create({
   ratingThanksBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#ecfdf5', borderRadius: 12, padding: 14 },
   ratingThanksText: { color: '#10b981', fontWeight: '600', fontSize: 13 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  notFoundTitle: { color: '#6b7280', marginTop: 12, fontWeight: '700' },
+  notFoundBody: { color: '#9ca3af', marginTop: 6, textAlign: 'center', paddingHorizontal: 32 },
+  retryBtn: { marginTop: 16, backgroundColor: '#0a0a0a', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 12 },
+  retryText: { color: '#fff', fontWeight: '700' },
     refundBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#0d2818', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#10b981' },
     refundTitle: { color: '#10b981', fontWeight: '700', marginBottom: 4 },
     refundBody: { color: '#9ca3af', fontSize: 12, lineHeight: 18 },

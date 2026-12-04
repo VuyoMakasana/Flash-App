@@ -45,7 +45,7 @@ const REQUIRED_DOCS = [
 
 export default function OnboardingScreen() {
   const router = useRouter();
-  const { driver, refreshProfile } = useDriver();
+  const { driver, refreshProfile, isAuthenticated, logout } = useDriver();
   const [uploadedDocs, setUploadedDocs] = useState([]);
   const [uploading, setUploading] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -221,8 +221,16 @@ export default function OnboardingScreen() {
         </View>
       )}
 
-      <Pressable onPress={() => router.replace('/auth/login')} style={styles.backLink}>
-        <Text style={styles.backLinkText}>← Back to Sign In</Text>
+      {/* FI-025: a driver who is still onboarding is now signed in here, so
+          this signs them out rather than leaving a live session behind. */}
+      <Pressable
+        onPress={async () => {
+          if (isAuthenticated) await logout().catch(() => {});
+          router.replace('/auth/login');
+        }}
+        style={styles.backLink}
+      >
+        <Text style={styles.backLinkText}>{isAuthenticated ? 'Sign out' : '← Back to Sign In'}</Text>
       </Pressable>
     </ScrollView>
   );

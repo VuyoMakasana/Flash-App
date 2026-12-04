@@ -60,6 +60,16 @@ export default function DriverLoginScreen() {
     });
   }, []);
 
+  // FI-025 (#54): a driver who is still onboarding now signs in normally
+  // (pending_documents, documents_submitted, under_review). Only an approved
+  // driver goes to the dashboard; everyone else goes to onboarding, which
+  // offers the document upload and shows the review status. The layout guard
+  // (app/_layout.js) enforces the same rule on every navigation.
+  const routeAfterSignIn = (data) => {
+    const status = data?.driver?.status || data?.status;
+    router.replace(status === 'approved' ? '/driver/dashboard' : '/auth/onboarding');
+  };
+
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) {
       Alert.alert('Missing Fields', 'Please enter email and password.');
@@ -67,8 +77,8 @@ export default function DriverLoginScreen() {
     }
     setLoading(true);
     try {
-      await login(email.trim().toLowerCase(), password);
-      router.replace('/driver/dashboard');
+      const data = await login(email.trim().toLowerCase(), password);
+      routeAfterSignIn(data);
     } catch (err) {
       const msg = err.message || 'Login failed';
       // Prefer the structured status the backend already returns
@@ -106,11 +116,7 @@ export default function DriverLoginScreen() {
       const idToken = userInfo.data?.idToken || userInfo.idToken;
       if (!idToken) throw new Error('No ID token returned from Google');
       const result = await loginWithGoogle(idToken);
-      if (result?.nextStep === 'upload_documents') {
-        router.replace('/auth/onboarding');
-      } else {
-        router.replace('/driver/dashboard');
-      }
+      routeAfterSignIn(result);
     } catch (err) {
       if (err.code === statusCodes.SIGN_IN_CANCELLED) return;
       if (err.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
@@ -139,11 +145,7 @@ export default function DriverLoginScreen() {
         credential.fullName,
         credential.email,
       );
-      if (result?.nextStep === 'upload_documents') {
-        router.replace('/auth/onboarding');
-      } else {
-        router.replace('/driver/dashboard');
-      }
+      routeAfterSignIn(result);
     } catch (err) {
       if (err.code === 'ERR_REQUEST_CANCELED') return;
       const msg = err.message || '';

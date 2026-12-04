@@ -613,6 +613,27 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             message: `Order ${order.order_number}'s driver hasn't sent a location update in over 25 minutes while the order is ${order.status} — their connection may be lost.`,
           });
         }
+        // FI-029 (#58): nothing listens on the 'admin' socket room; email is
+        // the alert channel. Sent once per order (the flag above). Not
+        // awaited (review of #110), so a slow mail provider never delays the
+        // next order's flag; failures are logged.
+        try {
+          const { sendAdminAlertEmail } = require('./services/emailService');
+          const orderRef = order.id;
+          sendAdminAlertEmail({
+            subject: `driver connection lost on order ${order.order_number}`,
+            lines: [
+              `Order: ${order.order_number} (${order.id})`,
+              `Status: ${order.status}`,
+              `Driver: ${order.driver_id}`,
+              'No location update from the driver for over 25 minutes while the order is with them. Contact the driver and the customer.',
+            ],
+          }).catch((mailErr) => {
+            console.warn(`[Cron] Could not email the driver-connection alert for order ${orderRef}:`, mailErr.message);
+          });
+        } catch (mailErr) {
+          console.warn(`[Cron] Could not email the driver-connection alert for order ${order.id}:`, mailErr.message);
+        }
       }
     } catch (e) {
       console.warn('[Cron] Driver-connection staleness detection error:', e.message);
@@ -868,14 +889,19 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       const wallets = await pool.query(`
         SELECT dw.driver_id, dw.wallet_balance,
                COALESCE(SUM(CASE WHEN dwl.entry_type = 'available_credit' THEN dwl.amount ELSE 0 END), 0) AS total_credits,
-               COALESCE(SUM(CASE WHEN dwl.entry_type = 'payout_debit' THEN dwl.amount ELSE 0 END), 0) AS total_payout_debits
+               COALESCE(SUM(CASE WHEN dwl.entry_type = 'payout_debit' THEN dwl.amount ELSE 0 END), 0) AS total_payout_debits,
+               -- Cash commission collected from the wallet
+               -- (driverCommissionService.recordCashCommission), ledgered since
+               -- the 2026-11-29 R20 mismatch.
+               COALESCE(SUM(CASE WHEN dwl.entry_type = 'commission_debit' THEN dwl.amount ELSE 0 END), 0) AS total_commission_debits
         FROM driver_wallets dw
         LEFT JOIN driver_wallet_ledger dwl ON dwl.driver_id = dw.driver_id
         GROUP BY dw.driver_id, dw.wallet_balance
       `);
 
       for (const row of wallets.rows) {
-        const expected = parseFloat(row.total_credits) - parseFloat(row.total_payout_debits);
+        const expected = parseFloat(row.total_credits) - parseFloat(row.total_payout_debits)
+          - parseFloat(row.total_commission_debits || 0);
         const actual = parseFloat(row.wallet_balance);
         // 1 cent tolerance for floating-point/rounding noise, not a real
         // discrepancy allowance.
@@ -883,7 +909,8 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           const mismatchErr = new Error(
             `[Reconciliation] Wallet balance mismatch for driver ${row.driver_id}: ` +
             `wallet_balance=${actual.toFixed(2)}, expected from ledger=${expected.toFixed(2)} ` +
-            `(credits=${parseFloat(row.total_credits).toFixed(2)}, payout_debits=${parseFloat(row.total_payout_debits).toFixed(2)})`,
+            `(credits=${parseFloat(row.total_credits).toFixed(2)}, payout_debits=${parseFloat(row.total_payout_debits).toFixed(2)}, `
+            + `commission_debits=${parseFloat(row.total_commission_debits || 0).toFixed(2)})`,
           );
           console.error(mismatchErr.message);
           Sentry.captureException(mismatchErr);

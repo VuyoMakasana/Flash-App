@@ -113,3 +113,51 @@ describe('OrderController.updateOrderStatus — photo-gate bypass block (§2.4)'
     expect(res.status).toHaveBeenCalledWith(403);
   });
 });
+
+// FI-020 (#49): a driver could cancel a paid order through this endpoint with
+// no refund, no order_cancellations row and no wallet reversal.
+describe('OrderController.updateOrderStatus — drivers cannot cancel here (FI-020)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test.each(['driver_assigned', 'driver_arrived_store'])(
+    'from %s, status cancelled is refused with 409 pointing to the driver cancel endpoint; nothing changes',
+    async (current) => {
+      Order.getByIdWithDetails.mockResolvedValue(baseOrder({ status: current }));
+      const req = { params: { orderId: 'order-1' }, body: { status: 'cancelled' }, userId: 'driver-1', app: { get: () => null } };
+      const res = mockRes();
+
+      await OrderController.updateOrderStatus(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json.mock.calls[0][0]).toEqual({
+        error: expect.stringContaining('POST /api/drivers/orders/:orderId/cancel'),
+        code: 'USE_DRIVER_CANCEL',
+      });
+      expect(updateOrderStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  test('a legacy spelling that normalizes to cancelled is refused too', async () => {
+    normalizeState.mockImplementation((s) => (s === 'CANCELLED' ? 'cancelled' : s));
+    Order.getByIdWithDetails.mockResolvedValue(baseOrder());
+    const req = { params: { orderId: 'order-1' }, body: { status: 'CANCELLED' }, userId: 'driver-1', app: { get: () => null } };
+    const res = mockRes();
+
+    await OrderController.updateOrderStatus(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(updateOrderStatus).not.toHaveBeenCalled();
+    normalizeState.mockImplementation((s) => s);
+  });
+
+  test('another driver\'s order is still a 403 first (ownership is checked before the refusal)', async () => {
+    Order.getByIdWithDetails.mockResolvedValue(baseOrder({ driver_id: 'someone-else' }));
+    const req = { params: { orderId: 'order-1' }, body: { status: 'cancelled' }, userId: 'driver-1', app: { get: () => null } };
+    const res = mockRes();
+
+    await OrderController.updateOrderStatus(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(updateOrderStatus).not.toHaveBeenCalled();
+  });
+});

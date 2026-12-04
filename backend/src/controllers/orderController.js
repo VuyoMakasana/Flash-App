@@ -308,6 +308,21 @@ class OrderController {
         });
       }
 
+      // FI-020 (#49): ALLOWED_TRANSITIONS lets driver_assigned /
+      // driver_arrived_store go to 'cancelled', so through this endpoint a
+      // driver could cancel a paid order with no refund, no
+      // order_cancellations row and no wallet reversal. A driver who can't do
+      // the delivery hands it back with POST /api/drivers/orders/:orderId/cancel
+      // (DriverController.cancelAssignedOrder), which re-queues the order for
+      // another driver, reverses the pending payout and records the penalty in
+      // one transaction. Only the customer, the store or Flash cancel an order.
+      if (normalizeState(status) === 'cancelled') {
+        return res.status(409).json({
+          error: "Drivers can't cancel an order here. To hand it back, use POST /api/drivers/orders/:orderId/cancel.",
+          code: 'USE_DRIVER_CANCEL',
+        });
+      }
+
       const updated = await updateOrderStatus(req.params.orderId, status, {
         actorId: req.userId,
         actorRole: 'driver',
