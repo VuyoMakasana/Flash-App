@@ -147,6 +147,20 @@ module.exports = () => ({
             compileSdkVersion: 36,
             targetSdkVersion: 36,
           },
+          ios: {
+            // FI-137: the driver app's first iOS EAS build failed in "Install
+            // pods", and this app has the same dependency:
+            // @react-native-google-signin/google-signin pulls GoogleSignIn
+            // ~> 9.0 -> AppCheckCore (Swift), which can't be linked as a
+            // static library because GoogleUtilities and RecaptchaInterop
+            // don't define modules. Modular headers for just those two pods
+            // fix it. Not useFrameworks: react-native-maps' Google provider
+            // and other pods aren't safe with it.
+            extraPods: [
+              { name: 'GoogleUtilities', modular_headers: true },
+              { name: 'RecaptchaInterop', modular_headers: true },
+            ],
+          },
         },
       ],
       'expo-font',

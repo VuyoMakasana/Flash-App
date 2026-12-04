@@ -4,6 +4,16 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-04 — iOS build fix and Apple details (#111, `launch/fi-137-ios-pods`)
+- **Why:** the first iOS EAS build of the driver app (`692b973b…`, commit `1dbe0c6`) failed in "Install pods": `The Swift pod AppCheckCore depends upon GoogleUtilities and RecaptchaInterop, which do not define modules`. `@react-native-google-signin/google-signin` 16.1.2 pulls `GoogleSignIn ~> 9.0` → `AppCheckCore`; the user app has the same dependency.
+- **Change:** both apps' `expo-build-properties` → `ios.extraPods`: `GoogleUtilities` and `RecaptchaInterop` with `modular_headers: true` (Android settings unchanged; not `useFrameworks`, which `react-native-maps`' Google provider and other pods don't support). Both `eas.json`: `submit.production.ios` gets the founder's Apple ID email and Team ID (`KVLHSK3H4W`); no `ascAppId`. No new dependencies, no version changes.
+- **Verified:**
+  - `expo config --type prebuild` shows the `extraPods` in both apps;
+  - `expo prebuild --platform ios` refuses to generate iOS files on Windows, so it was run in a throwaway Linux container (`node:20`): `ios/Podfile.properties.json` has `apple.extraPods` with both pods and `modular_headers: true` in both apps; Expo autolinking (`use_expo_modules!`) reads that key and adds each pod with `:modular_headers`; no `use_frameworks!`;
+  - user app jest 5/5; driver app `expo lint` fails on one pre-existing error (FI-164), `app.config.js` lints clean.
+- **Not verified:** CocoaPods can't run on Windows; the next EAS iOS build is the real proof.
+- **Founder to do:** delete the generated `flash-driver-app/ios/` and `flash-user-app/ios/` folders (gitignored; the permission system blocked me from deleting them).
+
 ## 2026-12-04 — FI-024, FI-020, FI-025, FI-029 and the R20 wallet mismatch (#110, `launch/fi-024-020-025-029`)
 - **From `main` at `6bed149`** (v46 applied and verified on production). No migration.
 - **FI-024 (#53):** `OrderStatusScreen` no longer crashes when opened with only `{ orderId }` and the fetch fails (the one pre-guard read is null-safe); it shows "We couldn’t load your order" with **Try again**. First render tests in the customer app (`flash-user-app/__tests__/`, jest-expo + Testing Library, founder-approved, local only); the test fails on the old code with the exact crash.
