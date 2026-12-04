@@ -332,12 +332,13 @@ async function manualRetryOrderRefund(orderId) {
 // retried automatically at most MAX_AUTOMATIC_REFUND_ATTEMPTS times in
 // total; after that the order is skipped (an admin was alerted on the last
 // failure) until someone retries it by hand.
-async function reconcileMissingRefunds(io) {
-  const result = await db.query(`${CANCELLED_ORDER_REFUND_SQL}
-     WHERE o.status = 'cancelled'
+//
+// Which orders the job retries (alias o; $1 = the attempt limit). Shared with
+// willRetryRefundAutomatically below, so the admin email's "it will be
+// retried" always matches what this job actually does (review of #110).
+const CANCELLED_ORDER_RETRY_CONDITIONS = `o.status = 'cancelled'
        AND o.payment_method = 'card'
        AND o.payment_status IN ('paid', 'refund_failed')
-       AND o.updated_at < NOW() - INTERVAL '5 minutes'
        AND NOT EXISTS (
          SELECT 1 FROM payment_refunds pr
          WHERE pr.order_id = o.id AND pr.status IN ('processing', 'completed')
@@ -347,7 +348,12 @@ async function reconcileMissingRefunds(io) {
          LEFT JOIN payments p ON p.id = pr.payment_id
          WHERE pr.order_id = o.id AND pr.status = 'failed'
            AND COALESCE(p.status, '') NOT IN ('${RefundService.STRAY}', '${RefundService.STRAY_REFUNDED}')
-       ) < $1
+       ) < $1`;
+
+async function reconcileMissingRefunds(io) {
+  const result = await db.query(`${CANCELLED_ORDER_REFUND_SQL}
+     WHERE ${CANCELLED_ORDER_RETRY_CONDITIONS}
+       AND o.updated_at < NOW() - INTERVAL '5 minutes'
      LIMIT 50`, [RefundService.MAX_AUTOMATIC_REFUND_ATTEMPTS]);
 
   for (const order of result.rows) {
@@ -363,18 +369,22 @@ async function reconcileMissingRefunds(io) {
 // Step 1 (#102): stray charges (late, duplicate or wrong-amount payments)
 // whose automatic refund didn't go through, e.g. Paystack was unreachable
 // or the process restarted right after recording the charge. Same cap.
-async function reconcileStrayRefunds() {
-  const result = await db.query(
-    `SELECT p.id
-     FROM payments p
-     WHERE p.status = $1
+// Which extra payments the stray job retries (alias p; $1 = 'stray',
+// $2 = the attempt limit). Shared with willRetryRefundAutomatically below.
+const STRAY_RETRY_CONDITIONS = `p.status = $1
        AND p.order_id IS NOT NULL
-       AND p.created_at < NOW() - INTERVAL '5 minutes'
        AND NOT EXISTS (
          SELECT 1 FROM payment_refunds pr
          WHERE pr.payment_id = p.id AND pr.status IN ('processing', 'completed')
        )
-       AND (SELECT COUNT(*) FROM payment_refunds pr WHERE pr.payment_id = p.id AND pr.status = 'failed') < $2
+       AND (SELECT COUNT(*) FROM payment_refunds pr WHERE pr.payment_id = p.id AND pr.status = 'failed') < $2`;
+
+async function reconcileStrayRefunds() {
+  const result = await db.query(
+    `SELECT p.id
+     FROM payments p
+     WHERE ${STRAY_RETRY_CONDITIONS}
+       AND p.created_at < NOW() - INTERVAL '5 minutes'
      ORDER BY p.created_at ASC
      LIMIT 50`,
     [RefundService.STRAY, RefundService.MAX_AUTOMATIC_REFUND_ATTEMPTS],
@@ -390,7 +400,29 @@ async function reconcileStrayRefunds() {
   }
 }
 
+// Review of #110: will one of the two retry jobs above pick this refund up?
+// The same conditions the jobs use, without their 5-minute wait (that only
+// delays the retry). Used by RefundService.alertRefundFailed so the admin
+// email never promises a retry the jobs won't make. Read-only.
+async function willRetryRefundAutomatically({ orderId, paymentId = null, stray = false }) {
+  if (stray) {
+    if (!paymentId) return false;
+    const r = await db.query(
+      `SELECT EXISTS (SELECT 1 FROM payments p WHERE p.id = $3 AND ${STRAY_RETRY_CONDITIONS}) AS will_retry`,
+      [RefundService.STRAY, RefundService.MAX_AUTOMATIC_REFUND_ATTEMPTS, paymentId],
+    );
+    return r.rows[0]?.will_retry === true;
+  }
+  if (!orderId) return false;
+  const r = await db.query(
+    `SELECT EXISTS (SELECT 1 FROM orders o WHERE o.id = $2 AND ${CANCELLED_ORDER_RETRY_CONDITIONS}) AS will_retry`,
+    [RefundService.MAX_AUTOMATIC_REFUND_ATTEMPTS, orderId],
+  );
+  return r.rows[0]?.will_retry === true;
+}
+
 module.exports = {
+  willRetryRefundAutomatically,
   reconcilePendingPayments,
   cancelStalePendingPayments,
   reconcileStuckRefunds,

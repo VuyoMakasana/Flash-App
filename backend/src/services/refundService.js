@@ -95,10 +95,10 @@ class RefundService {
   //   - The 3rd failure (per order, or per extra payment for a stray charge)
   //     is already emailed by alertIfRefundRetriesExhausted, so it isn't sent
   //     twice.
-  //   - It says whether the refund is retried automatically: only cancelled
-  //     card orders (reconcileMissingRefunds) and extra payments
-  //     (reconcileStrayRefunds) are; an admin refund on a delivered order is
-  //     not.
+  //   - It says whether the refund is retried automatically, by asking the
+  //     retry jobs' own conditions (paymentReconciliationJob.
+  //     willRetryRefundAutomatically), so it never promises a retry they
+  //     won't make. If that check fails, it says to check by hand.
   // Alert only; never moves money; never throws.
   static async alertRefundFailed({ orderId, refundId = null, paymentId = null, stray = false }) {
     try {
@@ -110,18 +110,32 @@ class RefundService {
 
       const found = await db.query(
         refundId
-          ? `SELECT pr.amount, pr.refund_reference, pr.reason, o.status AS order_status
-             FROM payment_refunds pr LEFT JOIN orders o ON o.id = pr.order_id
+          ? `SELECT pr.amount, pr.refund_reference, pr.reason
+             FROM payment_refunds pr
              WHERE pr.id = $1`
-          : `SELECT pr.amount, pr.refund_reference, pr.reason, o.status AS order_status
-             FROM payment_refunds pr LEFT JOIN orders o ON o.id = pr.order_id
+          : `SELECT pr.amount, pr.refund_reference, pr.reason
+             FROM payment_refunds pr
              WHERE pr.order_id = $1 AND pr.status = 'failed'
              ORDER BY pr.updated_at DESC NULLS LAST LIMIT 1`,
         [refundId || orderId],
       );
       const row = found.rows[0] || {};
       const adminRefund = String(row.reason || "").startsWith("admin_");
-      const retried = stray || (row.order_status === "cancelled" && !String(row.reason || "").startsWith("admin_partial:"));
+      let retried = null; // null: unknown
+      try {
+        // Required here, not at the top: paymentReconciliationJob requires
+        // this module.
+        const { willRetryRefundAutomatically } = require("./paymentReconciliationJob");
+        retried = await willRetryRefundAutomatically({ orderId, paymentId, stray });
+      } catch (checkErr) {
+        console.error("[Refund] Could not check whether the refund will be retried:", checkErr.message);
+      }
+      let retryLine = "The customer has not been paid back. Check in the admin panel whether it needs a manual retry.";
+      if (retried === true) {
+        retryLine = `The customer has not been paid back yet. It is retried automatically (attempt ${failures} of ${MAX_AUTOMATIC_REFUND_ATTEMPTS}); check it in the admin panel.`;
+      } else if (retried === false) {
+        retryLine = "The customer has not been paid back. It is NOT retried automatically: review it and refund again from the admin panel.";
+      }
       let kind = "This was the order's refund.";
       if (stray) kind = "This was a refund of an extra payment.";
       else if (adminRefund) kind = "This was a refund an admin made.";
@@ -132,9 +146,7 @@ class RefundService {
         details: [
           `Paystack refund id: ${row.refund_reference || "unknown"}`,
           kind,
-          retried
-            ? `The customer has not been paid back yet. It is retried automatically (attempt ${failures} of ${MAX_AUTOMATIC_REFUND_ATTEMPTS}); check it in the admin panel.`
-            : "The customer has not been paid back. It is NOT retried automatically: review it and refund again from the admin panel.",
+          retryLine,
         ],
       });
       return true;

@@ -65,12 +65,15 @@ describe('sendAdminAlertEmail', () => {
 
 describe('RefundService.alertRefundFailed', () => {
   const RefundService = require('../../src/services/refundService');
+  const job = require('../../src/services/paymentReconciliationJob');
   const sent = () => emailMock.sendPaymentAlertEmail.mock.calls[0][0];
+  const row = (extra) => ({ rows: [{ amount: '130.00', refund_reference: 'rf_9', reason: 'customer_cancel', ...extra }] });
 
   test('describes the exact attempt that failed (by refund id), not the latest failed row', async () => {
     jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
-    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '130.00', refund_reference: 'rf_9', reason: 'customer_cancel', order_status: 'cancelled' }] });
-    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' })).toBe(true);
+    jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(true);
+    pool.query = jest.fn().mockResolvedValue(row());
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9', paymentId: 'pay-1' })).toBe(true);
     const [sql, params] = pool.query.mock.calls[0];
     expect(sql).toMatch(/WHERE pr\.id = \$1/);
     expect(params).toEqual(['pr-9']);
@@ -78,15 +81,33 @@ describe('RefundService.alertRefundFailed', () => {
       title: 'A refund failed on Paystack', orderId: 'o1', amount: '130.00',
       details: expect.arrayContaining(['Paystack refund id: rf_9', "This was the order's refund."]),
     }));
+  });
+
+  test('the retry wording follows the retry jobs\' own conditions: will retry', async () => {
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
+    const check = jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(true);
+    pool.query = jest.fn().mockResolvedValue(row({ reason: 'admin_partial:One item' }));
+    await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-2', paymentId: 'pay-1' });
+    expect(check).toHaveBeenCalledWith({ orderId: 'o1', paymentId: 'pay-1', stray: false });
+    expect(sent().details).toEqual(expect.arrayContaining(['This was a refund an admin made.']));
     expect(sent().details.join(' ')).toMatch(/retried automatically \(attempt 1 of 3\)/);
   });
 
-  test('an admin refund on a delivered order: says it is NOT retried automatically', async () => {
+  test('the retry wording follows the retry jobs\' own conditions: won\'t retry', async () => {
     jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
-    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '30.00', refund_reference: 'rf_2', reason: 'admin_partial:One item damaged', order_status: 'delivered' }] });
+    jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(false);
+    pool.query = jest.fn().mockResolvedValue(row({ reason: 'admin_partial:One item' }));
     await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-2' });
-    expect(sent().details).toEqual(expect.arrayContaining(['This was a refund an admin made.']));
     expect(sent().details.join(' ')).toMatch(/NOT retried automatically/);
+  });
+
+  test('if the retry check itself fails, it says to check by hand (and still sends)', async () => {
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
+    jest.spyOn(job, 'willRetryRefundAutomatically').mockRejectedValue(new Error('db blip'));
+    pool.query = jest.fn().mockResolvedValue(row());
+    expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' })).toBe(true);
+    expect(sent().details.join(' ')).toMatch(/Check in the admin panel whether it needs a manual retry/);
+    expect(sent().details.join(' ')).not.toMatch(/retried automatically/);
   });
 
   test('third failure of the order: not sent here (alertIfRefundRetriesExhausted already emailed "keeps failing")', async () => {
@@ -104,17 +125,46 @@ describe('RefundService.alertRefundFailed', () => {
     expect(emailMock.sendPaymentAlertEmail).not.toHaveBeenCalled();
   });
 
-  test('an extra payment, first failure: sent, retried automatically', async () => {
+  test('an extra payment, first failure: sent, described as an extra payment', async () => {
     jest.spyOn(RefundService, 'countFailedStrayRefunds').mockResolvedValue(1);
-    pool.query = jest.fn().mockResolvedValue({ rows: [{ amount: '180.00', refund_reference: 'rf_s', reason: 'stray_charge:late', order_status: 'completed' }] });
+    const check = jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(true);
+    pool.query = jest.fn().mockResolvedValue(row({ reason: 'stray_charge:late', amount: '180.00' }));
     await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-s', paymentId: 'pay-s', stray: true });
+    expect(check).toHaveBeenCalledWith({ orderId: 'o1', paymentId: 'pay-s', stray: true });
     expect(sent().details).toEqual(expect.arrayContaining(['This was a refund of an extra payment.']));
-    expect(sent().details.join(' ')).toMatch(/retried automatically/);
   });
 
   test('never throws (a webhook must still answer 200)', async () => {
     jest.spyOn(RefundService, 'countFailedOrderRefunds').mockRejectedValue(new Error('db down'));
     await expect(RefundService.alertRefundFailed({ orderId: 'o1' })).resolves.toBe(false);
+  });
+});
+
+describe('willRetryRefundAutomatically uses the retry jobs\' own conditions', () => {
+  const job = require('../../src/services/paymentReconciliationJob');
+
+  test('cancelled order: the same WHERE as reconcileMissingRefunds, without its 5-minute wait', async () => {
+    pool.query = jest.fn().mockResolvedValue({ rows: [] });
+    await job.reconcileMissingRefunds(null);
+    const workerSql = String(pool.query.mock.calls[0][0]);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ will_retry: true }] });
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1' })).toBe(true);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(params).toEqual([3, 'o1']);
+    for (const clause of ["o.status = 'cancelled'", "o.payment_method = 'card'", "o.payment_status IN ('paid', 'refund_failed')", "pr.status IN ('processing', 'completed')", ') < $1']) {
+      expect(workerSql).toContain(clause);
+      expect(String(sql)).toContain(clause);
+    }
+    expect(String(sql)).not.toMatch(/INTERVAL '5 minutes'/);
+  });
+
+  test('extra payment: the same WHERE as reconcileStrayRefunds; needs the payment id', async () => {
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ will_retry: false }] });
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1', paymentId: 'pay-s', stray: true })).toBe(false);
+    expect(pool.query.mock.calls[0][1]).toEqual(['stray', 3, 'pay-s']);
+    pool.query = jest.fn();
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1', stray: true })).toBe(false);
+    expect(pool.query).not.toHaveBeenCalled();
   });
 });
 
