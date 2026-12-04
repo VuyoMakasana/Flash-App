@@ -53,6 +53,9 @@
 ## 3. The first build (one app at a time; start with the driver app)
 
 > **The first driver build (2026-12-04, build `692b973b…`, commit `1dbe0c6`) failed in "Install pods":** `AppCheckCore` (pulled in by Google sign-in → `GoogleSignIn ~> 9.0`) can't be linked as a static library because `GoogleUtilities` and `RecaptchaInterop` don't define modules. **#111 fixes it in both apps** (`expo-build-properties` → `ios.extraPods` with modular headers for those two pods; not `useFrameworks`). CocoaPods can't run on Windows, so the next EAS iOS build is the real proof. If it fails in "Install pods" again, send me the log.
+>
+> **Expo Router apps need a `scheme`.** Driver TestFlight build 5 crashed about 0.5 s after every launch: `Cannot make a deep link into a standalone app with no custom scheme defined` (FI-165). Expo Router builds its root URL at launch, and in a real build that needs `scheme` in `app.config.js`. Expo Go supplies its own in development, so it never showed there. The driver app now has `scheme: 'flashdriver'`. A scheme is registered in the native app (the iOS `Info.plist` URL types), so it ships in a new build; the real proof is build 6 launching. The customer app uses React Navigation, not Expo Router, so it doesn't need one.
+
 From the app's folder:
 ```powershell
 cd flash-driver-app
