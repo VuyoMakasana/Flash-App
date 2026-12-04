@@ -18,6 +18,10 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
     - the user app defines no scheme;
     - nothing in the driver app or backend builds custom-scheme links.
   - `expo lint`: unchanged, only FI-164's error and the 4 old warnings.
+- **Version 1.0.0 → 1.0.1 (CodeRabbit's suggestion, applied):**
+  - `runtimeVersion` follows `appVersion`, and the scheme is a native change (the runbook, IOS_RELEASE.md §6, requires a bump for those).
+  - The founder had published #112's diagnostic update to `production` for runtime 1.0.0 (update group `4c7ab1d8-0d9d-405e-bece-b4405019aa21`). It was bundled without `scheme`, so a 1.0.0 build 6 would have downloaded it and likely failed the same way. Build 6 is 1.0.1, so it never loads that update.
+  - Never publish a driver update for 1.0.0 again.
 - **Not verified:** that build 6 launches. A scheme is registered in the native app, so this needs a new EAS iOS build; **the real proof is TestFlight build 6 opening past the launch screen.**
 - **Also seen in the same log, not fixed:** iOS warns `didReceiveRemoteNotification` is implemented but `remote-notification` is missing from `UIBackgroundModes`, so silent / background pushes won't wake the app (FI-166, not a launch blocker).
 
