@@ -4,7 +4,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
-## 2026-12-05 — Driver app launch crash: missing URL scheme (`launch/driver-url-scheme`)
+## 2026-12-05 — Driver app launch crash: missing URL scheme (#113, `launch/driver-url-scheme`)
 - **Why (verified from a live iPhone console log of TestFlight build 5):** `RCTFatalException: Unhandled JS Exception: Error: Cannot make a deep link into a standalone app with no custom scheme defined` at `ContextNavigator` → `ExpoRoot`. The driver app's `app.config.js` had no `scheme`. Expo Router needs one in standalone builds; in development Expo supplied its own, so it never showed (FI-165).
 - **Change:** `scheme: 'flashdriver'` at the top level of `flash-driver-app/app.config.js`, with a comment. Nothing else in app code; no dependency or version change; `flash-user-app` untouched (React Navigation, no deep-link code). Cut from `main` at `2028cba`; the temporary startup popup (#112, open) is **not** included.
 - **Verified:**
