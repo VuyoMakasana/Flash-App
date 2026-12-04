@@ -729,7 +729,10 @@ class RefundService {
 
       await client.query("COMMIT");
       if (outcome === "failed") {
-        await RefundService.alertIfRefundRetriesExhausted({ orderId, paymentId, amount, stray });
+        // Not awaited (review of #110): the result is committed, so the
+        // webhook's 200 and the reconciliation poll never wait for mail.
+        // alertIfRefundRetriesExhausted never rejects; the catch is a backstop.
+        RefundService.alertIfRefundRetriesExhausted({ orderId, paymentId, amount, stray }).catch(() => {});
       }
       return { orderId, alreadyFinalized: false, stray, refundId, paymentId };
     } catch (err) {
