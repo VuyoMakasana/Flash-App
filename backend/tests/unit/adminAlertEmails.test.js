@@ -23,6 +23,20 @@ jest.mock('../../src/services/emailService', () => ({
 }));
 const emailMock = require('../../src/services/emailService');
 
+// The cron jobs register once per process; keep each job's callback, because
+// beforeEach clears cron.schedule's recorded calls.
+let cronTicks = null;
+function cronTick(name) {
+  if (!cronTicks) {
+    const cron = require('node-cron');
+    const server = require('../../src/server');
+    server.createApp({ withCronJobs: true });
+    const names = server.cronJobs().map((j) => j.name);
+    cronTicks = Object.fromEntries(names.map((n, k) => [n, cron.schedule.mock.calls[k][1]]));
+  }
+  return cronTicks[name];
+}
+
 const pool = require('../../src/config/database');
 
 beforeEach(() => {
@@ -147,7 +161,7 @@ describe('willRetryRefundAutomatically uses the retry jobs\' own conditions', ()
     pool.query = jest.fn().mockResolvedValue({ rows: [] });
     await job.reconcileMissingRefunds(null);
     const workerSql = String(pool.query.mock.calls[0][0]);
-    pool.query = jest.fn().mockResolvedValue({ rows: [{ will_retry: true }] });
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'o1', refund_mode: 'full_refund' }] });
     expect(await job.willRetryRefundAutomatically({ orderId: 'o1' })).toBe(true);
     const [sql, params] = pool.query.mock.calls[0];
     expect(params).toEqual([3, 'o1']);
@@ -156,6 +170,15 @@ describe('willRetryRefundAutomatically uses the retry jobs\' own conditions', ()
       expect(String(sql)).toContain(clause);
     }
     expect(String(sql)).not.toMatch(/INTERVAL '5 minutes'/);
+  });
+
+  test('cancelled order with a split cancellation: the same amount rule as the job (zero share: not retried)', async () => {
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'o1', refund_mode: 'pre_pickup_split', customer_item_refund: '0', delivery_fee_refunded: '0' }] });
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1' })).toBe(false);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'o1', refund_mode: 'store_arrival_split', customer_item_refund: '45.00', delivery_fee_refunded: '0' }] });
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1' })).toBe(true);
+    pool.query = jest.fn().mockResolvedValue({ rows: [] });
+    expect(await job.willRetryRefundAutomatically({ orderId: 'o1' })).toBe(false);
   });
 
   test('extra payment: the same WHERE as reconcileStrayRefunds; needs the payment id', async () => {
@@ -255,14 +278,9 @@ describe('a new driver application ready to review', () => {
 
 describe('a driver\'s connection lost mid-delivery (10-minute job)', () => {
   test('each newly flagged order emails the admins', async () => {
-    const cron = require('node-cron');
-      const spy = emailMock.sendAdminAlertEmail;
-    const server = require('../../src/server');
-    server.createApp({ withCronJobs: true });
-    const names = server.cronJobs().map((j) => j.name);
-    const i = names.indexOf('flag-driver-connection-lost');
-    expect(i).toBeGreaterThanOrEqual(0);
-    const tick = cron.schedule.mock.calls[i][1];
+    const spy = emailMock.sendAdminAlertEmail;
+    const tick = cronTick('flag-driver-connection-lost');
+    expect(typeof tick).toBe('function');
 
     pool.query = jest.fn(async (sql) => {
       if (/FROM orders o\s+JOIN drivers d/.test(String(sql))) {
@@ -278,5 +296,51 @@ describe('a driver\'s connection lost mid-delivery (10-minute job)', () => {
       subject: 'driver connection lost on order FL-9',
       lines: expect.arrayContaining(['Order: FL-9 (o9)', 'Status: in_transit', 'Driver: d9']),
     }));
+  });
+});
+
+// Review of #110: a slow mail provider must not hold up the webhook's answer
+// to Paystack, the reconciliation poll, or the connection-lost scan.
+describe('alert emails never hold up the work', () => {
+  const RefundService = require('../../src/services/refundService');
+  const never = () => new Promise(() => {});
+
+  test('the refund.failed webhook returns while the alert email is still pending', async () => {
+    const WebhookController = require('../../src/controllers/webhookController');
+    jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o1', alreadyFinalized: false, stray: false, refundId: 'pr-1' });
+    const alert = jest.spyOn(RefundService, 'alertRefundFailed').mockImplementation(never);
+    await expect(WebhookController.handleRefundFailed({ data: { id: 1 } }, null)).resolves.toBeUndefined();
+    expect(alert).toHaveBeenCalled();
+  });
+
+  test('the reconciliation poll moves on while the alert email is still pending', async () => {
+    const paystackService = require('../../src/services/paystackService');
+    const job = require('../../src/services/paymentReconciliationJob');
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ id: 'pr1', refund_reference: 'rf_1' }, { id: 'pr2', refund_reference: 'rf_2' }] });
+    jest.spyOn(paystackService, 'fetchRefund').mockResolvedValue({ data: { status: 'failed' } });
+    const fin = jest.spyOn(RefundService, 'finalizeRefund').mockResolvedValue({ orderId: 'o2', alreadyFinalized: false, stray: false });
+    jest.spyOn(RefundService, 'alertRefundFailed').mockImplementation(never);
+    await job.reconcileStuckRefunds();
+    expect(fin).toHaveBeenCalledTimes(2);
+  });
+
+  test('the connection-lost scan flags every order while the emails are still pending', async () => {
+    const tick = cronTick('flag-driver-connection-lost');
+    emailMock.sendAdminAlertEmail.mockImplementation(never);
+    pool.query = jest.fn(async (sql) => {
+      if (/FROM orders o\s+JOIN drivers d/.test(String(sql))) {
+        return { rows: [
+          { id: 'o1', order_number: 'FL-1', driver_id: 'd1', status: 'in_transit' },
+          { id: 'o2', order_number: 'FL-2', driver_id: 'd2', status: 'picked_up' },
+        ] };
+      }
+      return { rows: [] };
+    });
+    await tick();
+    const flags = pool.query.mock.calls.filter(([s]) => /SET driver_connection_flagged_at = NOW\(\)/.test(String(s)));
+    expect(flags).toHaveLength(2);
+    expect(emailMock.sendAdminAlertEmail).toHaveBeenCalledTimes(2);
+    emailMock.sendAdminAlertEmail.mockReset();
+    emailMock.sendAdminAlertEmail.mockResolvedValue({});
   });
 });

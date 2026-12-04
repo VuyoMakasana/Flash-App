@@ -56,6 +56,7 @@ d('willRetryRefundAutomatically (real database)', () => {
   afterAll(async () => {
     if (!pool) return;
     await pool.query('DELETE FROM payment_refunds WHERE order_id = ANY($1::uuid[])', [orderIds]).catch(() => {});
+    await pool.query('DELETE FROM order_cancellations WHERE order_id = ANY($1::uuid[])', [orderIds]).catch(() => {});
     await pool.query('DELETE FROM payments WHERE order_id = ANY($1::uuid[])', [orderIds]).catch(() => {});
     await pool.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]).catch(() => {});
     await pool.query('DELETE FROM users WHERE id = $1', [userId]).catch(() => {});
@@ -90,6 +91,26 @@ d('willRetryRefundAutomatically (real database)', () => {
     const o = await order({ status: 'cancelled', paymentStatus: 'refund_failed' });
     for (let i = 0; i < 3; i += 1) await refund(o, 'failed', 'customer_cancel');
     expect(await job.willRetryRefundAutomatically({ orderId: o.id })).toBe(false);
+  });
+
+  test('a split cancellation that left the customer nothing: not retried (the job skips it); a positive share: retried', async () => {
+    const zero = await order({ status: 'cancelled', paymentStatus: 'refund_failed' });
+    await pool.query(
+      `INSERT INTO order_cancellations (order_id, cancelled_by_role, cancelled_by_id, refund_mode, customer_item_refund, delivery_fee_refunded)
+       VALUES ($1, 'user', $2, 'pre_pickup_split', 0, 0)`,
+      [zero.id, userId],
+    );
+    await refund(zero, 'failed', 'admin_full:goodwill');
+    expect(await job.willRetryRefundAutomatically({ orderId: zero.id })).toBe(false);
+
+    const some = await order({ status: 'cancelled', paymentStatus: 'refund_failed' });
+    await pool.query(
+      `INSERT INTO order_cancellations (order_id, cancelled_by_role, cancelled_by_id, refund_mode, customer_item_refund, delivery_fee_refunded)
+       VALUES ($1, 'user', $2, 'store_arrival_split', 85.00, 30.00)`,
+      [some.id, userId],
+    );
+    await refund(some, 'failed', 'customer_cancel');
+    expect(await job.willRetryRefundAutomatically({ orderId: some.id })).toBe(true);
   });
 
   test('a cash order: not retried', async () => {

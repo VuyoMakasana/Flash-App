@@ -511,10 +511,12 @@ class WebhookController {
       });
     }
     // FI-029 (#58): nothing listens on the 'admin' socket room; email is the
-    // alert channel. Never throws (a webhook must still answer 200).
-    await RefundService.alertRefundFailed({
+    // alert channel. Not awaited (review of #110): the refund result is
+    // already committed, so Paystack gets its 200 without waiting for mail.
+    // alertRefundFailed never rejects; the catch is only a backstop.
+    RefundService.alertRefundFailed({
       orderId: result.orderId, refundId: result.refundId, paymentId: result.paymentId, stray: result.stray,
-    });
+    }).catch(() => {});
   }
 
   // ─── RESEND: EMAIL DELIVERY EVENTS ───────────────────────────────────────

@@ -614,11 +614,13 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           });
         }
         // FI-029 (#58): nothing listens on the 'admin' socket room; email is
-        // the alert channel. Sent once per order (the flag above). Never
-        // stops the loop.
+        // the alert channel. Sent once per order (the flag above). Not
+        // awaited (review of #110), so a slow mail provider never delays the
+        // next order's flag; failures are logged.
         try {
           const { sendAdminAlertEmail } = require('./services/emailService');
-          await sendAdminAlertEmail({
+          const orderRef = order.id;
+          sendAdminAlertEmail({
             subject: `driver connection lost on order ${order.order_number}`,
             lines: [
               `Order: ${order.order_number} (${order.id})`,
@@ -626,6 +628,8 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
               `Driver: ${order.driver_id}`,
               'No location update from the driver for over 25 minutes while the order is with them. Contact the driver and the customer.',
             ],
+          }).catch((mailErr) => {
+            console.warn(`[Cron] Could not email the driver-connection alert for order ${orderRef}:`, mailErr.message);
           });
         } catch (mailErr) {
           console.warn(`[Cron] Could not email the driver-connection alert for order ${order.id}:`, mailErr.message);

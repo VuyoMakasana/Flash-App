@@ -256,10 +256,11 @@ async function reconcileStuckRefunds() {
         const done = await RefundService.finalizeRefund(refund.refund_reference, null, "failed", fetched);
         // FI-029 (#58): the webhook was missed, so this poll is the only place
         // the failure is seen; email the admins (the socket room has no listener).
+        // Not awaited: a slow mail provider must not hold up the other polls.
         if (done && !done.alreadyFinalized) {
-          await RefundService.alertRefundFailed({
+          RefundService.alertRefundFailed({
             orderId: done.orderId, refundId: done.refundId, paymentId: done.paymentId, stray: done.stray,
-          });
+          }).catch(() => {});
         }
       }
       // pending/processing: still in flight, leave it for the next poll.
@@ -299,22 +300,28 @@ const CANCELLED_ORDER_REFUND_SQL = `
 // record for each order and only overrides the amount for a genuine split.
 //
 // options.manual (Step 1, #102): an admin's manual retry, past the cap.
-async function retryCancelledOrderRefund(order, { manual = false, reason = "reconciliation_retry" } = {}) {
+// The amount a retry sends for a cancelled order (one row of
+// CANCELLED_ORDER_REFUND_SQL): { retry: false } when there is nothing to
+// refund. Shared by retryCancelledOrderRefund and willRetryRefundAutomatically
+// (review of #110), so the admin email and the job agree.
+function cancelledOrderRetryPlan(order) {
   const isSplit = order.refund_mode === "pre_pickup_split" || order.refund_mode === "store_arrival_split";
-  let overrideAmount = null;
-  if (isSplit) {
-    overrideAmount = Math.round(
-      (parseFloat(order.customer_item_refund || 0) + parseFloat(order.delivery_fee_refunded || 0)) * 100,
-    ) / 100;
-    if (!(overrideAmount > 0)) {
-      // A split cancellation whose customer share is genuinely zero
-      // (e.g. a zero delivery fee) was never meant to trigger a refund
-      // at all -- cancelOrder itself only calls refundOrderPayment when
-      // split.totalCustomerRefund > 0. Nothing to retry here.
-      return null;
-    }
-  }
-  return RefundService.refundOrderPayment(order.id, order.user_id, reason, overrideAmount, { manual });
+  if (!isSplit) return { retry: true, overrideAmount: null };
+  const overrideAmount = Math.round(
+    (parseFloat(order.customer_item_refund || 0) + parseFloat(order.delivery_fee_refunded || 0)) * 100,
+  ) / 100;
+  // A split cancellation whose customer share is genuinely zero
+  // (e.g. a zero delivery fee) was never meant to trigger a refund
+  // at all -- cancelOrder itself only calls refundOrderPayment when
+  // split.totalCustomerRefund > 0. Nothing to retry here.
+  if (!(overrideAmount > 0)) return { retry: false };
+  return { retry: true, overrideAmount };
+}
+
+async function retryCancelledOrderRefund(order, { manual = false, reason = "reconciliation_retry" } = {}) {
+  const plan = cancelledOrderRetryPlan(order);
+  if (!plan.retry) return null;
+  return RefundService.refundOrderPayment(order.id, order.user_id, reason, plan.overrideAmount, { manual });
 }
 
 // Admin "Retry refund" (Step 1, #102): one order, past the automatic cap.
@@ -414,11 +421,16 @@ async function willRetryRefundAutomatically({ orderId, paymentId = null, stray =
     return r.rows[0]?.will_retry === true;
   }
   if (!orderId) return false;
+  // The job's own query and its own amount rule: an eligible order whose
+  // split cancellation leaves the customer nothing is skipped by the job, so
+  // it is "not retried" here too.
   const r = await db.query(
-    `SELECT EXISTS (SELECT 1 FROM orders o WHERE o.id = $2 AND ${CANCELLED_ORDER_RETRY_CONDITIONS}) AS will_retry`,
+    `${CANCELLED_ORDER_REFUND_SQL}
+     WHERE o.id = $2 AND ${CANCELLED_ORDER_RETRY_CONDITIONS}`,
     [RefundService.MAX_AUTOMATIC_REFUND_ATTEMPTS, orderId],
   );
-  return r.rows[0]?.will_retry === true;
+  if (!r.rows.length) return false;
+  return cancelledOrderRetryPlan(r.rows[0]).retry;
 }
 
 module.exports = {
