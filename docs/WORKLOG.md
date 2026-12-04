@@ -4,7 +4,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
-## 2026-12-04 — TEMPORARY driver startup error popup (`diag/driver-startup-error-alert`)
+## 2026-12-04 — TEMPORARY driver startup error popup (#112, `diag/driver-startup-error-alert`)
 - **Why:** TestFlight build 4 of the driver app (1.0.0, commit `2028cba`) crashes about 0.5 s after launch on a real iPhone (iOS 26.7.1). The crash log shows `expo-updates` `ErrorRecovery.crash()` → `StartupProcedure.throwException`: a fatal JS error during startup. Neither Apple's report nor the device `.ips` includes the error message, and the root layout's `ErrorBoundary` never showed, so the error is outside React rendering. This PR only makes the message visible; no fix is guessed.
 - **Change (JS only, diagnostic, to be removed in the real-fix PR):**
   - new `flash-driver-app/diagnostics/startupErrorAlert.js`: replaces `global.ErrorUtils`' handler; any error shows `Alert.alert('Startup error', …)` with the message, the first 10 stack lines and `isFatal`. For fatal errors it doesn't call the original handler (the call that ends in `RCTFatal`), so the app stays open. Everything is in try/catch; at most 5 alerts.
