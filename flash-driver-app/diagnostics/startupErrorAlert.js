@@ -13,7 +13,8 @@
 // Alert (message, the first stack lines, isFatal). For fatal errors the
 // original handler is NOT called: that is the call that ends in RCTFatal and
 // the native crash, so skipping it keeps the app open long enough to read
-// the message. Non-fatal errors still go to the original handler afterwards.
+// the message. If no alert could be shown, fatal errors still go to the
+// original handler (crash as before). Non-fatal errors always go to it.
 //
 // It must run before anything else in the app: index.js imports it first,
 // then 'expo-router/entry'. Metro loads the entry module's imports in order,
@@ -45,15 +46,19 @@ function describe(error, isFatal) {
   return `${message}\n\n${stack}\n\nisFatal: ${isFatal ? 'true' : 'false'}`;
 }
 
+// Returns true only if an alert was actually requested without throwing.
 function showAlert(error, isFatal) {
   try {
-    if (alertsShown >= MAX_ALERTS) return;
-    alertsShown += 1;
+    if (alertsShown >= MAX_ALERTS) return false;
     // Required lazily, at error time, so this module adds nothing to startup
     // and loads no other module before expo-router's own entry.
     const { Alert } = require('react-native');
     Alert.alert('Startup error', describe(error, isFatal));
-  } catch (_) {}
+    alertsShown += 1;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 try {
@@ -64,10 +69,15 @@ try {
       : null;
 
     errorUtils.setGlobalHandler((error, isFatal) => {
+      let shown = false;
       try {
-        showAlert(error, isFatal);
+        shown = showAlert(error, isFatal);
       } catch (_) {}
-      if (isFatal) return; // keep the app open; see the header comment
+      // Keep the app open only when the message is on screen. If no alert
+      // could be shown (Alert threw, or the MAX_ALERTS budget is spent),
+      // fall through to the original handler, so a fatal error is never
+      // silently swallowed.
+      if (isFatal && shown) return;
       try {
         if (originalHandler) originalHandler(error, isFatal);
       } catch (_) {}
