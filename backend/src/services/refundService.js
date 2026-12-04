@@ -130,11 +130,34 @@ class RefundService {
       } catch (checkErr) {
         console.error("[Refund] Could not check whether the refund will be retried:", checkErr.message);
       }
-      let retryLine = "The customer has not been paid back. Check in the admin panel whether it needs a manual retry.";
-      if (retried === true) {
-        retryLine = `The customer has not been paid back yet. It is retried automatically (attempt ${failures} of ${MAX_AUTOMATIC_REFUND_ATTEMPTS}); check it in the admin panel.`;
+      // Review of #110: another attempt already processing or completed for
+      // the same order (or extra payment) is not "needs a manual refund";
+      // say so first, and keep every instruction advisory (this is a
+      // point-in-time reading, not a schedule).
+      let otherAttempt = null;
+      try {
+        const other = await db.query(
+          `SELECT status FROM payment_refunds
+           WHERE ${stray ? "payment_id = $1" : "order_id = $1"}
+             AND status IN ('processing', 'completed')
+             AND ($2::uuid IS NULL OR id <> $2::uuid)
+           ORDER BY (status = 'completed') DESC
+           LIMIT 1`,
+          [stray ? paymentId : orderId, refundId],
+        );
+        otherAttempt = other.rows[0]?.status || null;
+      } catch (otherErr) {
+        console.error("[Refund] Could not check for another refund attempt:", otherErr.message);
+      }
+      let retryLine = "As of now it is unclear whether the automatic retry job will pick this up. Check the order's refunds in the admin panel before refunding again.";
+      if (otherAttempt === "completed") {
+        retryLine = "Another refund for this has already completed, so the customer may already be paid back. Check the admin panel before doing anything; do not refund again without checking.";
+      } else if (otherAttempt === "processing") {
+        retryLine = "Another refund for this is already being processed by Paystack. Wait for its result in the admin panel; do not refund again yet.";
+      } else if (retried === true) {
+        retryLine = `As of now the automatic retry job should pick this up (attempt ${failures} of ${MAX_AUTOMATIC_REFUND_ATTEMPTS} so far). Check the admin panel to confirm it went through.`;
       } else if (retried === false) {
-        retryLine = "The customer has not been paid back. It is NOT retried automatically: review it and refund again from the admin panel.";
+        retryLine = "As of now the automatic retry job will not pick this up. Review it in the admin panel and refund again from there if the customer is still owed money.";
       }
       let kind = "This was the order's refund.";
       if (stray) kind = "This was a refund of an extra payment.";
@@ -635,13 +658,23 @@ class RefundService {
         }
       }
 
+      // FI-163 (review of #110): which attempt does this answer belong to?
+      //   1. the row with exactly this Paystack refund id, if there is one;
+      //   2. otherwise, by the payment's transaction id, but only a row whose
+      //      refund id was never saved. A row that has a DIFFERENT refund id
+      //      is another attempt: a delayed webhook for an old attempt must
+      //      never mark a newer one (still with Paystack) failed or
+      //      completed, or a retry could refund the customer twice.
+      //   With no refund id at all (transaction only), any row matches, newest
+      //   first, as before.
       const row = await client.query(
         `SELECT pr.id, pr.order_id, pr.status, pr.amount, pr.payment_id, pr.reason, p.status AS payment_status
          FROM payment_refunds pr
          LEFT JOIN payments p ON p.id = pr.payment_id
          WHERE (pr.refund_reference = $1 AND $1::text IS NOT NULL)
-            OR (p.provider_transaction_id = $2 AND $2::text IS NOT NULL)
-         ORDER BY pr.created_at DESC
+            OR (p.provider_transaction_id = $2 AND $2::text IS NOT NULL
+                AND ($1::text IS NULL OR pr.refund_reference IS NULL))
+         ORDER BY (pr.refund_reference = $1::text) DESC NULLS LAST, pr.created_at DESC
          LIMIT 1
          FOR UPDATE OF pr`, // OF pr (#102): Postgres refuses FOR UPDATE on the nullable side of a LEFT JOIN
         [refundReference, transactionProviderId],

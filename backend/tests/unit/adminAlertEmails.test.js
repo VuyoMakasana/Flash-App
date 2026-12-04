@@ -104,7 +104,7 @@ describe('RefundService.alertRefundFailed', () => {
     await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-2', paymentId: 'pay-1' });
     expect(check).toHaveBeenCalledWith({ orderId: 'o1', paymentId: 'pay-1', stray: false });
     expect(sent().details).toEqual(expect.arrayContaining(['This was a refund an admin made.']));
-    expect(sent().details.join(' ')).toMatch(/retried automatically \(attempt 1 of 3\)/);
+    expect(sent().details.join(' ')).toMatch(/automatic retry job should pick this up \(attempt 1 of 3 so far\)/);
   });
 
   test('the retry wording follows the retry jobs\' own conditions: won\'t retry', async () => {
@@ -112,7 +112,7 @@ describe('RefundService.alertRefundFailed', () => {
     jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(false);
     pool.query = jest.fn().mockResolvedValue(row({ reason: 'admin_partial:One item' }));
     await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-2' });
-    expect(sent().details.join(' ')).toMatch(/NOT retried automatically/);
+    expect(sent().details.join(' ')).toMatch(/automatic retry job will not pick this up/);
   });
 
   test('if the retry check itself fails, it says to check by hand (and still sends)', async () => {
@@ -120,8 +120,26 @@ describe('RefundService.alertRefundFailed', () => {
     jest.spyOn(job, 'willRetryRefundAutomatically').mockRejectedValue(new Error('db blip'));
     pool.query = jest.fn().mockResolvedValue(row());
     expect(await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' })).toBe(true);
-    expect(sent().details.join(' ')).toMatch(/Check in the admin panel whether it needs a manual retry/);
-    expect(sent().details.join(' ')).not.toMatch(/retried automatically/);
+    expect(sent().details.join(' ')).toMatch(/unclear whether the automatic retry job will pick this up/);
+    expect(sent().details.join(' ')).not.toMatch(/should pick this up|will not pick this up/);
+  });
+
+  test.each([
+    ['completed', /already completed, so the customer may already be paid back/],
+    ['processing', /already being processed by Paystack/],
+  ])('another attempt already %s: says so first, never "refund again"', async (status, msg) => {
+    jest.spyOn(RefundService, 'countFailedOrderRefunds').mockResolvedValue(1);
+    jest.spyOn(job, 'willRetryRefundAutomatically').mockResolvedValue(false);
+    pool.query = jest.fn(async (sql) => (/status IN \('processing', 'completed'\)/.test(String(sql))
+      ? { rows: [{ status }] }
+      : row()));
+    await RefundService.alertRefundFailed({ orderId: 'o1', refundId: 'pr-9' });
+    const text = sent().details.join(' ');
+    expect(text).toMatch(msg);
+    expect(text).not.toMatch(/refund again from there/);
+    const otherQuery = pool.query.mock.calls.find(([q]) => /status IN \('processing', 'completed'\)/.test(String(q)));
+    expect(otherQuery[0]).toMatch(/order_id = \$1/);
+    expect(otherQuery[1]).toEqual(['o1', 'pr-9']);
   });
 
   test('third failure of the order: not sent here (alertIfRefundRetriesExhausted already emailed "keeps failing")', async () => {

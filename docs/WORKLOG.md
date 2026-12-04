@@ -17,7 +17,8 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   - reverting removes the new route guards, but sessions already issued to onboarding drivers stay valid (refresh doesn't recheck status). Revert only the sign-in change, keeping the guards; or revoke the refresh tokens of non-approved drivers and wait out their access tokens (15 minutes) **before** removing the guards (a data change for the founder);
   - the old wallet check doesn't know `commission_debit`, so wallets with new commission rows would be reported as mismatched (log noise only; balances are unaffected).
 - **CodeRabbit's third pass (5 findings):** the retry check also applies the job's zero-share split rule (shared `cancelledOrderRetryPlan`); the refund-failed and connection-lost emails are no longer awaited (Paystack's 200 and the next order's flag never wait for mail). Rollback and mail-outage points answered (above, FI-162).
-- **Recorded:** FI-156 to FI-162.
+- **CodeRabbit's fourth pass:** the refund-failed email checks for another attempt already processing or completed ("do not refund again") and every instruction is advisory. It also flagged FI-163 in existing payment code (a delayed webhook matching a newer attempt); **fixed with the founder's approval**: exact refund-id match first, the transaction-id fallback only for attempts with no saved refund id. Real-Postgres test fails on the old code, passes now.
+- **Recorded:** FI-156 to FI-163.
 
 ## 2026-11-28 — PR G2: returns per the Terms, Part B (#108, `launch/g2-returns`)
 - **Migration v46** (`v46_returns_policy.sql`, rollback, SHA256SUMS, baseline `aefbc6af` → `3c793d4b`, `v46_rehearsal.sh`): `return_requests` gets `return_type`, `resolution`, `photo_keys`, `conditions_confirmed`, `inspection_notes`, `inspected_at`, `inspected_by` and `return_requests_policy_check`. No new table (rule 9: RLS already on). **Not applied**; the founder runs A–E after the second review.
