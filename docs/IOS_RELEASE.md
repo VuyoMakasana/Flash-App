@@ -37,10 +37,9 @@
    npx eas-cli login         # your Expo account
    ```
 
-## 1. Put your Apple details in `eas.json` (both apps)
-- In `flash-user-app/eas.json` and `flash-driver-app/eas.json`, under `submit.production.ios`, replace `TODO_FOUNDER_APPLE_ID_EMAIL` with your Apple ID email and `TODO_FOUNDER_APPLE_TEAM_ID` with your Team ID. Neither is a secret.
+## 1. Put your Apple details in `eas.json` (both apps) — **done (#111)**
+- `submit.production.ios` in `flash-user-app/eas.json` and `flash-driver-app/eas.json` now has your Apple ID email and Team ID (`KVLHSK3H4W`). Neither is a secret.
 - There is no `ascAppId` on purpose: step 4 finds or creates the App Store Connect app from the bundle id.
-- The quickest way is to send me both values and I'll open a one-line PR, so `main` stays the source of truth.
 
 ## 2. App Store Connect: the two app records
 - On the App Store, an app's **name must be unique across the whole store**. "Flash" and "Flash Driver" are very likely already taken. Choose store names now, for example "Flash Delivery SA" and "Flash Driver SA". The name under the icon on the phone stays "Flash" / "Flash Driver"; the store name is separate.
@@ -52,6 +51,8 @@
   - SKU: anything, e.g. `flash-user-ios`.
 
 ## 3. The first build (one app at a time; start with the driver app)
+
+> **The first driver build (2026-12-04, build `692b973b…`, commit `1dbe0c6`) failed in "Install pods":** `AppCheckCore` (pulled in by Google sign-in → `GoogleSignIn ~> 9.0`) can't be linked as a static library because `GoogleUtilities` and `RecaptchaInterop` don't define modules. **#111 fixes it in both apps** (`expo-build-properties` → `ios.extraPods` with modular headers for those two pods; not `useFrameworks`). CocoaPods can't run on Windows, so the next EAS iOS build is the real proof. If it fails in "Install pods" again, send me the log.
 From the app's folder:
 ```powershell
 cd flash-driver-app

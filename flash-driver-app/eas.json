@@ -39,8 +39,8 @@
   "submit": {
     "production": {
       "ios": {
-        "appleId": "TODO_FOUNDER_APPLE_ID_EMAIL",
-        "appleTeamId": "TODO_FOUNDER_APPLE_TEAM_ID"
+        "appleId": "makasanaivyson@gmail.com",
+        "appleTeamId": "KVLHSK3H4W"
       },
       "android": {
         "serviceAccountKeyPath": "./google-play-key.json",
