@@ -4,6 +4,18 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-04 — TEMPORARY driver startup error popup (`diag/driver-startup-error-alert`)
+- **Why:** TestFlight build 4 of the driver app (1.0.0, commit `2028cba`) crashes about 0.5 s after launch on a real iPhone (iOS 26.7.1). The crash log shows `expo-updates` `ErrorRecovery.crash()` → `StartupProcedure.throwException`: a fatal JS error during startup. Neither Apple's report nor the device `.ips` includes the error message, and the root layout's `ErrorBoundary` never showed, so the error is outside React rendering. This PR only makes the message visible; no fix is guessed.
+- **Change (JS only, diagnostic, to be removed in the real-fix PR):**
+  - new `flash-driver-app/diagnostics/startupErrorAlert.js`: replaces `global.ErrorUtils`' handler; any error shows `Alert.alert('Startup error', …)` with the message, the first 10 stack lines and `isFatal`. For fatal errors it doesn't call the original handler (the call that ends in `RCTFatal`), so the app stays open. Everything is in try/catch; at most 5 alerts.
+  - new `flash-driver-app/index.js`: imports the catcher first, then `expo-router/entry`; `package.json` `main` → `index.js`.
+  - No dependency, `app.config.js` or native change, so the update fits build 4 (runtime version 1.0.0, channel `production`).
+- **Verified:**
+  - `npx expo export --platform ios` bundles cleanly (the bundle is now named `index-…`).
+  - **Load order**, from a plain-JS export (`--no-bytecode --no-minify`): after React Native's and Expo's own setup modules, the bundle starts the entry module. It requires the catcher first, then `expo-router/entry` → `entry-classic` → `qualified-entry`, which is how `app/_layout.js` and its imports get loaded. The catcher loads `react-native` only inside the error path. Metro's top-level `require` (`guardedLoadModule`) sends an error thrown while loading any later module to `ErrorUtils.reportFatalError`, which calls this handler. Handlers installed later (Sentry, expo-router's splash screen, `_layout.js`) wrap it and still call it.
+  - `expo lint`: unchanged, 1 error (FI-164, `chat.js:272`) and 4 warnings; the new files lint clean.
+- **Not verified / limits:** it hasn't run on an iPhone; the founder publishes the update and opens the app. It can't catch errors in React Native's or Expo's setup modules that run before it, native crashes that call `RCTFatal` without a JS error, or an `expo-updates` failure to load the update itself. In those cases the app still crashes with no popup, which itself narrows the cause.
+
 ## 2026-12-04 — iOS build fix and Apple details (#111, `launch/fi-137-ios-pods`)
 - **Why:** the first iOS EAS build of the driver app (`692b973b…`, commit `1dbe0c6`) failed in "Install pods": `The Swift pod AppCheckCore depends upon GoogleUtilities and RecaptchaInterop, which do not define modules`. `@react-native-google-signin/google-signin` 16.1.2 pulls `GoogleSignIn ~> 9.0` → `AppCheckCore`; the user app has the same dependency.
 - **Change:** both apps' `expo-build-properties` → `ios.extraPods`: `GoogleUtilities` and `RecaptchaInterop` with `modular_headers: true` (Android settings unchanged; not `useFrameworks`, which `react-native-maps`' Google provider and other pods don't support). Both `eas.json`: `submit.production.ios` gets the founder's Apple ID email and Team ID (`KVLHSK3H4W`); no `ascAppId`. No new dependencies, no version changes.
