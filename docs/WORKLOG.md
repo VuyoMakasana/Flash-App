@@ -4,6 +4,27 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-05 — Driver app launch crash: missing URL scheme (#113, `launch/driver-url-scheme`)
+- **Why (verified from a live iPhone console log of TestFlight build 5):** `RCTFatalException: Unhandled JS Exception: Error: Cannot make a deep link into a standalone app with no custom scheme defined` at `ContextNavigator` → `ExpoRoot`. The driver app's `app.config.js` had no `scheme`. Expo Router needs one in standalone builds; in development Expo supplied its own, so it never showed (FI-165).
+- **Change:** `scheme: 'flashdriver'` at the top level of `flash-driver-app/app.config.js`, with a comment. Nothing else in app code; no dependency or version change; `flash-user-app` untouched (React Navigation, no deep-link code). Cut from `main` at `2028cba`; the temporary startup popup (#112, open) is **not** included.
+- **Verified:**
+  - `npx expo config --type public`: `scheme: "flashdriver"`.
+  - **The throwing condition:** expo-linking 8.0.12 `Schemes.js` `resolveScheme()` throws that message when `collectManifestSchemes()` is empty. That function reads `Constants.expoConfig.scheme` (top-level) and then `ios.scheme`, and the bundle id isn't counted, so a top-level `scheme` satisfies it. expo-router 6.0.24 reaches it at launch through `link/linking.js` `getRootURL()` → `Linking.createURL('/')`.
+  - **No scheme clash** (`expo config --type introspect`):
+    - the iOS URL types become `flashdriver` + `co.za.flash.driverapp`, plus `exp+flash-driver-app` (Expo's dev-client scheme);
+    - Android gets `flashdriver` + `exp+flash-driver-app` (plus the existing `https` / `geo` intents);
+    - the Google sign-in plugin is used without options (its Firebase path, no `GoogleService` file), so it adds no URL scheme, and its schemes would start with `com.googleusercontent.apps.` anyway;
+    - Apple sign-in adds only an entitlement;
+    - the user app defines no scheme;
+    - nothing in the driver app or backend builds custom-scheme links.
+  - `expo lint`: unchanged, only FI-164's error and the 4 old warnings.
+- **Version 1.0.0 → 1.0.1 (CodeRabbit's suggestion, applied):**
+  - `runtimeVersion` follows `appVersion`, and the scheme is a native change (the runbook, IOS_RELEASE.md §6, requires a bump for those).
+  - The founder had published #112's diagnostic update to `production` for runtime 1.0.0 (update group `4c7ab1d8-0d9d-405e-bece-b4405019aa21`). It was bundled without `scheme`, so a 1.0.0 build 6 would have downloaded it and likely failed the same way. Build 6 is 1.0.1, so it never loads that update.
+  - Never publish a driver update for 1.0.0 again.
+- **Not verified:** that build 6 launches. A scheme is registered in the native app, so this needs a new EAS iOS build; **the real proof is TestFlight build 6 opening past the launch screen.**
+- **Also seen in the same log, not fixed:** iOS warns `didReceiveRemoteNotification` is implemented but `remote-notification` is missing from `UIBackgroundModes`, so silent / background pushes won't wake the app (FI-166, not a launch blocker).
+
 ## 2026-12-04 — iOS build fix and Apple details (#111, `launch/fi-137-ios-pods`)
 - **Why:** the first iOS EAS build of the driver app (`692b973b…`, commit `1dbe0c6`) failed in "Install pods": `The Swift pod AppCheckCore depends upon GoogleUtilities and RecaptchaInterop, which do not define modules`. `@react-native-google-signin/google-signin` 16.1.2 pulls `GoogleSignIn ~> 9.0` → `AppCheckCore`; the user app has the same dependency.
 - **Change:** both apps' `expo-build-properties` → `ios.extraPods`: `GoogleUtilities` and `RecaptchaInterop` with `modular_headers: true` (Android settings unchanged; not `useFrameworks`, which `react-native-maps`' Google provider and other pods don't support). Both `eas.json`: `submit.production.ios` gets the founder's Apple ID email and Team ID (`KVLHSK3H4W`); no `ascAppId`. No new dependencies, no version changes.

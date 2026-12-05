@@ -18,8 +18,17 @@ module.exports = () => ({
   expo: {
     name: 'Flash Driver',
     slug: 'flash-driver-app',
+    // Expo Router needs a custom URL scheme in standalone builds: at launch it
+    // builds its root URL with expo-linking, which throws "Cannot make a deep
+    // link into a standalone app with no custom scheme defined" when none is
+    // set. That was TestFlight build 5's launch crash. In development Expo Go
+    // supplied its own scheme, so it never showed there.
+    scheme: 'flashdriver',
     owner: 'vuyomakasana',
-    version: '1.0.0',
+    // 1.0.1 (FI-165, #113): the scheme is a native change, and the #112
+    // diagnostic update (group 4c7ab1d8…, bundled without a scheme) is live on
+    // production for runtime 1.0.0. A new runtime keeps build 6 off it.
+    version: '1.0.1',
     // Required for EAS Update — added by `eas update:configure`'s own
     // recommendation (it couldn't auto-write these into this dynamic
     // app.config.js). runtimeVersion "appVersion" ties update compatibility

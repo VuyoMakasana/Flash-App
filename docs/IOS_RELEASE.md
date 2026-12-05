@@ -53,6 +53,9 @@
 ## 3. The first build (one app at a time; start with the driver app)
 
 > **The first driver build (2026-12-04, build `692b973b…`, commit `1dbe0c6`) failed in "Install pods":** `AppCheckCore` (pulled in by Google sign-in → `GoogleSignIn ~> 9.0`) can't be linked as a static library because `GoogleUtilities` and `RecaptchaInterop` don't define modules. **#111 fixes it in both apps** (`expo-build-properties` → `ios.extraPods` with modular headers for those two pods; not `useFrameworks`). CocoaPods can't run on Windows, so the next EAS iOS build is the real proof. If it fails in "Install pods" again, send me the log.
+>
+> **Expo Router apps need a `scheme`.** Driver TestFlight build 5 crashed about 0.5 s after every launch: `Cannot make a deep link into a standalone app with no custom scheme defined` (FI-165). Expo Router builds its root URL at launch, and in a real build that needs `scheme` in `app.config.js`. Expo Go supplies its own in development, so it never showed there. The driver app now has `scheme: 'flashdriver'`. A scheme is registered in the native app (the iOS `Info.plist` URL types), so it ships in a new build; the real proof is build 6 launching. The customer app uses React Navigation, not Expo Router, so it doesn't need one.
+
 From the app's folder:
 ```powershell
 cd flash-driver-app
@@ -108,6 +111,7 @@ Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 - **How it reaches phones:** the app downloads the update on launch and uses it **the next time it's opened**, so close and reopen the app twice to be sure.
 - **When a new build is needed instead:** a new native module, a permission or other `app.config.js` change, or an SDK change. For these, raise `version` in `app.config.js` (e.g. 1.0.0 → 1.0.1), because updates are tied to the version (`runtimeVersion: appVersion`). Then repeat steps 3–5.
   - **The customer app is at 1.1.0 since PR #109** (the return screen needs the new native module `expo-image-picker`). Never publish an update of that code to 1.0.0 builds (FI-154).
+  - **The driver app is at 1.0.1 since PR #113** (the URL `scheme`, FI-165; TestFlight build 6 onwards). **Never publish a driver update for 1.0.0 again.** Builds 4 and 5 (1.0.0) crash at launch anyway. Runtime 1.0.0 on `production` also carries the #112 diagnostic update (group `4c7ab1d8-0d9d-405e-bece-b4405019aa21`, bundled without a scheme), and 1.0.1 builds never load it.
 
 ## 7. The day the TestFlight builds install: Sunday's real-money test
 Formerly "Sunday 29 November" (L-16 in `LAUNCH_INFRA_CHECKLIST.md`). It now runs on the first day both TestFlight builds are installed on the testers' iPhones (steps 3–5). The money rules are unchanged: Flash Closet only, card only, cash off.
