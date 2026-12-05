@@ -79,6 +79,9 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
     - `paystackService.request()` takes an optional `timeoutMs` (default unchanged at 30 s for every other Paystack call);
     - tests prove 15000 for validate and 30000 for the list and the recipient call, that 15 s is under the app's `REQUEST_TIMEOUT_MS`, and that a validate timeout is a 503 with no token.
   - **Backend unit suite: 78 suites, 1,343 tests pass.** Driver `expo lint`: only FI-164. iOS export: clean.
+- **CodeRabbit's last two edge cases**: recorded, not fixed (founder's decision):
+  - FI-173: a lost save response leads to a repeated paid check;
+  - FI-174: daily-limit hits still count against the hourly limit.
 - **Not verified:**
   - anything against the real Paystack API (never called);
   - the real-device flow;
