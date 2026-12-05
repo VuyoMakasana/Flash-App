@@ -27,6 +27,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   - the error page no longer promises the link is unused: it says to open the link again in a few minutes, and that "already used" then means the change may have gone through.
   - Tests: 36 in the file. Mutation checks: with the service's ROLLBACK removed, the two rollback tests fail; with the nested redaction removed, two redaction tests fail.
 - **Render platform logs:** the founder accepted the risk (FI-178): tokens are single-use, and links expire after 24 hours (verify) or 1 hour (reset).
+- **CodeRabbit's second review (a396cba):** it confirmed the five fixes and raised two new minor points. Both are recorded as Open, Low, with no code change (founder, 2026-12-05): FI-179, the pages share the app's per-IP rate-limit counters (CGNAT note; revisit if users report 429s); FI-180, during a deploy's version overlap one reset link could succeed twice (a race that existed before #115; revisit only if seen).
 
 ## 2026-12-05 — Driver app launch crash: missing URL scheme (#113, `launch/driver-url-scheme`)
 - **Why (verified from a live iPhone console log of TestFlight build 5):** `RCTFatalException: Unhandled JS Exception: Error: Cannot make a deep link into a standalone app with no custom scheme defined` at `ContextNavigator` → `ExpoRoot`. The driver app's `app.config.js` had no `scheme`. Expo Router needs one in standalone builds; in development Expo supplied its own, so it never showed (FI-165).
