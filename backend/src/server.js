@@ -105,6 +105,8 @@ const marketingRoutes = require("./routes/marketingRoutes");
 const statusRoutes = require("./routes/statusRoutes");
 const { createHealthRouter } = require("./routes/healthRoutes");
 const { createPaymentReturnRouter } = require("./routes/paymentReturnRoutes");
+const { createEmailLinkPagesRouter } = require("./routes/emailLinkPages");
+const { redactRequestForLog } = require("./utils/redactUrl");
 const { stripOrderSecretsMiddleware } = require("./middleware/stripOrderSecrets");
 const { realClientIp } = require("./middleware/clientIp");
 const { createCronRunner, dailySast } = require("./jobs/cronRunner");
@@ -214,6 +216,9 @@ function createApp({ withCronJobs = false } = {}) {
 // log line for a given request, including anything logged via req.log
 // inside a route handler. Replaces morgan's plain-text access log.
   app.use(pinoHttp({
+    // Link tokens in URLs (e.g. /reset-password?token=…) are replaced before
+    // the request line is logged (utils/redactUrl.js).
+    serializers: { req: redactRequestForLog },
     logger,
     redact: ["req.headers.authorization", "req.headers.cookie", 'req.headers["x-health-token"]'],
   }));
@@ -223,6 +228,12 @@ function createApp({ withCronJobs = false } = {}) {
   app.use("/api/auth/", authLimiter);
   // orderLimiter (order-creation-specific, 5/min) is applied directly on
   // POST /api/orders in orderRoutes.js, not here -- see that file's comment.
+
+// The pages the verification and password-reset email buttons open:
+// GET/POST /verify-email and /reset-password (src/routes/emailLinkPages.js).
+// Mounted after the request logger (tokens are redacted there) and the body
+// parser (the pages are plain HTML forms). The POSTs use authLimiter.
+  app.use(createEmailLinkPagesRouter({ authLimiter }));
 
 // Routes
   app.use("/api/auth", authRoutes);

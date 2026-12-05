@@ -19,7 +19,7 @@ export default function ResetPasswordScreen({ navigation, route }) {
 
   const handleReset = async () => {
     if (!token.trim()) {
-      Alert.alert('Missing Token', 'Paste the reset token from your email.');
+      Alert.alert('Missing Code', 'Paste the reset code from your email.');
       return;
     }
     if (newPassword.length < 10) {
@@ -66,15 +66,15 @@ export default function ResetPasswordScreen({ navigation, route }) {
             <Ionicons name="lock-closed-outline" size={36} color="#fff" />
           </View>
           <Text style={styles.title}>Set new password</Text>
-          <Text style={styles.subtitle}>Paste the reset token from your email, then enter your new password.</Text>
+          <Text style={styles.subtitle}>If the link in your email won't open, paste the code from the email here, then choose a new password.</Text>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Reset token (from email)</Text>
+            <Text style={styles.label}>Reset code (from email)</Text>
             <View style={styles.inputRow}>
               <Ionicons name="key-outline" size={18} color="#9ca3af" style={styles.icon} />
               <TextInput
                 style={styles.input}
-                placeholder="Paste token here"
+                placeholder="Paste code here"
                 placeholderTextColor="#9ca3af"
                 value={token}
                 onChangeText={setToken}
