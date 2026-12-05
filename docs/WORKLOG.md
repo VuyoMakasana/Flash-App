@@ -59,6 +59,16 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   - **The app's ID check agrees with the backend's** on 20,000 random 13-digit numbers.
   - **`expo lint`:** only FI-164's error (warnings 4 → 3).
   - **`npx expo export --platform ios`:** bundles cleanly.
+- **CodeRabbit review (5 line comments, 1 outside the diff, 2 architecture notes):**
+  - **Fixed:**
+    - the verified card and saved card now use a snapshot of what was submitted, and the inputs are locked while a check runs;
+    - a slow initial account read can't replace a just-saved account;
+    - banks whose `supported_types` lists only unsupported types are left out instead of defaulting to Personal;
+    - `request()` no longer signs the driver out when a request retried after a token refresh fails with a normal error (only a retried 401 does).
+  - **Recorded, not fixed:**
+    - FI-171: `rate-limit-redis` is not installed, so every limiter uses memory; adding it needs approval;
+    - FI-172: Business accounts and `businessRegistrationNumber`; founder's decision, not verified.
+  - **Noted in the PR:** the release has to be coordinated, and a backend rollback brings back the old unverified save.
 - **Not verified:**
   - anything against the real Paystack API (never called);
   - the real-device flow;

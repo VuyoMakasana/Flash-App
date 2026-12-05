@@ -566,13 +566,18 @@ class DriverController {
       const banks = result.data
         .filter((b) => b && b.name && b.code && b.active !== false && b.is_deleted !== true)
         .map((b) => {
-          const types = Array.isArray(b.supported_types)
-            ? b.supported_types.filter((t) => bankVerification.ACCOUNT_TYPES.includes(t))
-            : [];
-          // Paystack's own example lists supported_types for every ZA bank;
-          // if one ever comes without it, offer Personal (the default) only.
-          return { name: b.name, code: b.code, supported_types: types.length ? types : ['personal'] };
+          // Paystack's own example lists supported_types for every ZA bank.
+          // If one ever comes without it, offer Personal (the default) only.
+          // If it lists types but none we support, leave the bank out rather
+          // than claim Personal support Paystack didn't advertise
+          // (CodeRabbit on #114).
+          if (!Array.isArray(b.supported_types)) {
+            return { name: b.name, code: b.code, supported_types: ['personal'] };
+          }
+          const types = b.supported_types.filter((t) => bankVerification.ACCOUNT_TYPES.includes(t));
+          return types.length ? { name: b.name, code: b.code, supported_types: types } : null;
         })
+        .filter(Boolean)
         .sort((a, b) => a.name.localeCompare(b.name));
       res.json({ banks });
     } catch (err) {

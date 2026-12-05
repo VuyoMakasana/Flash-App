@@ -54,7 +54,10 @@ export default function BankAccountScreen() {
   const [formError, setFormError] = useState('');
 
   // After a pass
-  const [verification, setVerification] = useState(null); // { token, accountName, accountType }
+  // What Paystack confirmed, as submitted: { token, bankCode, bankName,
+  // accountNumber, accountName, accountType }. The screen shows this snapshot,
+  // not the live form fields, so it always matches what the token saves.
+  const [verification, setVerification] = useState(null);
   const [password, setPassword] = useState('');
   const [step, setStep] = useState('form'); // 'form' | 'verified' | 'done'
 
@@ -63,6 +66,9 @@ export default function BankAccountScreen() {
   // Refs guard against a double tap before the disabled state renders.
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
+  // Set once a new account is saved, so a slow initial account read can't
+  // replace the new card with the old account (CodeRabbit on #114).
+  const accountSavedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -102,7 +108,7 @@ export default function BankAccountScreen() {
   const loadAccount = useCallback(async () => {
     try {
       const { account } = await driverApi.bank.getAccount();
-      if (mountedRef.current && account) setExistingAccount(account);
+      if (mountedRef.current && account && !accountSavedRef.current) setExistingAccount(account);
     } catch (_) {
       // No existing account card if this fails; the form still works.
     }
@@ -150,23 +156,29 @@ export default function BankAccountScreen() {
     setFieldErrors(errors);
     if (Object.values(errors).some(Boolean)) return;
 
+    // Snapshot of exactly what is submitted.
+    const submitted = {
+      bankCode: selectedBank.code,
+      bankName: selectedBank.name,
+      accountNumber,
+      accountType,
+      accountName: accountName.trim(),
+    };
     busyRef.current = true;
     setVerifying(true);
     try {
       const res = await driverApi.bank.verifyAccount({
-        bankCode: selectedBank.code,
-        accountNumber,
-        accountType,
-        accountName: accountName.trim(),
+        ...submitted,
         documentType: usePassport ? 'passportNumber' : 'identityNumber',
         documentNumber: documentNumber.replace(/\s+/g, ''),
       });
       if (!mountedRef.current) return;
       if (res?.verified === true && res.verification_token) {
         setVerification({
+          ...submitted,
           token: res.verification_token,
-          accountName: res.account_name || accountName.trim(),
-          accountType: res.account_type || accountType,
+          accountName: res.account_name || submitted.accountName,
+          accountType: res.account_type || submitted.accountType,
         });
         // The check is done: the ID / passport number isn't needed any more.
         setDocumentNumber('');
@@ -199,11 +211,13 @@ export default function BankAccountScreen() {
     setSaving(true);
     try {
       await driverApi.bank.saveAccount(verification.token, password);
+      accountSavedRef.current = true;
       if (!mountedRef.current) return;
+      const saved = verification.accountNumber;
       setExistingAccount({
         account_name: verification.accountName,
-        bank_code: selectedBank?.code,
-        masked_account_number: `${'*'.repeat(Math.max(accountNumber.length - 4, 0))}${accountNumber.slice(-4)}`,
+        bank_code: verification.bankCode,
+        masked_account_number: `${'*'.repeat(Math.max(saved.length - 4, 0))}${saved.slice(-4)}`,
       });
       setPassword('');
       setDocumentNumber('');
@@ -284,7 +298,7 @@ export default function BankAccountScreen() {
       {step === 'form' && !banksError && (
         <View style={styles.card}>
           <Text style={styles.label}>Your bank</Text>
-          <TouchableOpacity style={styles.bankPicker} onPress={() => setShowBankList(!showBankList)}>
+          <TouchableOpacity style={styles.bankPicker} onPress={() => setShowBankList(!showBankList)} disabled={verifying}>
             <Text style={selectedBank ? styles.bankSelected : styles.bankPlaceholder}>
               {selectedBank ? selectedBank.name : 'Tap to choose your bank'}
             </Text>
@@ -324,6 +338,7 @@ export default function BankAccountScreen() {
                     key={t}
                     style={[styles.typeChip, accountType === t && styles.typeChipActive]}
                     onPress={() => setAccountType(t)}
+                    disabled={verifying}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: accountType === t }}
                   >
@@ -338,6 +353,7 @@ export default function BankAccountScreen() {
           <TextInput
             style={styles.input}
             placeholder="e.g. Thandi Mokoena"
+            editable={!verifying}
             placeholderTextColor="#6b7280"
             value={accountName}
             onChangeText={(v) => { setAccountName(v); setFieldErrors((f) => ({ ...f, name: '' })); }}
@@ -351,6 +367,7 @@ export default function BankAccountScreen() {
           <TextInput
             style={styles.input}
             placeholder="Digits only"
+            editable={!verifying}
             placeholderTextColor="#6b7280"
             keyboardType="number-pad"
             value={accountNumber}
@@ -363,6 +380,7 @@ export default function BankAccountScreen() {
           <TextInput
             style={styles.input}
             placeholder={usePassport ? 'Passport number' : '13-digit ID number'}
+            editable={!verifying}
             placeholderTextColor="#6b7280"
             keyboardType={usePassport ? 'default' : 'number-pad'}
             autoCapitalize={usePassport ? 'characters' : 'none'}
@@ -379,7 +397,7 @@ export default function BankAccountScreen() {
             maxLength={usePassport ? 20 : 13}
           />
           {fieldErrors.document ? <Text style={styles.fieldError}>{fieldErrors.document}</Text> : null}
-          <TouchableOpacity onPress={toggleDocumentType}>
+          <TouchableOpacity onPress={toggleDocumentType} disabled={verifying}>
             <Text style={styles.link}>{usePassport ? 'Use my SA ID number instead' : "I don't have an SA ID: use my passport"}</Text>
           </TouchableOpacity>
           <Text style={styles.consent}>{CONSENT_TEXT}</Text>
@@ -406,7 +424,7 @@ export default function BankAccountScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.verifiedName}>{verification.accountName}</Text>
               <Text style={styles.existingMeta}>
-                {[selectedBank?.name, TYPE_LABELS[verification.accountType], `••••${accountNumber.slice(-4)}`].filter(Boolean).join(' • ')}
+                {[verification.bankName, TYPE_LABELS[verification.accountType], `••••${verification.accountNumber.slice(-4)}`].filter(Boolean).join(' • ')}
               </Text>
             </View>
           </View>

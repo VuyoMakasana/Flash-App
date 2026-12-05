@@ -149,7 +149,7 @@ describe('bank lists (FI-167)', () => {
     expect(path).not.toMatch(/south_africa|per_page/);
   });
 
-  test('GET /api/drivers/bank/supported-banks returns real banks with their supported types, sorted, inactive ones dropped', async () => {
+  test('GET /api/drivers/bank/supported-banks returns real banks with their supported types, sorted; inactive banks and banks with no supported type are dropped', async () => {
     paystackService.request.mockResolvedValue({
       status: true,
       message: 'Banks retrieved',
@@ -168,7 +168,7 @@ describe('bank lists (FI-167)', () => {
       { name: 'Absa Bank Limited, South Africa', code: '632005', supported_types: ['business', 'personal'] },
       { name: 'Capitec Bank Limited', code: '470010', supported_types: ['personal'] },
       { name: 'No Types Bank', code: '777777', supported_types: ['personal'] },
-      { name: 'Odd Types Bank', code: '666666', supported_types: ['personal'] },
+      // 'Odd Types Bank' lists only a type we don't support, so it's left out.
     ]);
   });
 

@@ -107,11 +107,20 @@ async function request(path, options = {}) {
 
           if (!retryRes.ok) {
             const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
-            throw new Error(err.error || 'Request failed');
+            const thrown = new Error(err.error || 'Request failed');
+            if (err.status) thrown.status = err.status;
+            if (err.code) thrown.code = err.code;
+            thrown.httpStatus = retryRes.status;
+            throw thrown;
           }
           return retryRes.json();
         }
-      } catch (_refreshErr) {
+      } catch (refreshErr) {
+        // The refresh worked but the retried request itself failed with a
+        // normal error (e.g. 403, 422): pass it on instead of signing the
+        // driver out (CodeRabbit on #114). A retried 401 still ends the
+        // session below.
+        if (refreshErr?.httpStatus && refreshErr.httpStatus !== 401) throw refreshErr;
         // Refresh failed — clear and signal expiry
       }
     }
