@@ -486,6 +486,46 @@ export default function DriverDashboard() {
     ]);
   };
 
+  if (loading) {
+    // Placeholders in the dashboard's own layout instead of a spinner. As
+    // before, nothing is tappable until the first load settles (no toggle,
+    // order or trust-request actions, logout or pull to refresh), so a late
+    // startup response can't overwrite something the driver did meanwhile.
+    return (
+      <View style={styles.container} testID="dashboard-loading">
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
+            <Skeleton width={110} height={16} radius={6} style={{ marginTop: 2 }} />
+          </View>
+        </View>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Skeleton width="55%" height={19} radius={6} />
+              <Skeleton width="40%" height={15} radius={6} />
+            </View>
+            <Skeleton width={51} height={31} radius={16} />
+          </View>
+        </View>
+        <View style={styles.statsRow}>
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </View>
+        <View style={styles.statsRow}>
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </View>
+        <View style={styles.section}>
+          <Skeleton width={150} height={19} radius={6} style={{ marginBottom: 10 }} />
+          <OrderCardSkeleton />
+          <OrderCardSkeleton />
+        </View>
+      </View>
+    );
+  }
+
   const todayEarnings = earnings.orders
     .filter(o => new Date(o.created_at).toDateString() === new Date().toDateString())
     .reduce((sum, o) => sum + toNumber(o.driver_payout, 0), 0);
@@ -556,47 +596,31 @@ export default function DriverDashboard() {
         </View>
       </View>
 
-      {/* ── EARNINGS ── (placeholders until the first load answers) */}
-      {loading ? (
-        <View testID="stats-loading">
-          <View style={styles.statsRow}>
-            <StatCardSkeleton />
-            <StatCardSkeleton />
-            <StatCardSkeleton />
-          </View>
-          <View style={styles.statsRow}>
-            <StatCardSkeleton />
-            <StatCardSkeleton />
-          </View>
+      {/* ── EARNINGS ── */}
+      <View style={styles.statsRow}>
+        <View style={styles.statCard}>
+          <Text style={styles.statAmount}>R{todayEarnings.toFixed(2)}</Text>
+          <Text style={styles.statLabel}>Today</Text>
         </View>
-      ) : (
-        <>
-          <View style={styles.statsRow}>
-            <View style={styles.statCard}>
-              <Text style={styles.statAmount}>R{todayEarnings.toFixed(2)}</Text>
-              <Text style={styles.statLabel}>Today</Text>
-            </View>
-            <View style={styles.statCard}>
-              <Text style={styles.statAmount}>R{earnings.total}</Text>
-              <Text style={styles.statLabel}>All Time</Text>
-            </View>
-            <View style={styles.statCard}>
-              <Text style={styles.statAmount}>{earnings.orders.length}</Text>
-              <Text style={styles.statLabel}>Deliveries</Text>
-            </View>
-          </View>
-          <View style={styles.statsRow}>
-            <View style={styles.statCard}>
-              <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.pending_balance, 0).toFixed(2)}</Text>
-              <Text style={styles.statLabel}>Pending</Text>
-            </View>
-            <View style={styles.statCard}>
-              <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.wallet_balance, 0).toFixed(2)}</Text>
-              <Text style={styles.statLabel}>Available</Text>
-            </View>
-          </View>
-        </>
-      )}
+        <View style={styles.statCard}>
+          <Text style={styles.statAmount}>R{earnings.total}</Text>
+          <Text style={styles.statLabel}>All Time</Text>
+        </View>
+        <View style={styles.statCard}>
+          <Text style={styles.statAmount}>{earnings.orders.length}</Text>
+          <Text style={styles.statLabel}>Deliveries</Text>
+        </View>
+      </View>
+      <View style={styles.statsRow}>
+        <View style={styles.statCard}>
+          <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.pending_balance, 0).toFixed(2)}</Text>
+          <Text style={styles.statLabel}>Pending</Text>
+        </View>
+        <View style={styles.statCard}>
+          <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.wallet_balance, 0).toFixed(2)}</Text>
+          <Text style={styles.statLabel}>Available</Text>
+        </View>
+      </View>
 
       {/* ── ACTIVE ORDER ── */}
       {activeOrder && (
@@ -854,11 +878,6 @@ export default function DriverDashboard() {
           <View style={styles.emptyCard}>
             <Ionicons name="power-outline" size={32} color="#374151" />
             <Text style={styles.emptyText}>Go online to see available orders</Text>
-          </View>
-        ) : loading ? (
-          <View testID="orders-loading">
-            <OrderCardSkeleton />
-            <OrderCardSkeleton />
           </View>
         ) : availableOrders.length === 0 ? (
           <View style={styles.emptyCard}>

@@ -65,3 +65,19 @@ test('is hidden from screen readers', async () => {
   expect(bone.props.accessible).toBe(false);
   expect(bone.props.importantForAccessibility).toBe('no-hide-descendants');
 });
+
+test('a Reduce Motion change event wins over a late first answer', async () => {
+  let answer;
+  let onChange;
+  jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockReturnValue(new Promise(r => { answer = r; }));
+  jest.spyOn(AccessibilityInfo, 'addEventListener').mockImplementation((_event, handler) => {
+    onChange = handler;
+    return { remove: jest.fn() };
+  });
+
+  render(<Skeleton width={10} height={10} testID="bone" />);
+
+  await act(async () => { onChange(true); });   // user turns Reduce Motion on
+  await act(async () => { answer(false); });    // the first query answers late
+  expect(loopSpy).not.toHaveBeenCalled();
+});

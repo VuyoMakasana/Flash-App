@@ -19,10 +19,14 @@ function useReduceMotion() {
 
   useEffect(() => {
     let active = true;
+    // A change event is newer than the first query's answer, so once one has
+    // arrived the query's (possibly late) answer is ignored.
+    let changed = false;
     AccessibilityInfo.isReduceMotionEnabled()
-      .then(value => { if (active) setReduceMotion(!!value); })
-      .catch(() => { if (active) setReduceMotion(true); });
+      .then(value => { if (active && !changed) setReduceMotion(!!value); })
+      .catch(() => { if (active && !changed) setReduceMotion(true); });
     const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', value => {
+      changed = true;
       if (active) setReduceMotion(!!value);
     });
     return () => {
