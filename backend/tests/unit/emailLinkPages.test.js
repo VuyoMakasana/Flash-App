@@ -32,7 +32,7 @@ jest.mock('../../src/config/logger', () => {
 });
 
 // A small in-memory email_tokens table behind the mocked pg pool.
-const mockDb = { tokens: [], users: new Map(), revokedFor: [] };
+const mockDb = { tokens: [], users: new Map(), revokedFor: [], clientSql: [] };
 function mockFindToken(token, type) {
   return mockDb.tokens.find((t) => t.token === token && t.type === type);
 }
@@ -62,14 +62,41 @@ function mockQuery(sql, params = []) {
   }
   return { rows: [], rowCount: 0 };
 }
+// Transaction-aware: BEGIN snapshots the fake tables, ROLLBACK restores them,
+// COMMIT keeps the changes. mockFailOn (a regex) makes the next matching
+// statement inside a transaction throw, to test a failure part-way through.
+// Every statement the pooled client runs is recorded in mockDb.clientSql.
+let mockFailOn = null;
+function mockSnapshot() {
+  return {
+    tokens: mockDb.tokens.map((t) => ({ ...t })),
+    users: new Map([...mockDb.users].map(([id, u]) => [id, { ...u }])),
+    revokedFor: [...mockDb.revokedFor],
+  };
+}
+function mockRestore(snap) {
+  mockDb.tokens.splice(0, mockDb.tokens.length, ...snap.tokens);
+  mockDb.users.clear();
+  for (const [id, u] of snap.users) mockDb.users.set(id, u);
+  mockDb.revokedFor.splice(0, mockDb.revokedFor.length, ...snap.revokedFor);
+}
 jest.mock('../../src/config/database', () => {
   const query = jest.fn(async (sql, params) => mockQuery(sql, params));
-  return {
-    query,
-    connect: jest.fn(async () => ({ query, release: jest.fn() })),
-    on: jest.fn(),
-    end: jest.fn(),
-  };
+  const connect = jest.fn(async () => {
+    let snap = null;
+    return {
+      release: jest.fn(),
+      query: jest.fn(async (sql, params) => {
+        mockDb.clientSql.push(sql);
+        if (sql === 'BEGIN') { snap = mockSnapshot(); return { rows: [] }; }
+        if (sql === 'COMMIT') { snap = null; return { rows: [] }; }
+        if (sql === 'ROLLBACK') { if (snap) mockRestore(snap); snap = null; return { rows: [] }; }
+        if (mockFailOn && mockFailOn.test(sql)) { mockFailOn = null; throw new Error('deadlock detected'); }
+        return mockQuery(sql, params);
+      }),
+    };
+  });
+  return { query, connect, on: jest.fn(), end: jest.fn() };
 });
 
 const request = require('supertest');
@@ -108,6 +135,8 @@ beforeEach(() => {
   mockDb.users.clear();
   mockDb.users.set(USER_ID, { email_verified: false, password_hash: 'old-hash' });
   mockDb.revokedFor.length = 0;
+  mockDb.clientSql.length = 0;
+  mockFailOn = null;
   mockLogLines.length = 0;
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -245,12 +274,34 @@ describe('POST /verify-email', () => {
     expect(Number(b.headers['ratelimit-remaining'])).toBe(Number(a.headers['ratelimit-remaining']) - 1);
   });
 
-  test('GET is not rate limited by the auth limiter', async () => {
+  test('GET is not limited by the auth limiter (10), only by the general one', async () => {
     const ip = freshIp();
     for (let i = 0; i < 12; i++) {
       const r = await request(app).get('/verify-email?token=unknown').set('CF-Connecting-IP', ip);
       expect(r.status).toBe(400);
     }
+  });
+
+  test('GETs use the general API limit (100 per 15 minutes) and refuse with a page, without a lookup', async () => {
+    const ip = freshIp();
+    for (let i = 0; i < 100; i++) {
+      const path = i % 2 ? '/verify-email?token=unknown' : '/reset-password?token=unknown';
+      const r = await request(app).get(path).set('CF-Connecting-IP', ip);
+      expect(r.status).toBe(400);
+    }
+    pool.query.mockClear();
+    const blocked = await request(app).get('/reset-password?token=unknown').set('CF-Connecting-IP', ip);
+    expect(blocked.status).toBe(429);
+    expectPageHeaders(blocked);
+    expect(blocked.text).toContain('Too many attempts');
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  test('page GETs and /api/ share the one general counter', async () => {
+    const ip = freshIp();
+    const a = await request(app).get('/verify-email?token=unknown').set('CF-Connecting-IP', ip);
+    const b = await request(app).get('/api/status/hours').set('CF-Connecting-IP', ip);
+    expect(Number(b.headers['ratelimit-remaining'])).toBe(Number(a.headers['ratelimit-remaining']) - 1);
   });
 });
 
@@ -358,20 +409,46 @@ describe('POST /reset-password', () => {
     expect(mockDb.users.get(USER_ID).password_hash).toBe('old-hash');
   });
 
-  test('a database error during the change rolls back and shows the error page', async () => {
+  test('a failure after the token is spent and the password written is fully rolled back; the link then works', async () => {
     const token = makeToken(RESET);
-    const realQuery = pool.query.getMockImplementation();
-    pool.query.mockImplementation(async (sql, params) => {
-      if (/UPDATE users SET password_hash/.test(sql)) throw new Error('deadlock detected');
-      return realQuery(sql, params);
-    });
+    // Fails on the LAST statement of the transaction: by then the token is
+    // marked used and the password hash written.
+    mockFailOn = /UPDATE refresh_tokens SET revoked_at/;
     const res = await postForm('/reset-password', { token, password: GOOD, confirm: GOOD });
-    pool.query.mockImplementation(realQuery);
     expect(res.status).toBe(500);
     expect(res.text).toContain('Something went wrong on our side');
     expect(res.text).not.toContain('deadlock');
-    const sqls = pool.query.mock.calls.map((c) => c[0]);
-    expect(sqls).toContain('ROLLBACK');
+    expect(res.text).not.toMatch(/hasn(&#39;|')t been used/);
+
+    // This request's statements, in order: the spend and the password write
+    // did run, then ROLLBACK, and no COMMIT.
+    const sql = mockDb.clientSql;
+    expect(sql[0]).toBe('BEGIN');
+    expect(sql.some((q) => /UPDATE email_tokens\s+SET used_at/.test(q))).toBe(true);
+    expect(sql.some((q) => /UPDATE users SET password_hash/.test(q))).toBe(true);
+    expect(sql).toContain('ROLLBACK');
+    expect(sql).not.toContain('COMMIT');
+
+    // Nothing stuck: token unused, password unchanged, nobody signed out.
+    expect(mockDb.tokens[0].used_at).toBeNull();
+    expect(mockDb.users.get(USER_ID).password_hash).toBe('old-hash');
+    expect(mockDb.revokedFor).toEqual([]);
+
+    // The same link works on retry.
+    const retry = await postForm('/reset-password', { token, password: GOOD, confirm: GOOD });
+    expect(retry.status).toBe(200);
+    expect(mockDb.users.get(USER_ID).password_hash).toBe(`hashed:${GOOD}`);
+    expect(mockDb.tokens[0].used_at).not.toBeNull();
+  });
+
+  test('a failed email confirmation is rolled back too', async () => {
+    const token = makeToken(VERIFY);
+    mockFailOn = /UPDATE users SET email_verified/;
+    expect((await postForm('/verify-email', { token })).status).toBe(500);
+    expect(mockDb.tokens[0].used_at).toBeNull();
+    expect(mockDb.users.get(USER_ID).email_verified).toBe(false);
+    expect((await postForm('/verify-email', { token })).status).toBe(200);
+    expect(mockDb.users.get(USER_ID).email_verified).toBe(true);
   });
 });
 
@@ -416,6 +493,17 @@ describe('tokens in logs', () => {
     expect(redactUrl('/plain/path')).toBe('/plain/path');
     expect(redactUrl(undefined)).toBeUndefined();
     expect(redactQuery({ token: ['a', 'b'], page: '2' })).toEqual({ token: '[REDACTED]', page: '2' });
+    expect(redactQuery({ a: { token: 'x', keep: 'y' }, list: [{ refreshToken: 'z' }, 'v'] }))
+      .toEqual({ a: { token: '[REDACTED]', keep: 'y' }, list: [{ refreshToken: '[REDACTED]' }, 'v'] });
+    expect(redactUrl('/x?a[token]=abc&a%5Btoken%5D=def&b[0][accessToken]=ghi&page=1'))
+      .toBe('/x?a[token]=[REDACTED]&a%5Btoken%5D=[REDACTED]&b[0][accessToken]=[REDACTED]&page=1');
+  });
+
+  test('nested token query values never reach the request log', async () => {
+    await request(app).get('/verify-email?a[token]=nested-secret-one&b[0][token]=nested-secret-two');
+    const all = mockLogLines.join('\n');
+    expect(all).not.toContain('nested-secret-one');
+    expect(all).not.toContain('nested-secret-two');
   });
 });
 

@@ -232,8 +232,9 @@ function createApp({ withCronJobs = false } = {}) {
 // The pages the verification and password-reset email buttons open:
 // GET/POST /verify-email and /reset-password (src/routes/emailLinkPages.js).
 // Mounted after the request logger (tokens are redacted there) and the body
-// parser (the pages are plain HTML forms). The POSTs use authLimiter.
-  app.use(createEmailLinkPagesRouter({ authLimiter }));
+// parser (the pages are plain HTML forms). The POSTs use authLimiter; the
+// GETs use the general API limiter (100 per 15 minutes).
+  app.use(createEmailLinkPagesRouter({ authLimiter, generalLimiter: limiter }));
 
 // Routes
   app.use("/api/auth", authRoutes);

@@ -31,11 +31,17 @@ function redactUrl(url) {
   return `${url.slice(0, q + 1)}${redacted}${rest}`;
 }
 
-function redactQuery(query) {
+// Express's extended query parser turns ?a[token]=x into { a: { token: 'x' } }
+// and ?a[0][token]=x into arrays of objects, so this walks every level.
+// (redactUrl already covers those in the URL: the decoded key "a[token]"
+// contains "token".) Depth-capped as a guard; qs itself stops at depth 5.
+function redactQuery(query, depth = 0) {
   if (!query || typeof query !== 'object') return query;
+  if (depth > 10) return REDACTED;
+  if (Array.isArray(query)) return query.map((v) => redactQuery(v, depth + 1));
   const out = {};
   for (const key of Object.keys(query)) {
-    out[key] = SENSITIVE_QUERY_KEY.test(key) ? REDACTED : query[key];
+    out[key] = SENSITIVE_QUERY_KEY.test(key) ? REDACTED : redactQuery(query[key], depth + 1);
   }
   return out;
 }

@@ -150,7 +150,8 @@ function statePage(res, state, type) {
 function serverErrorPage(res) {
   return sendPage(res, 500, layout('Something went wrong', `
     <h1>Something went wrong on our side</h1>
-    <p>Your link hasn't been used. Please go back and try again in a few minutes.</p>`));
+    <p>Please open the link from your email again in a few minutes.</p>
+    <p>If it then says the link has already been used, your change may have gone through: open Flash and sign in.</p>`));
 }
 
 function rateLimitedPage() {
@@ -159,9 +160,9 @@ function rateLimitedPage() {
     <p>Please wait 15 minutes, then open the link from your email again.</p>`);
 }
 
-// authLimiter answers with a JSON body. On these pages the customer is in a
+// The limiters answer with a JSON body. On these pages the customer is in a
 // browser, so a refusal is shown as a page instead. Only the 429 body is
-// swapped; the limit, window and counter are authLimiter's own.
+// swapped; the limit, window and counter are the limiter's own.
 function withHtmlLimitPage(limiter) {
   return (req, res, next) => {
     const send = res.send;
@@ -284,14 +285,19 @@ async function submitReset(req, res) {
   }
 }
 
-function createEmailLinkPagesRouter({ authLimiter }) {
+// POSTs: authLimiter (10 per 15 minutes per IP, the /api/auth counter).
+// GETs: the general API limiter (100 per 15 minutes per IP, the /api/
+// counter), so page loads can't drive unbounded token lookups.
+function createEmailLinkPagesRouter({ authLimiter, generalLimiter }) {
   if (typeof authLimiter !== 'function') throw new Error('createEmailLinkPagesRouter needs authLimiter');
+  if (typeof generalLimiter !== 'function') throw new Error('createEmailLinkPagesRouter needs generalLimiter');
   const router = express.Router();
-  const limited = withHtmlLimitPage(authLimiter);
-  router.get('/verify-email', showVerifyForm);
-  router.post('/verify-email', limited, submitVerify);
-  router.get('/reset-password', showResetForm);
-  router.post('/reset-password', limited, submitReset);
+  const limitedPost = withHtmlLimitPage(authLimiter);
+  const limitedGet = withHtmlLimitPage(generalLimiter);
+  router.get('/verify-email', limitedGet, showVerifyForm);
+  router.post('/verify-email', limitedPost, submitVerify);
+  router.get('/reset-password', limitedGet, showResetForm);
+  router.post('/reset-password', limitedPost, submitReset);
   return router;
 }
 
