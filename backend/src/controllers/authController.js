@@ -16,6 +16,7 @@ const { verifyAppleToken }  = require('../services/appleAuthService');
 const { verifyGoogleToken } = require('../services/googleAuthService');
 const { featureIsOn, refuseFeature } = require('../middleware/requireFeature');
 const { sendPasswordResetEmail, sendEmailVerificationEmail } = require('../services/emailService');
+const { verifyEmailWithToken, resetPasswordWithToken } = require('../services/emailTokenService');
 
 const REFRESH_EXPIRY_DAYS = 7;
 
@@ -194,46 +195,17 @@ class AuthController {
   }
 
   // ── Verify email ───────────────────────────────────────────────────────────
+  // Token lookup and spending live in services/emailTokenService.js, shared
+  // with the GET/POST /verify-email page the email button opens.
   static async verifyEmail(req, res) {
     const { token } = req.body;
     if (!token) return res.status(400).json({ error: 'Token required' });
 
     try {
-      const result = await pool.query(
-        `SELECT * FROM email_tokens
-         WHERE token = $1
-           AND type = 'email_verification'
-           AND used_at IS NULL
-           AND expires_at > NOW()`,
-        [token]
-      );
-
-      if (!result.rows.length) {
+      const result = await verifyEmailWithToken(token);
+      if (!result.ok) {
         return res.status(400).json({ error: 'Invalid or expired verification link. Please request a new one.' });
       }
-
-      const row = result.rows[0];
-
-      // Mark token used + mark user verified atomically
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query(
-          `UPDATE email_tokens SET used_at = NOW() WHERE id = $1`,
-          [row.id]
-        );
-        await client.query(
-          `UPDATE users SET email_verified = true, email_verified_at = NOW(), updated_at = NOW() WHERE id = $1`,
-          [row.user_id]
-        );
-        await client.query('COMMIT');
-      } catch (e) {
-        await client.query('ROLLBACK');
-        throw e;
-      } finally {
-        client.release();
-      }
-
       return res.json({ success: true, message: 'Email verified. You can now log in.' });
     } catch (err) {
       console.error('[Auth] verifyEmail:', err.message);
@@ -285,6 +257,7 @@ class AuthController {
   }
 
   // ── Reset password ─────────────────────────────────────────────────────────
+  // Shared with the GET/POST /reset-password page (services/emailTokenService.js).
   static async resetPassword(req, res) {
     const { token, newPassword } = req.body;
     if (!token)       return res.status(400).json({ error: 'Token required' });
@@ -292,48 +265,10 @@ class AuthController {
     if (newPassword.length < 10) return res.status(400).json({ error: 'Password must be at least 10 characters' });
 
     try {
-      const result = await pool.query(
-        `SELECT * FROM email_tokens
-         WHERE token = $1
-           AND type = 'password_reset'
-           AND used_at IS NULL
-           AND expires_at > NOW()`,
-        [token]
-      );
-
-      if (!result.rows.length) {
+      const result = await resetPasswordWithToken(token, newPassword);
+      if (!result.ok) {
         return res.status(400).json({ error: 'Invalid or expired reset link. Please request a new one.' });
       }
-
-      const row        = result.rows[0];
-      const hash       = await bcrypt.hash(newPassword, 12);
-
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        // Update password
-        await client.query(
-          `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-          [hash, row.user_id]
-        );
-        // Mark token used (one-time use)
-        await client.query(
-          `UPDATE email_tokens SET used_at = NOW() WHERE id = $1`,
-          [row.id]
-        );
-        // Revoke all existing refresh tokens — forces re-login on all devices
-        await client.query(
-          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
-          [row.user_id]
-        );
-        await client.query('COMMIT');
-      } catch (e) {
-        await client.query('ROLLBACK');
-        throw e;
-      } finally {
-        client.release();
-      }
-
       return res.json({ success: true, message: 'Password updated. Please log in with your new password.' });
     } catch (err) {
       console.error('[Auth] resetPassword:', err.message);

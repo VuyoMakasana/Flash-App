@@ -1,4 +1,7 @@
 const Sentry = require("@sentry/node");
+// Link tokens in a query string (e.g. /reset-password?token=…) never reach
+// the logs, Sentry or a 404 body (utils/redactUrl.js).
+const { redactUrl } = require("../utils/redactUrl");
 
 const errorHandler = (err, req, res, next) => {
   // req.log is a pino child logger scoped to this request (via pino-http in
@@ -9,7 +12,7 @@ const errorHandler = (err, req, res, next) => {
   const log = req.log || console;
   log.error({
     err: { message: err.message, stack: err.stack },
-    url: req.url,
+    url: redactUrl(req.url),
     method: req.method,
     ip: req.ip,
     userId: req.userId,
@@ -25,7 +28,7 @@ const errorHandler = (err, req, res, next) => {
   // the beforeSend hook in server.js, not filtered here, so there is a
   // single place that owns what Sentry is allowed to keep.
   Sentry.captureException(err, {
-    extra: { url: req.url, method: req.method, headers: req.headers },
+    extra: { url: redactUrl(req.url), method: req.method, headers: req.headers },
   });
 
   // Handle specific error types
@@ -90,7 +93,7 @@ const errorHandler = (err, req, res, next) => {
 const notFound = (req, res) => {
   res.status(404).json({
     error: "Not found",
-    message: `Cannot ${req.method} ${req.url}`,
+    message: `Cannot ${req.method} ${redactUrl(req.url)}`,
   });
 };
 

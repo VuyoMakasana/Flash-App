@@ -249,6 +249,12 @@ export default function LoginScreen({ navigation }) {
           <Pressable onPress={() => navigation.navigate('SignUp')} style={styles.link}>
             <Text style={styles.linkText}>Don't have an account? <Text style={styles.linkBold}>Sign Up</Text></Text>
           </Pressable>
+
+          {/* Static help only: the app never looks up or shows which email
+              an account uses. */}
+          <Text style={styles.forgotEmailText}>
+            <Text style={styles.linkBold}>Forgot your email?</Text> Try Sign in with Apple, or email support@flashdelivery.co.za
+          </Text>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -282,4 +288,5 @@ const styles = StyleSheet.create({
   link:           { alignItems: 'center' },
   linkText:       { color: '#6b7280', fontSize: 14 },
   linkBold:       { color: '#0a0a0a', fontWeight: '700' },
+  forgotEmailText: { color: '#6b7280', fontSize: 13, textAlign: 'center', lineHeight: 18 },
 });

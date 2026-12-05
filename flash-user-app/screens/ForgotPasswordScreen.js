@@ -38,16 +38,19 @@ export default function ForgotPasswordScreen({ navigation }) {
             <Ionicons name="mail-open-outline" size={36} color="#fff" />
           </View>
           <Text style={styles.successTitle}>Check your inbox</Text>
+          {/* The email's link opens a web page where the password is set
+              (backend src/routes/emailLinkPages.js). Pasting the code from
+              the email (ResetPassword screen) stays as a fallback only. */}
           <Text style={styles.successText}>
-            We sent a password reset link to{'\n'}
-            <Text style={styles.emailBold}>{email}</Text>
-            {'\n\n'}The link expires in 1 hour. Check your spam folder if you don't see it.
+            Check your email and tap the link to set a new password, then come back and sign in.
+            {'\n\n'}The link works for 1 hour. If you can't find the email, check your spam folder and that{' '}
+            <Text style={styles.emailBold}>{email}</Text> is spelled right.
           </Text>
-          <Pressable style={styles.button} onPress={() => navigation.navigate('ResetPassword')}>
-            <Text style={styles.buttonText}>I have the link →</Text>
+          <Pressable style={styles.button} onPress={() => navigation.navigate('Login')}>
+            <Text style={styles.buttonText}>Back to Sign In</Text>
           </Pressable>
-          <Pressable style={styles.link} onPress={() => navigation.navigate('Login')}>
-            <Text style={styles.linkText}>Back to Sign In</Text>
+          <Pressable style={styles.link} onPress={() => navigation.navigate('ResetPassword')}>
+            <Text style={styles.linkText}>Have a reset code instead? Enter it here</Text>
           </Pressable>
         </View>
       </View>

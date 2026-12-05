@@ -145,16 +145,16 @@ async function sendEmail({ to, subject, html, text }) {
 // ─── Password Reset ────────────────────────────────────────────────────────
 
 async function sendPasswordResetEmail(toEmail, resetToken) {
-  // The mobile app deep-link opens this URL and reads the token from the URL.
-  // Format: flash://reset-password?token=<token>
-  // For web admin: APP_URL/reset-password?token=<token>
+  // Opens the backend's own reset page (src/routes/emailLinkPages.js), which
+  // works in any browser. There is no app deep link: the user app registers
+  // no URL scheme, and Gmail drops custom-scheme links, so that button did
+  // nothing. The app's paste-the-code screen stays as a fallback (text body).
   const resetLink = `${APP_URL}/reset-password?token=${encodeURIComponent(resetToken)}`;
-  const deepLink  = `flash://reset-password?token=${encodeURIComponent(resetToken)}`;
 
   return sendEmail({
     to:      toEmail,
     subject: 'Reset your Flash password',
-    text:    `You requested a password reset.\n\nPaste this link in your browser:\n${resetLink}\n\nOr open the Flash app and enter this code manually:\n${resetToken}\n\nThis link expires in 1 hour. If you did not request this, ignore this email.`,
+    text:    `You asked to reset your Flash password.\n\nOpen this link to set a new password:\n${resetLink}\n\nThen open Flash and sign in.\n\nIf the link won't open, you can enter this code in the Flash app instead:\n${resetToken}\n\nThis link expires in 1 hour. If you did not ask for this, ignore this email.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -169,7 +169,7 @@ async function sendPasswordResetEmail(toEmail, resetToken) {
     <h2 style="color:#111827;margin-top:0">Reset your password</h2>
     <p style="color:#6b7280">You requested a password reset for your Flash account. Tap the button below to set a new password.</p>
     <div style="text-align:center;margin:24px 0">
-      <a href="${deepLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 32px;border-radius:12px;font-weight:700;font-size:16px">Reset Password</a>
+      <a href="${resetLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 32px;border-radius:12px;font-weight:700;font-size:16px">Reset Password</a>
     </div>
     <p style="color:#9ca3af;font-size:13px">This link expires in <strong>1 hour</strong>. If you did not request this, ignore this email — your account is safe.</p>
     <p style="color:#9ca3af;font-size:12px;border-top:1px solid #f3f4f6;padding-top:16px;margin-bottom:0">
@@ -185,13 +185,14 @@ async function sendPasswordResetEmail(toEmail, resetToken) {
 // ─── Email Verification ────────────────────────────────────────────────────
 
 async function sendEmailVerificationEmail(toEmail, verifyToken) {
+  // Opens the backend's own confirm page (src/routes/emailLinkPages.js); see
+  // sendPasswordResetEmail above for why there is no app deep link.
   const verifyLink = `${APP_URL}/verify-email?token=${encodeURIComponent(verifyToken)}`;
-  const deepLink   = `flash://verify-email?token=${encodeURIComponent(verifyToken)}`;
 
   return sendEmail({
     to:      toEmail,
     subject: 'Verify your Flash email address',
-    text:    `Welcome to Flash!\n\nVerify your email address by opening this link:\n${verifyLink}\n\nOr open the Flash app and it will verify automatically.\nThis link expires in 24 hours.`,
+    text:    `Welcome to Flash!\n\nConfirm your email address by opening this link:\n${verifyLink}\n\nThen open Flash and sign in.\nThis link expires in 24 hours.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -206,7 +207,7 @@ async function sendEmailVerificationEmail(toEmail, verifyToken) {
     <h2 style="color:#111827;margin-top:0">Verify your email</h2>
     <p style="color:#6b7280">Welcome to Flash! Tap the button below to confirm your email address and start ordering.</p>
     <div style="text-align:center;margin:24px 0">
-      <a href="${deepLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 32px;border-radius:12px;font-weight:700;font-size:16px">Verify Email</a>
+      <a href="${verifyLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 32px;border-radius:12px;font-weight:700;font-size:16px">Verify Email</a>
     </div>
     <p style="color:#9ca3af;font-size:13px">This link expires in <strong>24 hours</strong>.</p>
     <p style="color:#9ca3af;font-size:12px;border-top:1px solid #f3f4f6;padding-top:16px;margin-bottom:0">
