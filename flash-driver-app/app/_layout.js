@@ -50,7 +50,9 @@ if (process.env.EXPO_PUBLIC_SENTRY_DSN) {
       // object — a single-level scrub misses a sensitive key nested one level
       // deeper (e.g. contexts.session.cookie), silently letting it through.
       beforeSend(event) {
-        const SENSITIVE_KEY = /token|password|authorization|cookie|secret/i;
+        // document / id_number: a driver's ID or passport number from the bank
+        // screen (FI-168) must never reach Sentry.
+        const SENSITIVE_KEY = /token|password|authorization|cookie|secret|document|id_?number/i;
         const scrub = (obj, seen = new WeakSet()) => {
           if (!obj || typeof obj !== 'object' || seen.has(obj)) return;
           seen.add(obj);

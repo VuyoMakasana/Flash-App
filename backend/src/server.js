@@ -13,35 +13,16 @@ require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 // Any unhandled error in production was invisible. Sentry captures all errors and
 // sends alerts so issues are caught before customers complain.
 const Sentry = require('@sentry/node');
+const { scrubSentryEvent } = require('./config/sentryScrub');
 if (process.env.SENTRY_DSN && process.env.NODE_ENV === 'production') {
   Sentry.init({
     dsn: process.env.SENTRY_DSN,
     environment: process.env.NODE_ENV,
     tracesSampleRate: 0.1,
     sendDefaultPii: false,
-    // Same standard as pino-http's redact list a few lines below (the C-1
-    // fix) — this is the single place that owns what Sentry is allowed to
-    // keep. Recursive, not just top-level of each object passed in —
-    // caught during live verification that a single-level scrub misses a
-    // sensitive key nested one level deeper (e.g. contexts.session.cookie),
-    // silently letting it through.
-    beforeSend(event) {
-      const SENSITIVE_KEY = /^(authorization|cookie)$/i;
-      const scrub = (obj, seen = new WeakSet()) => {
-        if (!obj || typeof obj !== "object" || seen.has(obj)) return;
-        seen.add(obj);
-        for (const key of Object.keys(obj)) {
-          if (SENSITIVE_KEY.test(key)) {
-            delete obj[key];
-          } else if (obj[key] && typeof obj[key] === "object") {
-            scrub(obj[key], seen);
-          }
-        }
-      };
-      scrub(event.request);
-      scrub(event.extra);
-      return event;
-    },
+    // What Sentry may keep: see config/sentryScrub.js (credentials and,
+    // FI-168, ID / passport numbers).
+    beforeSend: scrubSentryEvent,
   });
 }
 
@@ -55,6 +36,7 @@ if (missingEnv.length) {
 
 const pool = require("./config/database");
 const logger = require("./config/logger");
+const { REQUEST_LOG_REDACT } = require("./config/logRedaction");
 const { errorHandler, notFound } = require("./middleware/errorHandler");
 const {
   limiter,
@@ -215,7 +197,8 @@ function createApp({ withCronJobs = false } = {}) {
 // inside a route handler. Replaces morgan's plain-text access log.
   app.use(pinoHttp({
     logger,
-    redact: ["req.headers.authorization", "req.headers.cookie", 'req.headers["x-health-token"]'],
+    // Credentials and (FI-168) ID / passport numbers: see config/logRedaction.js.
+    redact: REQUEST_LOG_REDACT,
   }));
 
 // Rate limiting

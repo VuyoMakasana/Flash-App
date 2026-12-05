@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
 import { useDriver } from '../../context/DriverContext';
 import driverApi from '../../services/api';
 
@@ -161,7 +162,8 @@ export default function DriverSettings() {
         </Row>
       </View>
 
-      <Text style={styles.version}>Flash Driver v1.0.0</Text>
+      {/* From app.config.js `version` (CodeRabbit on #113: it was hardcoded v1.0.0). */}
+      <Text style={styles.version}>Flash Driver v{Constants.expoConfig?.version || ''}</Text>
     </ScrollView>
   );
 }

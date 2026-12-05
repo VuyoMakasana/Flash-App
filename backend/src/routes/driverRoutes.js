@@ -6,7 +6,11 @@ const {
   requireRole,
   requireApprovedDriver,
 } = require("../middleware/auth");
-const { locationLimiter } = require("../middleware/rateLimiter");
+const {
+  locationLimiter,
+  bankVerifyHourlyLimiter,
+  bankVerifyDailyLimiter,
+} = require("../middleware/rateLimiter");
 const { validateId } = require("../middleware/validation");
 const DriverController = require("../controllers/driverController");
 
@@ -202,6 +206,11 @@ router.post(
   // Review of #110: resolves an account holder's name through Paystack, so
   // approved drivers only (the app offers bank setup only once approved).
   requireApprovedDriver,
+  // FI-168: input checks (and the old-app "please update" 400) first, then
+  // the per-driver limits (5 an hour, 10 a day), then Paystack /bank/validate.
+  DriverController.checkBankVerifyInput,
+  bankVerifyHourlyLimiter,
+  bankVerifyDailyLimiter,
   DriverController.verifyBankAccount,
 );
 router.post(
