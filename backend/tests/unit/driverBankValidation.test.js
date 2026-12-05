@@ -160,15 +160,17 @@ describe('bank lists (FI-167)', () => {
         { name: 'Deleted Bank', code: '888888', active: true, is_deleted: true, supported_types: ['personal'] },
         { name: 'No Types Bank', code: '777777', active: true, is_deleted: false },
         { name: 'Odd Types Bank', code: '666666', active: true, is_deleted: false, supported_types: ['savings'] },
+        { name: 'Business Only Bank', code: '555555', active: true, is_deleted: false, supported_types: ['business'] },
       ],
     });
     const res = await request(app).get('/api/drivers/bank/supported-banks').set(driverHeaders(newDriverId()));
     expect(res.status).toBe(200);
     expect(res.body.banks).toEqual([
-      { name: 'Absa Bank Limited, South Africa', code: '632005', supported_types: ['business', 'personal'] },
+      // Personal accounts only for drivers (FI-172): Business is not offered.
+      { name: 'Absa Bank Limited, South Africa', code: '632005', supported_types: ['personal'] },
       { name: 'Capitec Bank Limited', code: '470010', supported_types: ['personal'] },
       { name: 'No Types Bank', code: '777777', supported_types: ['personal'] },
-      // 'Odd Types Bank' lists only a type we don't support, so it's left out.
+      // 'Odd Types Bank' and 'Business Only Bank' don't list Personal, so they're left out.
     ]);
   });
 
@@ -212,7 +214,8 @@ describe('input checks', () => {
     ['a bad passport', { document_type: 'passportNumber', document_number: 'A1' }, /passport/i],
     ['letters in the account number', { account_number: '01234abc89' }, /digits/],
     ['a short account number', { account_number: '12345' }, /digits/],
-    ['no account type', { account_type: 'savings' }, /Personal or Business/],
+    ['an unknown account type', { account_type: 'savings' }, /personal bank account/],
+    ['a business account (deferred, FI-172)', { account_type: 'business' }, /personal bank accounts only for now/],
     ['no name', { account_name: ' ' }, /name/],
     ['a business registration number', { document_type: 'businessRegistrationNumber' }, /ID number or passport/],
     ['no bank', { bank_code: '' }, /bank/],
@@ -275,7 +278,7 @@ describe('POST /api/drivers/bank/verify (FI-168)', () => {
       account_type: 'personal',
       document_type: 'identityNumber',
       document_number: VALID_ID,
-    });
+    }, { timeoutMs: 15000 });
     expect(res.body).toMatchObject({ verified: true, account_name: 'Ann Bron', account_type: 'personal', expires_in: 900 });
     expect(typeof res.body.verification_token).toBe('string');
     expect(JSON.stringify(res.body)).not.toContain(VALID_ID);
@@ -509,5 +512,81 @@ describe('the ID / passport number never reaches logs or Sentry', () => {
 
   test('scrubDocument removes the number and any 13-digit run', () => {
     expect(bankVerification.scrubDocument(`bad ${PASSPORT} and ${VALID_ID}`, PASSPORT)).toBe('bad [REDACTED] and [REDACTED]');
+  });
+});
+
+// ── Paystack timeout for /bank/validate ─────────────────────────────────────
+describe('the /bank/validate call times out at 15 s, other Paystack calls stay at 30 s', () => {
+  const https = require('https');
+  const { EventEmitter } = require('events');
+
+  // A fake https.request that records the timeout it was given and answers
+  // with a small JSON body. No network.
+  function stubHttps() {
+    const timeouts = [];
+    const spy = jest.spyOn(https, 'request').mockImplementation((_opts, onResponse) => {
+      const req = new EventEmitter();
+      req.setTimeout = (ms) => { timeouts.push(ms); };
+      req.write = () => {};
+      req.destroy = () => {};
+      req.end = () => {
+        const res = new EventEmitter();
+        onResponse(res);
+        res.emit('data', '{"status":true,"data":{}}');
+        res.emit('end');
+      };
+      return req;
+    });
+    return { timeouts, spy };
+  }
+
+  beforeEach(() => {
+    // Use the real request() for these tests (the file's beforeEach stubs it).
+    paystackService.request.mockRestore();
+  });
+
+  test('validateBankAccount uses 15000 ms; getBankList and createTransferRecipient keep 30000 ms', async () => {
+    const { timeouts, spy } = stubHttps();
+    try {
+      await paystackService.validateBankAccount({
+        bankCode: '632005', accountNumber: '0123456789', accountName: 'Ann Bron',
+        accountType: 'personal', documentType: 'identityNumber', documentNumber: VALID_ID,
+      });
+      await paystackService.getBankList({ verificationOnly: true });
+      await paystackService.createTransferRecipient({ name: 'Ann Bron', accountNumber: '0123456789', bankCode: '632005' });
+      expect(timeouts).toEqual([15000, 30000, 30000]);
+      expect(spy.mock.calls[0][0]).toMatchObject({ method: 'POST', path: '/bank/validate' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('15 s is shorter than the driver app request timeout (20 s)', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const apiSource = fs.readFileSync(path.resolve(__dirname, '../../../flash-driver-app/services/api.js'), 'utf8');
+    const match = apiSource.match(/REQUEST_TIMEOUT_MS\s*=\s*([\d_]+)/);
+    expect(match).not.toBeNull();
+    expect(15000).toBeLessThan(Number(match[1].replace(/_/g, '')));
+  });
+
+  test('a validate call that hits the timeout is a 503 "try again", with no token', async () => {
+    const spy = jest.spyOn(https, 'request').mockImplementation(() => {
+      const req = new EventEmitter();
+      req.setTimeout = () => { setImmediate(() => req.emit('timeout')); };
+      req.write = () => {};
+      req.destroy = () => {};
+      req.end = () => {};
+      return req;
+    });
+    try {
+      const res = await request(app).post('/api/drivers/bank/verify').set(driverHeaders(newDriverId())).send(verifyBody());
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('PROVIDER_UNAVAILABLE');
+      expect(res.body.verification_token).toBeUndefined();
+      expect(pool.query).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

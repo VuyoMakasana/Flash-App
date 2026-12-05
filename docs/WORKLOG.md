@@ -69,6 +69,16 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
     - FI-171: `rate-limit-redis` is not installed, so every limiter uses memory; adding it needs approval;
     - FI-172: Business accounts and `businessRegistrationNumber`; founder's decision, not verified.
   - **Noted in the PR:** the release has to be coordinated, and a backend rollback brings back the old unverified save.
+- **Founder's decisions after review:**
+  - **Personal accounts only (FI-172, Business deferred):**
+    - the app has no Business option;
+    - the driver bank list only includes banks whose `supported_types` lists Personal (or omits the field);
+    - the backend refuses `account_type: business` with "Flash pays drivers into personal bank accounts only for now…".
+  - **No `rate-limit-redis` now:** FI-171 stays open for when there's more than one instance.
+  - **`/bank/validate` times out at 15 s**, shorter than the app's 20 s, so the app always gets our 503 "try again" instead of giving up mid-check:
+    - `paystackService.request()` takes an optional `timeoutMs` (default unchanged at 30 s for every other Paystack call);
+    - tests prove 15000 for validate and 30000 for the list and the recipient call, that 15 s is under the app's `REQUEST_TIMEOUT_MS`, and that a validate timeout is a 503 with no token.
+  - **Backend unit suite: 78 suites, 1,343 tests pass.** Driver `expo lint`: only FI-164. iOS export: clean.
 - **Not verified:**
   - anything against the real Paystack API (never called);
   - the real-device flow;

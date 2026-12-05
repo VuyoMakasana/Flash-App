@@ -51,16 +51,6 @@ export function accountNameError(value) {
   return '';
 }
 
-// The account types to offer for a bank: only what it supports, Personal
-// first (the default).
-export function accountTypesFor(bank) {
-  const types = Array.isArray(bank?.supported_types)
-    ? bank.supported_types.filter((t) => t === 'personal' || t === 'business')
-    : [];
-  const list = types.length ? types : ['personal'];
-  return ['personal', 'business'].filter((t) => list.includes(t));
-}
-
 // Plain-English message for any error thrown by services/api.js request().
 // Server messages for this screen are already written for drivers, so they
 // are used as-is; anything else gets a safe generic message.

@@ -19,7 +19,9 @@ class PaystackService {
     }
   }
 
-  async request(method, path, body = null) {
+  // timeoutMs: 30 s for every call except where a caller needs an answer
+  // sooner (validateBankAccount, 15 s).
+  async request(method, path, body = null, { timeoutMs = 30000 } = {}) {
     const secretKey = process.env.PAYSTACK_SECRET_KEY;
 
     // Check if secret is available and not placeholder
@@ -62,7 +64,7 @@ class PaystackService {
         });
       });
       req.on("error", reject);
-      req.setTimeout(30000);
+      req.setTimeout(timeoutMs);
       req.on("timeout", () => {
         req.destroy();
         reject(new Error("Paystack API request timeout"));
@@ -430,6 +432,9 @@ class PaystackService {
   async validateBankAccount({
     bankCode, accountNumber, accountName, accountType, documentType, documentNumber,
   }) {
+    // 15 s, shorter than the driver app's 20 s request timeout, so the app
+    // always gets our answer (503 "try again") instead of giving up while
+    // Paystack is still working and inviting a second, billable check.
     return await this.request("POST", "/bank/validate", {
       bank_code: bankCode,
       country_code: "ZA",
@@ -438,7 +443,7 @@ class PaystackService {
       account_type: accountType,
       document_type: documentType,
       document_number: documentNumber,
-    });
+    }, { timeoutMs: 15000 });
   }
 
   // FI-167: South African banks. This sent country=south_africa&per_page=100,

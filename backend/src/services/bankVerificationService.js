@@ -25,6 +25,10 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
 const ACCOUNT_TYPES = ['personal', 'business'];
+// Founder's decision (2026-12-05, FI-172): drivers are paid into personal
+// accounts only for now. Business is deferred (it may need a business
+// registration number rather than an ID).
+const DRIVER_ACCOUNT_TYPES = ['personal'];
 // businessRegistrationNumber is a valid Paystack document type, but drivers
 // sign up as individuals, so only these two are accepted here.
 const DOCUMENT_TYPES = ['identityNumber', 'passportNumber'];
@@ -105,8 +109,11 @@ function validateVerifyInput(body) {
   if (!/^\d{6,20}$/.test(accountNumber)) {
     return { ok: false, error: 'Your account number should be 6 to 20 digits, with no spaces or letters.' };
   }
-  if (!ACCOUNT_TYPES.includes(accountType)) {
-    return { ok: false, error: 'Please choose Personal or Business.' };
+  if (accountType === 'business') {
+    return { ok: false, error: 'Flash pays drivers into personal bank accounts only for now. Please use a personal account in your own name.' };
+  }
+  if (!DRIVER_ACCOUNT_TYPES.includes(accountType)) {
+    return { ok: false, error: 'Please use a personal bank account in your own name.' };
   }
   if (
     accountName.length < 2 || accountName.length > 100 ||
@@ -226,6 +233,7 @@ function scrubDocument(text, documentNumber) {
 
 module.exports = {
   ACCOUNT_TYPES,
+  DRIVER_ACCOUNT_TYPES,
   DOCUMENT_TYPES,
   CODES,
   APP_UPDATE_MESSAGE,

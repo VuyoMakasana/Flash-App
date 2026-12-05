@@ -1,8 +1,8 @@
 // Driver payout bank account (South Africa).
 //
 // FI-167 / FI-168: the driver picks a bank (searchable; only banks that
-// support account validation), Personal or Business (only what that bank
-// supports, Personal by default), the name exactly as it appears at the bank,
+// support account validation for personal accounts), the name exactly as it
+// appears at the bank,
 // the account number, and their SA ID number (or passport). The backend
 // checks it with Paystack; only a full pass returns a short-lived token, and
 // saving (with the password, as before) uses what Paystack confirmed.
@@ -23,13 +23,15 @@ import driverApi from '../../services/api';
 import { useDriver } from '../../context/DriverContext';
 import {
   saIdNumberError, passportNumberError, accountNumberError, accountNameError,
-  accountTypesFor, bankErrorMessage,
+  bankErrorMessage,
 } from '../../services/bankValidation';
 
 const CONSENT_TEXT =
   'We use your ID number once, to confirm this bank account is yours with our payment provider Paystack. Flash does not store it.';
 
-const TYPE_LABELS = { personal: 'Personal', business: 'Business' };
+// Founder's decision (FI-172): personal accounts only for now; Business is
+// deferred. The backend refuses anything else.
+const ACCOUNT_TYPE = 'personal';
 
 export default function BankAccountScreen() {
   const router = useRouter();
@@ -45,7 +47,6 @@ export default function BankAccountScreen() {
 
   // Form
   const [selectedBank, setSelectedBank] = useState(null);
-  const [accountType, setAccountType] = useState('personal');
   const [accountName, setAccountName] = useState(driver?.name || '');
   const [accountNumber, setAccountNumber] = useState('');
   const [usePassport, setUsePassport] = useState(false);
@@ -120,14 +121,11 @@ export default function BankAccountScreen() {
   }, [loadBanks, loadAccount]);
 
   const bankName = (code) => banks.find((b) => b.code === code)?.name || '';
-  const typesForSelected = accountTypesFor(selectedBank);
 
   const chooseBank = (bank) => {
     setSelectedBank(bank);
     setShowBankList(false);
     setBankSearch('');
-    const types = accountTypesFor(bank);
-    if (!types.includes(accountType)) setAccountType(types[0]);
     setFieldErrors((f) => ({ ...f, bank: '' }));
   };
 
@@ -161,7 +159,7 @@ export default function BankAccountScreen() {
       bankCode: selectedBank.code,
       bankName: selectedBank.name,
       accountNumber,
-      accountType,
+      accountType: ACCOUNT_TYPE,
       accountName: accountName.trim(),
     };
     busyRef.current = true;
@@ -329,25 +327,7 @@ export default function BankAccountScreen() {
             </View>
           )}
 
-          {selectedBank && typesForSelected.length > 1 && (
-            <>
-              <Text style={[styles.label, styles.spaced]}>Account type</Text>
-              <View style={styles.typeRow}>
-                {typesForSelected.map((t) => (
-                  <TouchableOpacity
-                    key={t}
-                    style={[styles.typeChip, accountType === t && styles.typeChipActive]}
-                    onPress={() => setAccountType(t)}
-                    disabled={verifying}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: accountType === t }}
-                  >
-                    <Text style={[styles.typeChipText, accountType === t && styles.typeChipTextActive]}>{TYPE_LABELS[t]}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </>
-          )}
+          <Text style={styles.hint}>Payouts go to a personal bank account in your own name.</Text>
 
           <Text style={[styles.label, styles.spaced]}>Name as it appears at your bank</Text>
           <TextInput
@@ -424,7 +404,7 @@ export default function BankAccountScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.verifiedName}>{verification.accountName}</Text>
               <Text style={styles.existingMeta}>
-                {[verification.bankName, TYPE_LABELS[verification.accountType], `••••${verification.accountNumber.slice(-4)}`].filter(Boolean).join(' • ')}
+                {[verification.bankName, 'Personal', `••••${verification.accountNumber.slice(-4)}`].filter(Boolean).join(' • ')}
               </Text>
             </View>
           </View>
@@ -489,11 +469,6 @@ const styles = StyleSheet.create({
   bankSearch: { padding: 12, color: '#fff', borderBottomWidth: 0.5, borderBottomColor: '#374151' },
   bankItem: { padding: 14, borderBottomWidth: 0.5, borderBottomColor: '#1a1a1a' },
   bankItemText: { color: '#fff', fontSize: 14 },
-  typeRow: { flexDirection: 'row', gap: 8 },
-  typeChip: { flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: '#374151', alignItems: 'center', backgroundColor: '#0a0a0a' },
-  typeChipActive: { borderColor: '#f59e0b', backgroundColor: '#2a1f05' },
-  typeChipText: { color: '#9ca3af', fontWeight: '600' },
-  typeChipTextActive: { color: '#f59e0b' },
   input: { backgroundColor: '#0a0a0a', borderRadius: 12, padding: 14, color: '#fff', borderWidth: 1, borderColor: '#374151', fontSize: 16 },
   fieldError: { color: '#f87171', fontSize: 12 },
   errorText: { color: '#f87171', fontSize: 13, lineHeight: 18, marginTop: 4 },

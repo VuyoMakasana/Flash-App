@@ -568,13 +568,13 @@ class DriverController {
         .map((b) => {
           // Paystack's own example lists supported_types for every ZA bank.
           // If one ever comes without it, offer Personal (the default) only.
-          // If it lists types but none we support, leave the bank out rather
-          // than claim Personal support Paystack didn't advertise
-          // (CodeRabbit on #114).
+          // Drivers are paid into personal accounts only for now (FI-172), so
+          // a bank that doesn't list Personal is left out rather than claim
+          // support Paystack didn't advertise (CodeRabbit on #114).
           if (!Array.isArray(b.supported_types)) {
             return { name: b.name, code: b.code, supported_types: ['personal'] };
           }
-          const types = b.supported_types.filter((t) => bankVerification.ACCOUNT_TYPES.includes(t));
+          const types = b.supported_types.filter((t) => bankVerification.DRIVER_ACCOUNT_TYPES.includes(t));
           return types.length ? { name: b.name, code: b.code, supported_types: types } : null;
         })
         .filter(Boolean)
