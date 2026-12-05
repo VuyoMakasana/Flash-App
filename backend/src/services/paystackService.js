@@ -420,18 +420,39 @@ class PaystackService {
     });
   }
 
-  // Verify a bank account number against a bank code before saving.
-  // Returns account_name from Paystack so the driver can confirm it's correct.
-  async verifyBankAccount(accountNumber, bankCode) {
-    return await this.request(
-      "GET",
-      `/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`,
-    );
+  // FI-168: South African account validation. POST /bank/validate checks the
+  // name, account number, account type and the holder's ID / passport number
+  // with the bank (Paystack OpenAPI `bank_validateAccountNumber`). It replaces
+  // GET /bank/resolve, which is Nigeria/Ghana only. The answer is in
+  // data.verified / accountHolderMatch / ...; no name comes back. Callers
+  // must apply the pass rule in bankVerificationService (fail closed) and
+  // must never log the request body: it carries document_number.
+  async validateBankAccount({
+    bankCode, accountNumber, accountName, accountType, documentType, documentNumber,
+  }) {
+    return await this.request("POST", "/bank/validate", {
+      bank_code: bankCode,
+      country_code: "ZA",
+      account_number: accountNumber,
+      account_name: accountName,
+      account_type: accountType,
+      document_type: documentType,
+      document_number: documentNumber,
+    });
   }
 
-  // Fetch the list of supported banks (used in onboarding picklist).
-  async getBankList() {
-    return await this.request("GET", "/bank?country=south_africa&per_page=100");
+  // FI-167: South African banks. This sent country=south_africa&per_page=100,
+  // but Paystack's value is "south africa" and the page-size parameter is
+  // perPage, so it returned an empty list. currency=ZAR is Paystack's own SA
+  // example. verificationOnly limits it to banks that support /bank/validate
+  // (enabled_for_verification, which also returns each bank's
+  // supported_types) — used for driver payouts. Without it: every ZA bank
+  // (the store payout form).
+  async getBankList({ verificationOnly = false } = {}) {
+    const query = verificationOnly
+      ? "currency=ZAR&enabled_for_verification=true&perPage=100"
+      : "currency=ZAR&perPage=100";
+    return await this.request("GET", `/bank?${query}`);
   }
 
   // FIX 7: Initiates a real Paystack bank transfer — replaces the simulated payout that wrote "Simulated payout completed" with no actual money movement

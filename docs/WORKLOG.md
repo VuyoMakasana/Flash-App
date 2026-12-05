@@ -4,6 +4,68 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-05 — Driver payout bank setup for South Africa (#114, `launch/driver-bank-za-validation`)
+- **Why:**
+  - **The bank list was empty in production** (`{"banks":[]}`, Render logs 5 Dec 10:33 / 10:40 UTC): wrong `country` value and `per_page` instead of `perPage` (FI-167). The store bank form was empty for the same reason.
+  - **The driver check used `/bank/resolve`**, which is Nigeria/Ghana only. South Africa needs `/bank/validate`, and save trusted any name the app sent (FI-168).
+  - The founder chose Option A and approved this scope only.
+- **Checked against Paystack before coding.** paystack.com refuses automated fetches (HTTP 403), so I used Paystack's own public sources: the OpenAPI spec (`PaystackOSS/openapi`, `dist/paystack.yaml`) and the code samples behind the docs page (`PaystackOSS/doc-code-snippets`, `src/doc/identity/account/*`, updated 2025-08-19).
+  - **List banks:** `country` enum includes `south africa`, the page-size parameter is `perPage`, and `enabled_for_verification` is "for account verification in South Africa". The docs example is `GET /bank?currency=ZAR&enabled_for_verification=true`, with `supported_types` per bank. `supported_types` is in the example but not in the OpenAPI schema.
+  - **Validate:** the request body and enums are as briefed. The response is `status`, `message` ("Personal Account Verification attempted"), and `data.{verified, verificationMessage, accountHolderMatch, accountOpen, accountAcceptsCredits, accountAcceptsDebits, accountOpenForMoreThanThreeMonths}`. **No name is returned.**
+  - **Founder's decisions on the two differences:** save is tied to a check by a **signed 15-minute token**, and the pass rule is **strict**: `verified`, `accountHolderMatch`, `accountOpen` and `accountAcceptsCredits` must all be `true`.
+- **Backend:**
+  - **`paystackService`:**
+    - `getBankList({ verificationOnly })` sends `currency=ZAR&perPage=100`, plus `enabled_for_verification=true` for drivers;
+    - new `validateBankAccount()` calls `POST /bank/validate` with `country_code: ZA`;
+    - the old `/bank/resolve` wrapper is removed (its only caller changed).
+  - **New `services/bankVerificationService.js`:**
+    - input checks: SA ID is 13 digits + Luhn; passport is 6–20 letters/digits; account number is 6–20 digits; name, bank and type are checked too;
+    - the pass rule;
+    - the token, signed with a key *derived* from `JWT_SECRET` so it can never pass as a login token (no new env var);
+    - an ID scrubber for anything logged.
+  - **`driverController`:**
+    - the bank list maps to `{ name, code, supported_types }`, drops inactive and deleted banks, and is sorted;
+    - `checkBankVerifyInput` returns the old-app 400 ("Please update the Flash Driver app", `APP_UPDATE_REQUIRED`) or a field message, never echoing the ID;
+    - verify answers 200 with a token only on a full pass. A well-formed fail is 422 `NOT_VERIFIED`; `status:false` or an unknown shape is also 422; a timeout, network error or invalid JSON is 503 `PROVIDER_UNAVAILABLE`. Nothing is written in any case;
+    - save requires the token (no token → the same old-app 400; expired / tampered / another driver's → 400 `VERIFICATION_EXPIRED`), keeps the password check, creates the `basa` recipient with the token's name and account, and ignores body values. The DB writes are unchanged.
+  - **Wrong password on save is now 403 `INCORRECT_PASSWORD`, not 401** (FI-170). The driver app treats every 401 as an expired login and signed the driver out.
+  - **Limits:** 5 checks an hour and 10 a day per driver (`rateLimiter.js`), each with its own store and key prefix. They run after the input checks, so typos don't use them up.
+  - **Logs and Sentry:**
+    - the pino-http redact list moved to `config/logRedaction.js` and gains `document_number` / `id_number` paths;
+    - the Sentry `beforeSend` moved to `config/sentryScrub.js` and also scrubs `contexts` plus those keys, and drops a raw-string body that mentions them. The behaviour is otherwise the same.
+  - **Unchanged:** payout amounts, timing and all other money logic, and the store save flow (it stays unverified).
+- **Driver app (JS only; ships as an EAS Update to runtime 1.0.1):**
+  - **`app/driver/bank.js`, rewritten:**
+    - fields: a searchable bank list; Personal/Business limited to what the bank supports (Personal by default); the name as it appears at the bank, pre-filled from the profile; digits-only account number; SA ID with a link to switch to passport;
+    - local checks: 13 digits + Luhn, with an inline message;
+    - the consent line, worded as the founder gave it;
+    - loading states, a Retry when the bank list doesn't load, and buttons disabled while sending (plus a ref guard against double taps);
+    - plain-English messages for no match, rate limit, provider down, network and an expired check;
+    - the ID is cleared after a pass and whenever the screen loses focus.
+  - **`services/bankValidation.js`:** the local checks and error wording.
+  - **`services/api.js`:** errors now carry `code` and `httpStatus`, and there are new `verifyAccount` / `saveAccount` signatures.
+  - **`app/driver/settings.js`:** the footer reads `Constants.expoConfig.version` (FI-169).
+  - **`app/_layout.js`:** the Sentry scrub also drops `document` / `id_number` keys.
+- **Verified:**
+  - **Backend unit suite: 78 suites, 1,339 tests pass,** including the new `tests/unit/driverBankValidation.test.js` (50 tests, real Express app, Paystack stubbed). The new tests cover:
+    - the list fix;
+    - validate success;
+    - 11 fail-closed answer shapes and 3 thrown errors;
+    - the old-app 400s;
+    - token binding, tampering, expiry and another driver's token;
+    - the limits (5/hour, 10/day, typos don't count);
+    - the ID absent from pino lines, console output, DB calls, responses, the token and Sentry events.
+  - **The fail-closed tests catch a loosened rule:** loosening the pass rule temporarily made 6 tests fail; the file was then restored byte-for-byte.
+  - **The app's ID check agrees with the backend's** on 20,000 random 13-digit numbers.
+  - **`expo lint`:** only FI-164's error (warnings 4 → 3).
+  - **`npx expo export --platform ios`:** bundles cleanly.
+- **Not verified:**
+  - anything against the real Paystack API (never called);
+  - the real-device flow;
+  - whether the live Paystack account has SA account validation enabled, and what it costs (founder);
+  - whether Render has `REDIS_URL` (without it, the limits are per instance and reset on deploy);
+  - other endpoints that answer 401 for a wrong password (FI-170 covers this one only).
+
 ## 2026-12-05 — Driver app launch crash: missing URL scheme (#113, `launch/driver-url-scheme`)
 - **Why (verified from a live iPhone console log of TestFlight build 5):** `RCTFatalException: Unhandled JS Exception: Error: Cannot make a deep link into a standalone app with no custom scheme defined` at `ContextNavigator` → `ExpoRoot`. The driver app's `app.config.js` had no `scheme`. Expo Router needs one in standalone builds; in development Expo supplied its own, so it never showed (FI-165).
 - **Change:** `scheme: 'flashdriver'` at the top level of `flash-driver-app/app.config.js`, with a comment. Nothing else in app code; no dependency or version change; `flash-user-app` untouched (React Navigation, no deep-link code). Cut from `main` at `2028cba`; the temporary startup popup (#112, open) is **not** included.

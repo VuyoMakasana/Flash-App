@@ -130,6 +130,11 @@ async function request(path, options = {}) {
     // substring-matching the free-text message, which silently breaks the
     // moment the message copy changes.
     if (err.status) thrown.status = err.status;
+    // Machine-readable error code (e.g. the bank screen's NOT_VERIFIED /
+    // RATE_LIMITED / APP_UPDATE_REQUIRED), and the HTTP status, so screens
+    // can show the right message without matching on free text.
+    if (err.code) thrown.code = err.code;
+    thrown.httpStatus = res.status;
     throw thrown;
   }
 
@@ -241,25 +246,28 @@ const bank = {
     const data = await request('/drivers/bank/account');
     return { account: data.bank_account || null };
   },
-  verifyAccount: async (accountNumber, bankCode) => {
-    const data = await request('/drivers/bank/verify', {
+  // FI-168: South African account validation (Paystack, via our backend).
+  // The ID / passport number goes to the backend once, for this check only;
+  // it isn't stored by the app or the backend. A pass returns a short-lived
+  // verification_token that saveAccount needs.
+  verifyAccount: ({ bankCode, accountNumber, accountType, accountName, documentType, documentNumber }) =>
+    request('/drivers/bank/verify', {
       method: 'POST',
-      body:   JSON.stringify({ account_number: accountNumber, bank_code: bankCode }),
-    });
-    // A non-2xx response already throws in request(), so reaching here means
-    // Paystack resolved the account — mark it verified for the caller.
-    return { ...data, verified: true };
-  },
-  // H-5 FIX: password is required server-side as a step-up auth check
-  // before a new payout destination is activated.
-  saveAccount: (accountNumber, bankCode, accountName, password) => request('/drivers/bank/save', {
-    method: 'POST',
-    body:   JSON.stringify({
-      account_number: accountNumber,
-      bank_code:      bankCode,
-      account_name:   accountName,
-      password,
+      body:   JSON.stringify({
+        bank_code:       bankCode,
+        account_number:  accountNumber,
+        account_type:    accountType,
+        account_name:    accountName,
+        document_type:   documentType,
+        document_number: documentNumber,
+      }),
     }),
+  // H-5 FIX: password is required server-side as a step-up auth check
+  // before a new payout destination is activated. The account details come
+  // from the verification token, not from the app.
+  saveAccount: (verificationToken, password) => request('/drivers/bank/save', {
+    method: 'POST',
+    body:   JSON.stringify({ verification_token: verificationToken, password }),
   }),
 };
 

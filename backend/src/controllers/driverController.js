@@ -18,6 +18,7 @@ const {
 } = require('../services/orderStateMachineService');
 const { autoAssignNearestDriver } = require('../services/autoMatchService');
 const paystackService = require('../services/paystackService');
+const bankVerification = require('../services/bankVerificationService');
 const { saveDriverPushToken, sendPushNotification, reportPushFailure } = require('../services/notificationService');
 // FI-029 (#58): admin alerts go by email (the 'admin' socket room has no listener).
 const { sendAdminAlertEmail } = require('../services/emailService');
@@ -553,49 +554,156 @@ class DriverController {
     }
   }
 
+  // FI-167: South African banks that support account validation, with the
+  // account types each one supports. Same response shape as before
+  // ({ banks: [{ name, code, ... }] }), so older app versions still list them.
   static async getSupportedBanks(req, res) {
     try {
-      const result = await paystackService.getBankList();
-      if (!result.status) {
-        return res.status(502).json({ error: 'Could not fetch bank list' });
+      const result = await paystackService.getBankList({ verificationOnly: true });
+      if (!result || !result.status || !Array.isArray(result.data)) {
+        return res.status(502).json({ error: 'Could not load the bank list. Please try again.' });
       }
-      res.json({ banks: result.data || [] });
+      const banks = result.data
+        .filter((b) => b && b.name && b.code && b.active !== false && b.is_deleted !== true)
+        .map((b) => {
+          const types = Array.isArray(b.supported_types)
+            ? b.supported_types.filter((t) => bankVerification.ACCOUNT_TYPES.includes(t))
+            : [];
+          // Paystack's own example lists supported_types for every ZA bank;
+          // if one ever comes without it, offer Personal (the default) only.
+          return { name: b.name, code: b.code, supported_types: types.length ? types : ['personal'] };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      res.json({ banks });
     } catch (err) {
       console.error('[Driver] getSupportedBanks error:', err.message);
-      res.status(500).json({ error: 'Failed to fetch bank list' });
+      res.status(502).json({ error: 'Could not load the bank list. Please try again.' });
     }
   }
 
-  static async verifyBankAccount(req, res) {
-    const { account_number, bank_code } = req.body;
-    if (!account_number || !bank_code) {
-      return res.status(400).json({ error: 'account_number and bank_code are required' });
-    }
-    try {
-      const result = await paystackService.verifyBankAccount(account_number, bank_code);
-      if (!result.status) {
-        return res.status(400).json({ error: result.message || 'Could not verify account' });
-      }
-      res.json({
-        account_name: result.data?.account_name,
-        account_number: result.data?.account_number,
+  // Route middleware for POST /bank/verify, before the rate limiters, so only
+  // well-formed checks that will reach Paystack count against the limit.
+  // Never echoes the ID / passport number back.
+  static checkBankVerifyInput(req, res, next) {
+    if (bankVerification.isOldAppVerifyRequest(req.body)) {
+      return res.status(400).json({
+        error: bankVerification.APP_UPDATE_MESSAGE,
+        code: bankVerification.CODES.APP_UPDATE_REQUIRED,
       });
-    } catch (err) {
-      console.error('[Driver] verifyBankAccount error:', err.message);
-      res.status(500).json({ error: 'Bank account verification failed' });
     }
+    const checked = bankVerification.validateVerifyInput(req.body);
+    if (!checked.ok) {
+      return res.status(400).json({ error: checked.error, code: bankVerification.CODES.INVALID_INPUT });
+    }
+    req.bankVerifyInput = checked.value;
+    return next();
+  }
+
+  // FI-168: SA account validation through Paystack POST /bank/validate.
+  // Fail closed: only a complete pass (bankVerificationService.
+  // isPassingValidation) is a success. Nothing is saved here; a pass returns
+  // a 15-minute token that POST /bank/save requires. The ID / passport number
+  // is used for this one call and then dropped: never stored, logged or
+  // returned.
+  static async verifyBankAccount(req, res) {
+    const input = req.bankVerifyInput;
+    delete req.bankVerifyInput;
+    if (!input) {
+      return res.status(400).json({
+        error: bankVerification.APP_UPDATE_MESSAGE,
+        code: bankVerification.CODES.APP_UPDATE_REQUIRED,
+      });
+    }
+    const { documentNumber, ...account } = input;
+
+    let result;
+    try {
+      result = await paystackService.validateBankAccount({ ...account, documentNumber });
+    } catch (err) {
+      // Timeout, network error or a non-JSON (e.g. 5xx HTML) answer.
+      console.error('[Driver] bank validation unavailable:', bankVerification.scrubDocument(err && err.message, documentNumber));
+      return res.status(503).json({
+        error: "We couldn't reach our payment provider to check your bank details. Please try again in a few minutes.",
+        code: bankVerification.CODES.PROVIDER_UNAVAILABLE,
+      });
+    }
+
+    if (bankVerification.isPassingValidation(result)) {
+      let token;
+      try {
+        token = bankVerification.signVerificationToken({
+          driverId: req.userId,
+          bankCode: account.bankCode,
+          accountNumber: account.accountNumber,
+          accountName: account.accountName,
+          accountType: account.accountType,
+        });
+      } catch (err) {
+        console.error('[Driver] bank verification token error:', err.message);
+        return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+      }
+      return res.json({
+        verified: true,
+        account_name: account.accountName,
+        account_type: account.accountType,
+        verification_token: token,
+        expires_in: bankVerification.TOKEN_TTL_SECONDS,
+      });
+    }
+
+    if (bankVerification.isWellFormedValidation(result)) {
+      // Paystack checked and the bank didn't confirm the details. Only the
+      // yes/no flags are logged.
+      const d = result.data;
+      console.warn('[Driver] bank validation not passed:', JSON.stringify({
+        driverId: req.userId,
+        verified: d.verified,
+        accountHolderMatch: d.accountHolderMatch,
+        accountOpen: d.accountOpen,
+        accountAcceptsCredits: d.accountAcceptsCredits,
+      }));
+      return res.status(422).json({
+        error: "Your bank couldn't confirm these details. Check that the name, account number, account type and ID or passport number match your bank's records exactly, then try again.",
+        code: bankVerification.CODES.NOT_VERIFIED,
+      });
+    }
+
+    // status:false or an answer we don't recognise: not verified.
+    console.error('[Driver] bank validation unexpected answer:', bankVerification.scrubDocument(
+      result && typeof result === 'object' ? result.message : typeof result,
+      documentNumber,
+    ));
+    return res.status(422).json({
+      error: "We couldn't confirm this bank account. Check your details and try again. If it keeps happening, contact support.",
+      code: bankVerification.CODES.NOT_VERIFIED,
+    });
   }
 
   static async saveBankAccount(req, res) {
-    const { account_number, bank_code, account_name, password } = req.body;
-    if (!account_number || !bank_code || !account_name) {
+    const { verification_token, password } = req.body;
+    // Older app versions send account_number/bank_code/account_name with no
+    // verification token: they must update (FI-168).
+    if (!verification_token) {
       return res.status(400).json({
-        error: 'account_number, bank_code, and account_name are required',
+        error: bankVerification.APP_UPDATE_MESSAGE,
+        code: bankVerification.CODES.APP_UPDATE_REQUIRED,
       });
     }
     if (!password) {
       return res.status(400).json({ error: 'Password confirmation is required to change payout details' });
     }
+    // Save only what Paystack confirmed: the account and name come from the
+    // signed token, never from the request body.
+    const verified = bankVerification.readVerificationToken(verification_token, req.userId);
+    if (!verified) {
+      return res.status(400).json({
+        error: 'Your bank check has expired. Please check your bank details again.',
+        code: bankVerification.CODES.VERIFICATION_EXPIRED,
+      });
+    }
+    const account_number = verified.accountNumber;
+    const bank_code = verified.bankCode;
+    const account_name = verified.accountName;
 
     try {
       // H-5 FIX: step-up auth. Previously, anyone holding a driver's
@@ -616,7 +724,13 @@ class DriverController {
       }
       const passwordValid = await bcrypt.compare(password, driver.password_hash);
       if (!passwordValid) {
-        return res.status(401).json({ error: 'Incorrect password' });
+        // 403, not 401 (FI-170): the driver app treats any 401 as an expired
+        // login (refresh, retry, then sign out), so a mistyped password here
+        // used to sign the driver out instead of saying it was wrong.
+        return res.status(403).json({
+          error: "That password isn't right. Please try again.",
+          code: 'INCORRECT_PASSWORD',
+        });
       }
 
       const recipientRes = await paystackService.createTransferRecipient({

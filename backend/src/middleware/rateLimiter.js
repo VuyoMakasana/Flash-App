@@ -15,13 +15,16 @@
 const rateLimit = require('express-rate-limit');
 
 let redisStore = null;
+// Kept so limiters that need their own store (see makeOwnStore) can create
+// one; null when Redis isn't configured.
+let redisClient = null;
 
 if (process.env.REDIS_URL && process.env.REDIS_URL !== 'disabled') {
   try {
     const { RedisStore } = require('rate-limit-redis');
     const { createClient } = require('redis');
 
-    const redisClient = createClient({ url: process.env.REDIS_URL });
+    redisClient = createClient({ url: process.env.REDIS_URL });
     redisClient.connect().catch((err) => {
       console.error('[RateLimiter] Redis connection error — falling back to memory store:', err.message);
     });
@@ -37,6 +40,24 @@ if (process.env.REDIS_URL && process.env.REDIS_URL !== 'disabled') {
 }
 
 const storeOption = redisStore ? { store: redisStore } : {};
+
+// A separate store with its own key prefix, for limiters whose counters must
+// never mix with another limiter's (express-rate-limit 7 also refuses a store
+// shared between limiters). In-memory when Redis isn't configured.
+function makeOwnStore(prefix) {
+  if (!redisClient) return {};
+  try {
+    const { RedisStore } = require('rate-limit-redis');
+    return {
+      store: new RedisStore({
+        sendCommand: (...args) => redisClient.sendCommand(args),
+        prefix,
+      }),
+    };
+  } catch (_) {
+    return {};
+  }
+}
 
 // General API rate limiter — 100 requests per 15 minutes
 const limiter = rateLimit({
@@ -255,8 +276,37 @@ const storeWriteLimiter = rateLimit({
   ...storeOption,
 });
 
+// FI-168: driver bank-account validation (Paystack /bank/validate, a paid
+// check that uses the driver's ID number). Per driver, not per IP: 5 an hour
+// and 10 a day. Mounted after authentication and after input validation, so
+// only well-formed checks that will reach Paystack count.
+const BANK_VERIFY_LIMIT_MESSAGE = {
+  error: "You've tried to check your bank details too many times. Please wait a while and try again, or contact support if you need help.",
+  code: 'RATE_LIMITED',
+};
+const bankVerifyHourlyLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `bank-verify-hour:${req.userId}`,
+  message: BANK_VERIFY_LIMIT_MESSAGE,
+  ...makeOwnStore('rl:bank-verify-hour:'),
+});
+const bankVerifyDailyLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `bank-verify-day:${req.userId}`,
+  message: BANK_VERIFY_LIMIT_MESSAGE,
+  ...makeOwnStore('rl:bank-verify-day:'),
+});
+
 module.exports = {
   limiter,
+  bankVerifyHourlyLimiter,
+  bankVerifyDailyLimiter,
   authLimiter,
   adminLimiter,
   adminPasswordResetLimiter,
