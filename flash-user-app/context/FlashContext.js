@@ -11,7 +11,7 @@
  */
 
 import React, {
-  createContext, useCallback, useContext, useEffect, useMemo, useState,
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
@@ -19,6 +19,7 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import api, { saveTokens, clearTokens } from '../services/api';
 import analytics from '../services/analytics';
+import { fetchProducts } from '../services/products';
 
 const FlashContext = createContext(null);
 
@@ -27,18 +28,6 @@ const AS_KEYS = {
   user:       'FLASH_USER',
 };
 const cartKey = (userId) => (userId ? `FLASH_CART_${userId}` : 'FLASH_CART_ANON');
-
-// ─── PRODUCTS — loaded from backend, hardcoded as fallback ─────────────────
-const FALLBACK_PRODUCTS = [
-  { id: 'p1', name: 'Velocity Windbreaker',    category: 'Men',    price: 1299, sizes: ['S','M','L','XL','XXL'], image: 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80', badge: 'New',        description: 'Ultra-light shell with reflective seams.' },
-  { id: 'p2', name: 'Flash Seamless Tee',      category: 'Women',  price: 699,  sizes: ['XS','S','M','L','XL'],  image: 'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=800&q=80', badge: 'Bestseller', description: 'Breathable knit with cooling fibers.' },
-  { id: 'p3', name: 'Circuit Court Set',       category: 'Sports', price: 1149, sizes: ['XS','S','M','L','XL'],  image: 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=800&q=80', badge: 'Drop',       description: 'Match-ready kit with mesh ventilation.' },
-  { id: 'p4', name: 'Everyday Stretch Chino',  category: 'Casual', price: 899,  sizes: ['28','30','32','34','36','38'], image: 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80', badge: 'Fresh', description: 'Clean tapered chino with 4-way stretch.' },
-  { id: 'p5', name: 'Pulse Runner',            category: 'Sports', price: 1599, sizes: ['40','41','42','43','44','45'], image: 'https://images.unsplash.com/photo-1528701800489-20be9c1ce237?auto=format&fit=crop&w=900&q=80', badge: 'Cushion', description: 'Responsive midsole with lightning outsole.' },
-  { id: 'p6', name: 'Midnight Zip Hoodie',     category: 'Men',    price: 749,  sizes: ['S','M','L','XL','XXL'], image: 'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=800&q=80', badge: 'Layer',      description: 'Soft brushed interior, minimalist trims.' },
-  { id: 'p7', name: 'Airy Wrap Dress',         category: 'Women',  price: 1199, sizes: ['XS','S','M','L','XL'],  image: 'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=800&q=80', badge: 'Light',      description: 'Flowy wrap silhouette for day-to-night.' },
-  { id: 'p8', name: 'Street Ease Set',         category: 'Casual', price: 999,  sizes: ['XS','S','M','L','XL'],  image: 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=800&q=80', badge: 'Co-ord',     description: 'Relaxed twinset for lounge-to-lane.' },
-];
 
 export const STATUS_STEPS = [
   'Driver Assigned',
@@ -56,7 +45,11 @@ export const FlashProvider = ({ children }) => {
   const [subscription, setSubscription] = useState('payg');
   const [hydrated, setHydrated]         = useState(false);
   const [profile, setProfileState]      = useState({ name: '', address: '', phone: '', email: '' });
-  const [products, setProducts]         = useState(FALLBACK_PRODUCTS);
+  // Products come only from the backend: 'loading' until the first answer,
+  // then 'loaded' (possibly an empty list) or 'error'. No demo products.
+  const [products, setProducts]         = useState([]);
+  const [productsStatus, setProductsStatus] = useState('loading');
+  const productsRequestRef = useRef(0);
 
   // ── Hydrate from storage on mount ────────────────────────────────────────
   useEffect(() => {
@@ -91,35 +84,31 @@ export const FlashProvider = ({ children }) => {
     hydrate();
   }, []);
 
-  // Load real products from backend
+  // Load real products from backend. `quiet` (pull to refresh) keeps the
+  // current list on screen instead of going back to the loading state, and a
+  // failed quiet refresh keeps the products already shown. Only the newest
+  // request may update state, so a slow older answer can't overwrite it.
+  const reloadProducts = useCallback(async ({ quiet = false } = {}) => {
+    const requestId = ++productsRequestRef.current;
+    if (!quiet) setProductsStatus('loading');
+    try {
+      const list = await fetchProducts();
+      if (requestId !== productsRequestRef.current) return true;
+      setProducts(list);
+      setProductsStatus('loaded');
+      return true;
+    } catch (e) {
+      if (requestId !== productsRequestRef.current) return false;
+      console.warn('Failed to load products', e?.message);
+      setProductsStatus(prev => (quiet && prev === 'loaded' ? 'loaded' : 'error'));
+      return false;
+    }
+  }, []);
+
   useEffect(() => {
     if (!hydrated) return;
-    api.products.getAll()
-      .then(data => {
-        if (data.products?.length) {
-          const normalised = data.products.map(p => ({
-            id:          p.id,
-            name:        p.product_name,
-            category:    p.category    || 'All',
-            price:       parseFloat(p.price),
-            sizes:       Array.isArray(p.sizes) ? p.sizes : JSON.parse(p.sizes || '[]'),
-            image:       p.image_url   || 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?w=800',
-            badge:       p.brand       || null,
-            description: p.description || '',
-            // No default here: flash_inventory has no store_id column today (it's a
-            // single-store table), so the backend never actually returns one. A
-            // 'flash_closet' fallback previously masqueraded as a real per-product
-            // store id, which defeated HomeScreen's own `stores.length > 1` check
-            // meant to hide the shop-filter row until real multi-store data exists
-            // — it always evaluated to a fake 2-store list ['all', 'flash_closet']
-            // and rendered a redundant filter pill showing the raw slug.
-            storeId:     p.store_id    || null,
-          }));
-          setProducts(normalised);
-        }
-      })
-      .catch(() => {});
-  }, [hydrated]);
+    reloadProducts();
+  }, [hydrated, reloadProducts]);
 
   // Persist cart (non-sensitive — AsyncStorage is fine)
   useEffect(() => {
@@ -346,8 +335,10 @@ export const FlashProvider = ({ children }) => {
     try {
       const data = await api.orders.getAll();
       setOrders(data.orders);
+      return true;
     } catch (e) {
       console.warn('Failed to fetch orders', e);
+      return false;
     }
   }, []);
 
@@ -397,6 +388,8 @@ export const FlashProvider = ({ children }) => {
     orders,
     requestReturn,
     products,
+    productsStatus,
+    reloadProducts,
     statusSteps: STATUS_STEPS,
     login,
     register,
@@ -408,7 +401,7 @@ export const FlashProvider = ({ children }) => {
   }), [
     hydrated, isAuthenticated, user, token, profile, subscription,
     cart, addToCart, updateCartQuantity, removeCartItem, clearCart,
-    placeOrder, fetchOrders, orders, requestReturn, products,
+    placeOrder, fetchOrders, orders, requestReturn, products, productsStatus, reloadProducts,
     login, register, loginWithApple, loginWithGoogle,
     acceptTermsAndAuthenticate, logout, handleSessionExpired, updateProfile,
   ]);

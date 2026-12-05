@@ -4,6 +4,17 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-06 — Loading states and skeletons (`launch/ui-skeletons`, PR open)
+- **Why:** the founder's recording showed Home's category chips stretching into tall bars when a search had no results (FI-181), and the user app showed demo products that could not be ordered while loading, after a failed request, or for an empty store (FI-182).
+- **Root causes:** every React Native ScrollView has `flexGrow: 1`, so with an empty list the chip rows took part of the free space; `FlashContext` started with `FALLBACK_PRODUCTS` and swallowed load errors.
+- **User app (JS only, EAS update to runtime 1.1.0):**
+  - `components/Skeleton.js` (new): pulsing placeholder (Animated opacity, native driver); static grey when Reduce Motion is on or not yet known; hidden from screen readers.
+  - `services/products.js` (new): fetch + normalise products; rejects on failure. `FlashContext`: demo list removed; `productsStatus` + `reloadProducts({ quiet })`, newest request wins; `fetchOrders()` now resolves true/false (callers that ignore it are unchanged).
+  - Home: chip-row fix (store row too), skeleton grid, "Couldn’t load products" + Try again, empty-store message, pull to refresh. Product: image skeleton. Orders: skeleton cards and an error state (FI-183). Order status: status-card skeleton. Tracking: driver-card skeleton while the order loads.
+- **Driver app (JS only, EAS update to runtime 1.0.1):** `components/Skeleton.js` (new, dark copy). Dashboard: stats and available-orders skeletons instead of the full-screen spinner. Earnings: skeleton cards and rows, and an error state (FI-183). Payout Account (`bank.js`) left for after #114 (FI-185).
+- **Verified locally:** user app jest 8 suites, 36 tests pass (6 new files + 1 new OrderStatus test); mutation checks: without the chip-row fix or the Orders error state, 3 tests fail. Driver lint: 1 error and 4 warnings, the same as main. `expo export` iOS and Android: both apps bundle. No app.config, package, eas.json or native changes.
+- **Not verified:** on a phone. The driver app has no test runner (FI-186).
+
 ## 2026-12-05 — Customer email links that work on iPhone (`launch/email-link-pages`, PR open)
 - **Why (verified from Render logs, 5 Dec 16:36 UTC, TestFlight user app 1.1.0 build 3):** the verification and reset emails' buttons were `flash://` links (no scheme in the user app; Gmail drops them), and the https copy links returned 404 `Cannot GET /verify-email`. Email sign-ups couldn't verify, so they couldn't sign in, and nobody could reset a password (FI-175). The same log line showed the token in the URL (FI-176).
 - **Backend:**

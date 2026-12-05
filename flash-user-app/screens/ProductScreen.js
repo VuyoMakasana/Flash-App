@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
+import Skeleton from '../components/Skeleton';
 
 export default function ProductScreen() {
   const navigation = useNavigation();
@@ -12,6 +13,9 @@ export default function ProductScreen() {
   const { addToCart, cart } = useFlash();
   const [selectedSize, setSelectedSize] = useState(null);
   const [quantity, setQuantity] = useState(1);
+  // The photo comes over the network; a pulsing placeholder covers its box
+  // until it has loaded (or failed, leaving the plain grey box).
+  const [imageLoaded, setImageLoaded] = useState(false);
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Product'); }, []));
 
@@ -32,7 +36,17 @@ export default function ProductScreen() {
   return (
     <View style={styles.container}>
       <ScrollView showsVerticalScrollIndicator={false}>
-        <Image source={{ uri: product.image }} style={styles.img} />
+        <View>
+          <Image
+            source={{ uri: product.image }}
+            style={styles.img}
+            onLoadEnd={() => setImageLoaded(true)}
+            testID="product-image"
+          />
+          {!imageLoaded && (
+            <Skeleton width="100%" height={380} radius={0} style={styles.imgSkeleton} testID="product-image-skeleton" />
+          )}
+        </View>
 
         {/* Back + Cart */}
         <View style={styles.topRow}>
@@ -101,6 +115,7 @@ export default function ProductScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
   img: { width: '100%', height: 380, backgroundColor: '#e5e7eb' },
+  imgSkeleton: { position: 'absolute', top: 0, left: 0 },
   topRow: { position: 'absolute', top: 50, left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16 },
   iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 8, elevation: 3 },
   badge: { position: 'absolute', top: -4, right: -4, backgroundColor: '#0a0a0a', borderRadius: 10, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center' },

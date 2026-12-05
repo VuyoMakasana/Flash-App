@@ -18,6 +18,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
 import driverApi, { BASE_URL } from '../../services/api';
 import analytics from '../../services/analytics';
+import Skeleton from '../../components/Skeleton';
 import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
@@ -101,6 +102,29 @@ function openNavigation(lat, lng) {
       Alert.alert('Maps unavailable', 'Could not open Google Maps on this device.');
     });
   }
+}
+
+// Placeholders shown while the dashboard's first load runs, with the same
+// card sizes as the real stat cards and available-order cards.
+function StatCardSkeleton() {
+  return (
+    <View style={styles.statCard}>
+      <Skeleton width={70} height={22} radius={6} />
+      <Skeleton width={44} height={13} radius={6} style={{ marginTop: 6 }} />
+    </View>
+  );
+}
+
+function OrderCardSkeleton() {
+  return (
+    <View style={styles.orderCard}>
+      <Skeleton width="40%" height={17} radius={6} />
+      <Skeleton width="85%" height={16} radius={6} />
+      <Skeleton width="75%" height={16} radius={6} />
+      <Skeleton width="35%" height={18} radius={6} />
+      <Skeleton width="100%" height={46} radius={12} />
+    </View>
+  );
 }
 
 export default function DriverDashboard() {
@@ -462,15 +486,6 @@ export default function DriverDashboard() {
     ]);
   };
 
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#f59e0b" />
-        <Text style={styles.loadingText}>Loading dashboard...</Text>
-      </View>
-    );
-  }
-
   const todayEarnings = earnings.orders
     .filter(o => new Date(o.created_at).toDateString() === new Date().toDateString())
     .reduce((sum, o) => sum + toNumber(o.driver_payout, 0), 0);
@@ -541,31 +556,47 @@ export default function DriverDashboard() {
         </View>
       </View>
 
-      {/* ── EARNINGS ── */}
-      <View style={styles.statsRow}>
-        <View style={styles.statCard}>
-          <Text style={styles.statAmount}>R{todayEarnings.toFixed(2)}</Text>
-          <Text style={styles.statLabel}>Today</Text>
+      {/* ── EARNINGS ── (placeholders until the first load answers) */}
+      {loading ? (
+        <View testID="stats-loading">
+          <View style={styles.statsRow}>
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+          </View>
+          <View style={styles.statsRow}>
+            <StatCardSkeleton />
+            <StatCardSkeleton />
+          </View>
         </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statAmount}>R{earnings.total}</Text>
-          <Text style={styles.statLabel}>All Time</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statAmount}>{earnings.orders.length}</Text>
-          <Text style={styles.statLabel}>Deliveries</Text>
-        </View>
-      </View>
-      <View style={styles.statsRow}>
-        <View style={styles.statCard}>
-          <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.pending_balance, 0).toFixed(2)}</Text>
-          <Text style={styles.statLabel}>Pending</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.wallet_balance, 0).toFixed(2)}</Text>
-          <Text style={styles.statLabel}>Available</Text>
-        </View>
-      </View>
+      ) : (
+        <>
+          <View style={styles.statsRow}>
+            <View style={styles.statCard}>
+              <Text style={styles.statAmount}>R{todayEarnings.toFixed(2)}</Text>
+              <Text style={styles.statLabel}>Today</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Text style={styles.statAmount}>R{earnings.total}</Text>
+              <Text style={styles.statLabel}>All Time</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Text style={styles.statAmount}>{earnings.orders.length}</Text>
+              <Text style={styles.statLabel}>Deliveries</Text>
+            </View>
+          </View>
+          <View style={styles.statsRow}>
+            <View style={styles.statCard}>
+              <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.pending_balance, 0).toFixed(2)}</Text>
+              <Text style={styles.statLabel}>Pending</Text>
+            </View>
+            <View style={styles.statCard}>
+              <Text style={styles.statAmount}>R{toNumber(earnings.wallet?.wallet_balance, 0).toFixed(2)}</Text>
+              <Text style={styles.statLabel}>Available</Text>
+            </View>
+          </View>
+        </>
+      )}
 
       {/* ── ACTIVE ORDER ── */}
       {activeOrder && (
@@ -824,6 +855,11 @@ export default function DriverDashboard() {
             <Ionicons name="power-outline" size={32} color="#374151" />
             <Text style={styles.emptyText}>Go online to see available orders</Text>
           </View>
+        ) : loading ? (
+          <View testID="orders-loading">
+            <OrderCardSkeleton />
+            <OrderCardSkeleton />
+          </View>
         ) : availableOrders.length === 0 ? (
           <View style={styles.emptyCard}>
             <Ionicons name="bag-outline" size={32} color="#374151" />
@@ -905,8 +941,6 @@ export default function DriverDashboard() {
 const styles = StyleSheet.create({
   container:          { flex: 1, backgroundColor: '#0a0a0a' },
   content:            { paddingBottom: 40 },
-  loadingContainer:   { flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', gap: 12 },
-  loadingText:        { color: '#9ca3af', fontSize: 14 },
   header:             { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, paddingTop: 60 },
   greeting:           { color: '#fff', fontSize: 22, fontWeight: '700' },
   subGreeting:        { color: '#9ca3af', fontSize: 13, marginTop: 2 },

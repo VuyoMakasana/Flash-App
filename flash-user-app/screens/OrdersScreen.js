@@ -1,9 +1,10 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, FlatList, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, FlatList, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
+import Skeleton from '../components/Skeleton';
 
 const STATUS_COLOR = {
   created: '#f59e0b',
@@ -18,6 +19,27 @@ const STATUS_COLOR = {
   cancelled: '#ef4444',
 };
 
+// Placeholder cards with the same shape as an order card (number + date,
+// status pill, divider, item count + total).
+function OrderCardSkeleton() {
+  return (
+    <View style={styles.card} testID="order-skeleton">
+      <View style={styles.row}>
+        <View style={{ gap: 4 }}>
+          <Skeleton width={140} height={18} radius={6} />
+          <Skeleton width={80} height={14} radius={6} />
+        </View>
+        <Skeleton width={84} height={22} radius={20} />
+      </View>
+      <View style={styles.divider} />
+      <View style={styles.row}>
+        <Skeleton width={70} height={18} radius={6} />
+        <Skeleton width={90} height={22} radius={6} />
+      </View>
+    </View>
+  );
+}
+
 export default function OrdersScreen() {
   const navigation = useNavigation();
   const { orders, fetchOrders } = useFlash();
@@ -27,19 +49,44 @@ export default function OrdersScreen() {
   // before fetchOrders()'s response actually arrived. This tracks the
   // fetch itself instead.
   const [ordersLoading, setOrdersLoading] = useState(true);
+  // fetchOrders() resolves false when the request failed. Without this a
+  // failed load looked exactly like "No orders yet".
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Orders'); }, []));
 
+  const loadOrders = useCallback(async () => {
+    setOrdersLoading(true);
+    const ok = await fetchOrders();
+    setLoadFailed(ok === false);
+    setOrdersLoading(false);
+  }, [fetchOrders]);
+
   useEffect(() => {
-    (async () => {
-      setOrdersLoading(true);
-      await fetchOrders();
-      setOrdersLoading(false);
-    })();
+    loadOrders();
   }, []);
 
   if (ordersLoading) {
-    return <View style={styles.center}><ActivityIndicator size="large" color="#0a0a0a" /></View>;
+    return (
+      <View style={styles.list} testID="orders-loading">
+        <OrderCardSkeleton />
+        <OrderCardSkeleton />
+        <OrderCardSkeleton />
+      </View>
+    );
+  }
+
+  if (loadFailed && !orders.length) {
+    return (
+      <View style={styles.empty} testID="orders-error">
+        <Ionicons name="cloud-offline-outline" size={56} color="#d1d5db" />
+        <Text style={styles.emptyTitle}>Couldn’t load your orders</Text>
+        <Text style={styles.emptySub}>Check your connection and try again.</Text>
+        <Pressable style={styles.shopBtn} onPress={loadOrders} accessibilityRole="button" testID="orders-retry">
+          <Text style={styles.shopText}>Try again</Text>
+        </Pressable>
+      </View>
+    );
   }
 
   if (!orders.length) {
@@ -104,7 +151,6 @@ const styles = StyleSheet.create({
   total: { fontWeight: '900', fontSize: 17, color: '#0a0a0a' },
   trackBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0a0a0a', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, alignSelf: 'flex-start' },
   trackText: { color: '#fff', fontWeight: '700', fontSize: 13 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 },
   emptyTitle: { fontSize: 20, fontWeight: '800', color: '#0a0a0a' },
   emptySub: { color: '#9ca3af' },
