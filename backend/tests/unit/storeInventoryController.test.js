@@ -259,7 +259,8 @@ describe('updateImage', () => {
 
     const [sql, params] = db.query.mock.calls[0];
     expect(sql).toMatch(/WHERE id = \$2 AND store_id = \$3/);
-    expect(params).toEqual(['https://cdn.example/new.jpg', PRODUCT_ID, MY_STORE]);
+    // Cap drop: two more values carry the optional cover expectation (none here).
+    expect(params).toEqual(['https://cdn.example/new.jpg', PRODUCT_ID, MY_STORE, null, false]);
     expect(clearCache).toHaveBeenCalledWith('cache:*/inventory*');
     expect(StoreAction.log).toHaveBeenCalledWith(
       'u1', MY_STORE, 'product_update_image', 'flash_inventory', PRODUCT_ID,

@@ -13,7 +13,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **User app (JS only, EAS update to runtime 1.1.0):** swipeable gallery (FlatList paging, page dots, `contain` on white); one size chosen automatically, "One size · Adjustable" for a one-size label (any other single size reads "Size M"); "Only N left" with the quantity capped; Home "Sold out" label (the product stays visible); disabled "Sold out — wait for the next drop"; a checkout refusal marks each cart line with its reason and offers Remove / "Change to N", and refreshes the list.
 - **Race safety, proven on real Postgres (`tests/integration/capDropStock.test.js`):** 7 in stock, 10 concurrent orders of 1 → exactly 7 succeed, 3 get `OUT_OF_STOCK`, stock 0; a cart of 2 with 1 left fails and takes nothing; two racing cancels restock exactly once; the portal stock edit gets 409 after a sale; a deactivated product is never listed and is refused; the database refuses a 6th photo.
 - **Unpaid hold (reported, not changed):** 60–75 minutes when payment was never started; indefinitely while Paystack gives no definite answer (FI-187, founder decision).
-- **Verified locally:** backend `npm test` 93 suites, 1,477 tests (1,461 before the review rounds) (unit + integration on the local test DB, v47 applied by `npm run test:db:migrate`); user app jest 12 suites, 72 tests; user app `expo export` (Android) bundles; no package, app.config or native changes. Store portal: not run locally (no `node_modules`; installing needs approval), so its counts come from CI.
+- **Verified locally:** backend `npm test` 93 suites, 1,482 tests (1,461 before the review rounds) (unit + integration on the local test DB, v47 applied by `npm run test:db:migrate`); user app jest 12 suites, 72 tests; user app `expo export` (Android) bundles; no package, app.config or native changes. Store portal: not run locally (no `node_modules`; installing needs approval), so its counts come from CI.
 - **Not verified:** on a phone; v47 on production (the founder's steps A–E).
 - **Open:** FI-187, FI-189 to FI-194.
 - **CI and CodeRabbit (5244aa2):** the portal job failed: 7 photo tests never rendered the page (test mistake), and one real bug, where reloading after a 409 cleared the "Stock changed, reload" message (`loadProducts` clears the banner when it starts). Both fixed. CodeRabbit had 16 findings (2 major, 11 minor, 2 trivial, 1 nitpick; 9 inline, 7 in the review body only). 15 fixed:
@@ -36,6 +36,13 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   - the throttle test uses its own clock.
 
   **1 declined:** a failing basket keeps the locks it already took while it reads the remaining lines. Those reads are single-row primary-key lookups in the same short transaction, and the brief requires naming every refused line.
+- **CodeRabbit third review (b9246e7), 5 findings (4 minor, 1 trivial; 2 inline, 3 in the body only). 4 fixed:**
+  - the expected cover is enforced when another tab emptied the gallery;
+  - before v47, the cover is checked in the same atomic UPDATE (409 on a mismatch);
+  - a first photo sends `expected_empty`, so it can't replace a photo another tab just added;
+  - an append whose locked read fails because v47 was rolled back deletes its upload and answers `PHOTOS_NOT_READY`.
+
+  **1 answered, not changed:** whether gallery writes should wait for step E. Rule 5 only requires the code to be safe before and after the SQL. Steps D and E run back to back, and the store-write switch can stop writes. If E fails, the founder rolls back, and any extra photos added in between are lost (covers are kept).
 
 ## 2026-12-06 — Loading states and skeletons (`launch/ui-skeletons`, PR open)
 - **Why:** the founder's recording showed Home's category chips stretching into tall bars when a search had no results (FI-181), and the user app showed demo products that could not be ordered while loading, after a failed request, or for an empty store (FI-182).

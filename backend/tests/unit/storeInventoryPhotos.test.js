@@ -357,3 +357,59 @@ describe('cap drop review 2: replacing the cover', () => {
     expect(res.json.mock.calls[0][0].product.images).toEqual([url(9)]);
   });
 });
+
+describe('cap drop review 3: the cover expectation holds everywhere', () => {
+  test('the expected cover was removed by another tab: 409, the upload deleted', async () => {
+    const client = mockClient({ id: PRODUCT_ID, image_url: null, image_urls: [] });
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_cover: url(1) } }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(written(client)).toHaveLength(0);
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+  });
+
+  test('adding the first photo when another tab already added one: 409, nothing replaced', async () => {
+    const client = mockClient({ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] });
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_empty: 'true' } }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(written(client)).toHaveLength(0);
+  });
+
+  test('before v47: the expected cover is checked in the same UPDATE; a mismatch is 409', async () => {
+    hasProductPhotosColumn.mockResolvedValue(false);
+    db.query
+      .mockResolvedValueOnce({ rows: [] }) // the conditional UPDATE matched nothing
+      .mockResolvedValueOnce({ rows: [{ id: PRODUCT_ID }] }); // but the product is this store's
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_cover: url(1) } }), res);
+    const [sql, params] = db.query.mock.calls[0];
+    expect(String(sql)).toMatch(/image_url IS NOT DISTINCT FROM \$4/);
+    expect(params).toEqual([url(9), PRODUCT_ID, MY_STORE, url(1), false]);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+  });
+
+  test('before v47, no expectation: replaced unconditionally as before; another store is 404', async () => {
+    hasProductPhotosColumn.mockResolvedValue(false);
+    db.query.mockResolvedValueOnce({ rows: [] });
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg }), res);
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  test('v47 rolled back between the check and the locked append: 409 PHOTOS_NOT_READY, the upload deleted', async () => {
+    db.query.mockResolvedValue({ rows: [{ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] }] });
+    const client = mockClient(null);
+    client.query.mockImplementation(async (sql) => {
+      if (String(sql).includes('FOR UPDATE')) throw Object.assign(new Error('column "image_urls" does not exist'), { code: '42703' });
+      return { rows: [] };
+    });
+    const res = mockRes();
+    await C.addPhoto(mockReq({ file: jpeg }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].code).toBe('PHOTOS_NOT_READY');
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+  });
+});

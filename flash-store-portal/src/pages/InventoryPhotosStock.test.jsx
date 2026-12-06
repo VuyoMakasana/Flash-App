@@ -99,6 +99,7 @@ describe('photos', () => {
     await user.click(screen.getByRole('button', { name: 'Photos (0/5)' }));
     await user.upload(screen.getByTestId('photo-input-p-cap'), new File(['x'], 'a.jpg', { type: 'image/jpeg' }));
     expect(cover).toHaveBeenCalledTimes(1);
+    expect(cover.mock.calls[0][1].get('expected_empty')).toBe('true');
     expect(add).not.toHaveBeenCalled();
   });
 

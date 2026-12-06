@@ -112,8 +112,10 @@ export default function InventoryPage() {
     const formData = new FormData();
     formData.append('image', file);
     // The first photo goes through the cover endpoint, which works whether or
-    // not v47 is applied; later photos are appended.
+    // not v47 is applied; later photos are appended. The first one says the
+    // page saw no photo, so it can't replace one another tab just added.
     const first = !product || photosOf(product).length === 0;
+    if (first) formData.append('expected_empty', 'true');
     return runPhotoAction(
       productId,
       () => (first ? storeApi.updateProductImage(productId, formData) : storeApi.addPhoto(productId, formData)),

@@ -212,27 +212,44 @@ class StoreInventoryController {
     if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
       return res.status(400).json({ error: BAD_IMAGE_MESSAGE });
     }
-    // The cover the portal showed when the owner chose "Replace" (optional).
-    // If another tab changed the cover meanwhile, nothing is replaced: 409.
+    // What the portal showed (optional): `expected_cover` is the cover the
+    // owner chose to replace; `expected_empty` = "true" means the product had
+    // no photo (the owner is adding the first). If the product no longer
+    // matches (another tab changed it), nothing is written: 409. Without
+    // either field the cover is replaced unconditionally, as before.
     const expectedCover = typeof req.body?.expected_cover === "string" && req.body.expected_cover
       ? req.body.expected_cover : null;
+    const expectedEmpty = !expectedCover && String(req.body?.expected_empty) === "true";
+    const COVER_CHANGED = { status: 409, error: "The cover changed. Please reload and try again." };
     try {
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
+      // Before v47: one atomic UPDATE that also checks the expectation.
+      // No row means either not this store's product (404) or the cover
+      // changed (409); a plain read tells which.
       const legacyWrite = async () => {
         const result = await db.query(
           `UPDATE flash_inventory SET image_url = $1, updated_at = NOW()
-           WHERE id = $2 AND store_id = $3 RETURNING *`,
-          [uploadResult.url, productId, req.storeId],
+           WHERE id = $2 AND store_id = $3
+             AND (CASE WHEN $5::boolean THEN image_url IS NULL
+                       WHEN $4::text IS NOT NULL THEN image_url IS NOT DISTINCT FROM $4::text
+                       ELSE true END)
+           RETURNING *`,
+          [uploadResult.url, productId, req.storeId, expectedCover, expectedEmpty],
         );
-        return result.rows[0] || null;
+        if (result.rows[0]) return result.rows[0];
+        if (!expectedCover && !expectedEmpty) return null;
+        const exists = await db.query(
+          `SELECT id FROM flash_inventory WHERE id = $1 AND store_id = $2`,
+          [productId, req.storeId],
+        );
+        return exists.rows.length ? COVER_CHANGED : null;
       };
       let product;
       if (await hasProductPhotosColumn({ throwOnError: true })) {
         try {
           product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => {
-            if (expectedCover && photos.length && photos[0] !== expectedCover) {
-              return { status: 409, error: "The cover changed. Please reload and try again." };
-            }
+            if (expectedCover && photos[0] !== expectedCover) return COVER_CHANGED;
+            if (expectedEmpty && photos.length) return COVER_CHANGED;
             return photos.length ? [uploadResult.url, ...photos.slice(1)] : [uploadResult.url];
           });
         } catch (err) {
@@ -332,11 +349,21 @@ class StoreInventoryController {
       // nothing: delete it. On a thrown error the outcome is unknown (a
       // COMMIT can succeed even if its acknowledgment is lost), so the file
       // is kept rather than risk deleting a photo the gallery uses.
-      const product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
-        photos.length >= MAX_PRODUCT_PHOTOS
-          ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
-          : [...photos, uploadResult.url]
-      ));
+      let product;
+      try {
+        product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
+          photos.length >= MAX_PRODUCT_PHOTOS
+            ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
+            : [...photos, uploadResult.url]
+        ));
+      } catch (err) {
+        // v47 was rolled back after the check above: the locked read failed
+        // before any write, so the outcome is definite. Delete the upload.
+        if (err.code !== "42703") throw err;
+        resetInventorySchemaCache();
+        await discardUpload(uploadResult.publicId);
+        return res.status(409).json(PHOTOS_NOT_READY);
+      }
       if (!product || product.error) {
         await discardUpload(uploadResult.publicId);
       }
