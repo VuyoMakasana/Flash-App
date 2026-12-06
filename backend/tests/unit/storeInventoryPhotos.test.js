@@ -439,3 +439,13 @@ describe('cap drop review 4', () => {
     expect(String(db.query.mock.calls[1][0])).not.toMatch(/image_urls/);
   });
 });
+
+test('cap drop review 5: a failed schema check on a cover write happens before uploading', async () => {
+  hasProductPhotosColumn.mockRejectedValue(new Error('db down'));
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const res = mockRes();
+  await C.updateImage(mockReq({ file: jpeg }), res);
+  expect(res.status).toHaveBeenCalledWith(500);
+  expect(s3Service.uploadPublicFile).not.toHaveBeenCalled();
+  console.error.mockRestore();
+});

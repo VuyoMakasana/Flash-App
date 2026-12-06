@@ -233,6 +233,11 @@ class StoreInventoryController {
     const expectedEmpty = !expectedCover && String(req.body?.expected_empty) === "true";
     const COVER_CHANGED = { status: 409, error: "The cover changed. Please reload and try again." };
     try {
+      // Checked fresh, not from the 60 s cache: during the minute after v47
+      // is applied, a stale "not applied" would write only image_url and
+      // leave the old cover in a gallery another instance already built.
+      // Checked BEFORE uploading, so a failed check leaves no stray file.
+      const photosApplied = await hasProductPhotosColumn({ throwOnError: true, fresh: true });
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
       // Before v47: one atomic UPDATE that also checks the expectation.
       // No row means either not this store's product (404) or the cover
@@ -256,10 +261,7 @@ class StoreInventoryController {
         return exists.rows.length ? COVER_CHANGED : null;
       };
       let product;
-      // Checked fresh, not from the 60 s cache: during the minute after v47
-      // is applied, a stale "not applied" would write only image_url and
-      // leave the old cover in a gallery another instance already built.
-      if (await hasProductPhotosColumn({ throwOnError: true, fresh: true })) {
+      if (photosApplied) {
         try {
           product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => {
             if (expectedCover && photos[0] !== expectedCover) return COVER_CHANGED;
