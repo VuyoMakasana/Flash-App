@@ -21,7 +21,7 @@ import api, { saveTokens, clearTokens } from '../services/api';
 import analytics from '../services/analytics';
 import { fetchProducts } from '../services/products';
 import {
-  isStockError, issuesFromError, issuesAfterQuantityChange, issuesForCart,
+  isStockError, issuesFromError, issuesAfterQuantityChange, issuesForCart, issueKey,
 } from '../services/stockIssues';
 
 const FlashContext = createContext(null);
@@ -296,10 +296,21 @@ export const FlashProvider = ({ children }) => {
   }, []);
 
   const removeCartItem = useCallback((productId, size) => {
+    // The mark goes with the line, so re-adding it later starts clean.
+    setStockIssues(prev => {
+      const key = issueKey(productId, size);
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setCart(prev => prev.filter(i => !(i.productId === productId && i.size === size)));
   }, []);
 
-  const clearCart = useCallback(() => setCart([]), []);
+  const clearCart = useCallback(() => {
+    setStockIssues({});
+    setCart([]);
+  }, []);
 
   // ── Orders ────────────────────────────────────────────────────────────────
   const placeOrder = useCallback(async ({

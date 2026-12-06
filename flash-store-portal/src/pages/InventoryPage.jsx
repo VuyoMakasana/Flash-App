@@ -78,8 +78,9 @@ export default function InventoryPage() {
       await loadProducts();
     } catch (err) {
       if (err.status === 409 && err.code === 'STOCK_CHANGED') {
-        setError('Stock changed, reload: the latest numbers are now shown. Please enter your change again.');
+        // Reload first: loadProducts clears the error banner when it starts.
         await loadProducts();
+        setError('Stock changed, reload: the latest numbers are now shown. Please enter your change again.');
       } else {
         setError(err.message || 'Failed to update stock.');
       }
@@ -98,8 +99,9 @@ export default function InventoryPage() {
       await action();
       await loadProducts();
     } catch (err) {
-      setError(err.message || fallbackMessage);
+      // Reload first: loadProducts clears the error banner when it starts.
       if (err.status === 409) await loadProducts();
+      setError(err.message || fallbackMessage);
     } finally {
       setActioningId(null);
     }
@@ -120,7 +122,17 @@ export default function InventoryPage() {
   }
 
   function handleReorderPhotos(productId, imageUrls) {
-    return runPhotoAction(productId, () => storeApi.updatePhotos(productId, imageUrls), 'Failed to update photos.');
+    const product = products.find((p) => p.id === productId);
+    const seen = product ? photosOf(product) : undefined;
+    return runPhotoAction(productId, () => storeApi.updatePhotos(productId, imageUrls, seen), 'Failed to update photos.');
+  }
+
+  // Replaces the cover in place (the cover endpoint works whether or not v47
+  // is applied, so the cover can always be changed).
+  function handleReplaceCover(productId, file) {
+    const formData = new FormData();
+    formData.append('image', file);
+    return runPhotoAction(productId, () => storeApi.updateProductImage(productId, formData), 'Failed to update image.');
   }
 
   async function handleDeactivate(productId) {
@@ -208,6 +220,7 @@ export default function InventoryPage() {
                   onStockChange={handleStockChange}
                   onAddPhoto={handleAddPhoto}
                   onReorderPhotos={handleReorderPhotos}
+                  onReplaceCover={handleReplaceCover}
                   onDeactivate={handleDeactivate}
                   onEditToggle={() => setEditingId(editingId === product.id ? null : product.id)}
                   onEditSubmit={handleEdit}
@@ -237,7 +250,7 @@ export default function InventoryPage() {
 }
 
 function ProductRow({
-  product, actioning, onStockChange, onAddPhoto, onReorderPhotos, onDeactivate, readOnly,
+  product, actioning, onStockChange, onAddPhoto, onReorderPhotos, onReplaceCover, onDeactivate, readOnly,
   editing, onEditToggle, onEditSubmit, onReactivate,
 }) {
   const stock = product.stock_by_size || {};
@@ -307,6 +320,7 @@ function ProductRow({
           busy={actioning}
           onAdd={(file) => onAddPhoto(product.id, file)}
           onReorder={(urls) => onReorderPhotos(product.id, urls)}
+          onReplaceCover={(file) => onReplaceCover(product.id, file)}
         />
       )}
     </div>
@@ -316,8 +330,9 @@ function ProductRow({
 // Up to MAX_PHOTOS photos; the first is the cover customers see on Home.
 // Every change sends the whole new order, and a removed photo is simply left
 // out. The backend only accepts photos the product already has.
-function PhotoManager({ product, photos, busy, onAdd, onReorder }) {
+function PhotoManager({ product, photos, busy, onAdd, onReorder, onReplaceCover }) {
   const fileInputRef = useRef(null);
+  const coverInputRef = useRef(null);
   const full = photos.length >= MAX_PHOTOS;
 
   function move(index, delta) {
@@ -330,6 +345,12 @@ function PhotoManager({ product, photos, busy, onAdd, onReorder }) {
   function handleFileSelected(e) {
     const file = e.target.files?.[0];
     if (file) onAdd(file);
+    e.target.value = '';
+  }
+
+  function handleCoverSelected(e) {
+    const file = e.target.files?.[0];
+    if (file) onReplaceCover(file);
     e.target.value = '';
   }
 
@@ -362,6 +383,15 @@ function PhotoManager({ product, photos, busy, onAdd, onReorder }) {
                 aria-label={`Remove photo ${i + 1}`}
                 onClick={() => onReorder(photos.filter((_, j) => j !== i))}
               >Remove</button>
+              {i === 0 && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  aria-label="Replace cover photo"
+                  onClick={() => coverInputRef.current?.click()}
+                >Replace</button>
+              )}
             </div>
           </li>
         ))}
@@ -373,6 +403,14 @@ function PhotoManager({ product, photos, busy, onAdd, onReorder }) {
         style={{ display: 'none' }}
         data-testid={`photo-input-${product.id}`}
         onChange={handleFileSelected}
+      />
+      <input
+        type="file"
+        accept="image/jpeg,image/png"
+        ref={coverInputRef}
+        style={{ display: 'none' }}
+        data-testid={`cover-input-${product.id}`}
+        onChange={handleCoverSelected}
       />
       <button
         type="button"

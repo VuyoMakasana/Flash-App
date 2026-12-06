@@ -86,6 +86,20 @@ test('removing a sold-out line removes its mark', async () => {
   expect(ctx.cartIssues[KEY]).toBeDefined();
   await act(async () => { ctx.removeCartItem('cap', 'One Size'); });
   expect(ctx.cartIssues).toEqual({});
+
+  // Added again later (e.g. after a restock): no stale mark comes back.
+  await act(async () => { ctx.addToCart(CAP, 'One Size', 1); });
+  expect(ctx.cartIssues).toEqual({});
+});
+
+test('clearing the cart clears the marks', async () => {
+  api.orders.create.mockRejectedValueOnce(Object.assign(new Error('x'), {
+    code: 'OUT_OF_STOCK', items: [{ productId: 'cap', size: 'One Size', requested: 2, reason: 'sold_out' }],
+  }));
+  await act(async () => { await order().catch(() => {}); });
+  await act(async () => { ctx.clearCart(); });
+  await act(async () => { ctx.addToCart(CAP, 'One Size', 1); });
+  expect(ctx.cartIssues).toEqual({});
 });
 
 test('any other failure marks nothing; a successful order clears the cart and the marks', async () => {

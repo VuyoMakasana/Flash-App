@@ -38,6 +38,7 @@ function renderPage() {
 }
 
 async function openPhotos(user) {
+  renderPage();
   await screen.findByText('FLASH CORE');
   await user.click(screen.getByRole('button', { name: 'Photos (3/5)' }));
   return screen.getByLabelText('Photos of FLASH CORE');
@@ -64,7 +65,7 @@ describe('photos', () => {
     const spy = vi.spyOn(storeApi, 'updatePhotos').mockResolvedValue({ product: CAP });
     const manager = await openPhotos(user);
     await user.click(within(manager).getByRole('button', { name: 'Move photo 2 left' }));
-    expect(spy).toHaveBeenCalledWith('p-cap', [FRONT, SIDE, STRAP]);
+    expect(spy).toHaveBeenCalledWith('p-cap', [FRONT, SIDE, STRAP], [SIDE, FRONT, STRAP]);
     await waitFor(() => expect(storeApi.getProducts).toHaveBeenCalledTimes(2));
   });
 
@@ -73,7 +74,7 @@ describe('photos', () => {
     const spy = vi.spyOn(storeApi, 'updatePhotos').mockResolvedValue({ product: CAP });
     const manager = await openPhotos(user);
     await user.click(within(manager).getByRole('button', { name: 'Remove photo 2' }));
-    expect(spy).toHaveBeenCalledWith('p-cap', [SIDE, STRAP]);
+    expect(spy).toHaveBeenCalledWith('p-cap', [SIDE, STRAP], [SIDE, FRONT, STRAP]);
   });
 
   test('adding a photo appends it through the photos endpoint', async () => {
@@ -93,6 +94,7 @@ describe('photos', () => {
     const user = userEvent.setup();
     const cover = vi.spyOn(storeApi, 'updateProductImage').mockResolvedValue({ product: CAP });
     const add = vi.spyOn(storeApi, 'addPhoto');
+    renderPage();
     await screen.findByText('FLASH CORE');
     await user.click(screen.getByRole('button', { name: 'Photos (0/5)' }));
     await user.upload(screen.getByTestId('photo-input-p-cap'), new File(['x'], 'a.jpg', { type: 'image/jpeg' }));
@@ -104,6 +106,7 @@ describe('photos', () => {
     const five = ['a', 'b', 'c', 'd', 'e'].map((x) => `https://cdn.test/${x}.jpg`);
     storeApi.getProducts.mockResolvedValue({ products: [{ ...CAP, image_url: five[0], images: five }] });
     const user = userEvent.setup();
+    renderPage();
     await screen.findByText('FLASH CORE');
     await user.click(screen.getByRole('button', { name: 'Photos (5/5)' }));
     expect(screen.getByRole('button', { name: '5 photos (the most allowed)' })).toBeDisabled();
@@ -158,4 +161,34 @@ test("'One Size' can be chosen for a new product", async () => {
   const formData = add.mock.calls[0][0];
   expect(JSON.parse(formData.get('sizes'))).toEqual(['One Size']);
   expect(JSON.parse(formData.get('stock_by_size'))).toEqual({ 'One Size': 7 });
+});
+
+test('a 409 on photos (changed in another tab) reloads and keeps the message', async () => {
+  const user = userEvent.setup();
+  vi.spyOn(storeApi, 'updatePhotos').mockRejectedValue(Object.assign(new Error('The photos changed. Please reload and try again.'), { status: 409 }));
+  const manager = await openPhotos(user);
+  await user.click(within(manager).getByRole('button', { name: 'Remove photo 1' }));
+  expect(await screen.findByText('The photos changed. Please reload and try again.')).toBeInTheDocument();
+  expect(storeApi.getProducts).toHaveBeenCalledTimes(2);
+});
+
+test('the cover can be replaced in place through the cover endpoint (works before v47)', async () => {
+  const user = userEvent.setup();
+  const cover = vi.spyOn(storeApi, 'updateProductImage').mockResolvedValue({ product: CAP });
+  const add = vi.spyOn(storeApi, 'addPhoto');
+  const manager = await openPhotos(user);
+  expect(within(manager).getAllByRole('button', { name: 'Replace cover photo' })).toHaveLength(1);
+  const file = new File(['x'], 'new-side.jpg', { type: 'image/jpeg' });
+  await user.upload(screen.getByTestId('cover-input-p-cap'), file);
+  expect(cover).toHaveBeenCalledTimes(1);
+  expect(cover.mock.calls[0][1].get('image')).toBe(file);
+  expect(add).not.toHaveBeenCalled();
+});
+
+test('PHOTOS_NOT_READY (v47 not applied yet) is shown, not swallowed by the reload', async () => {
+  const user = userEvent.setup();
+  vi.spyOn(storeApi, 'addPhoto').mockRejectedValue(Object.assign(new Error('Extra photos are not available yet.'), { status: 409, code: 'PHOTOS_NOT_READY' }));
+  await openPhotos(user);
+  await user.upload(screen.getByTestId('photo-input-p-cap'), new File(['x'], 'a.png', { type: 'image/png' }));
+  expect(await screen.findByText('Extra photos are not available yet.')).toBeInTheDocument();
 });

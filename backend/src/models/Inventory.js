@@ -1,5 +1,5 @@
 const BaseModel = require("./BaseModel");
-const { hasProductPhotosColumn } = require("../services/inventorySchema");
+const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../services/inventorySchema");
 
 // Public-facing reads (getProducts/getProduct) must never return cost_price —
 // it's Flash's internal wholesale/margin data, not something either public
@@ -15,6 +15,21 @@ const PUBLIC_COLUMNS = `id, product_name, category, brand, price, sizes,
 
 async function publicColumns() {
   return (await hasProductPhotosColumn()) ? `${PUBLIC_COLUMNS}, image_urls` : PUBLIC_COLUMNS;
+}
+
+// Runs a public read with the right column list. If v47 was rolled back while
+// this process still has "applied" cached (up to 60 s), the query fails with
+// undefined_column (42703): forget the cached answer and read again without
+// image_urls, so the catalog never fails because of a rollback.
+async function publicQuery(model, buildSql, params) {
+  const columns = await publicColumns();
+  try {
+    return await model.query(buildSql(columns), params);
+  } catch (err) {
+    if (err.code !== "42703" || columns === PUBLIC_COLUMNS) throw err;
+    resetInventorySchemaCache();
+    return model.query(buildSql(PUBLIC_COLUMNS), params);
+  }
 }
 
 // H4 (#94): customers only see products whose store is active and approved —
@@ -37,18 +52,17 @@ class Inventory extends BaseModel {
       SELECT 1 FROM store_boosts sb
       WHERE sb.product_id = flash_inventory.id AND sb.status = 'active' AND sb.expires_at > NOW()
     ) DESC`;
-    const columns = await publicColumns();
-    const query = category
-      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} AND category=$3 ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
-      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`;
     const params = category ? [limit, offset, category] : [limit, offset];
-    const result = await this.query(query, params);
+    const result = await publicQuery(this, (columns) => (category
+      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} AND category=$3 ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
+      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`), params);
     return result.rows;
   }
 
   static async getProduct(productId) {
-    const result = await this.query(
-      `SELECT ${await publicColumns()} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}`,
+    const result = await publicQuery(
+      this,
+      (columns) => `SELECT ${columns} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}`,
       [productId],
     );
     return result.rows[0];

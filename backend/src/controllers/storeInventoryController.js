@@ -34,10 +34,25 @@ function sameStock(a, b) {
   return true;
 }
 
+// A stock count: a whole number 0-100000, or the same written as digits
+// ("5"). Older rows can hold counts as strings, and the portal sends back the
+// map it loaded, so those must stay editable (cap drop review).
+function stockCount(n) {
+  const v = typeof n === "string" && /^\d+$/.test(n.trim()) ? Number(n.trim()) : n;
+  return Number.isInteger(v) && v >= 0 && v <= 100000 ? v : null;
+}
+
 function isStockMap(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
-    && Object.values(value).every((n) => Number.isInteger(n) && n >= 0 && n <= 100000);
+    && Object.values(value).every((n) => stockCount(n) !== null);
 }
+
+// Written as integers whatever the input spelling.
+function normalizeStockMap(value) {
+  return Object.fromEntries(Object.entries(value).map(([size, n]) => [size, stockCount(n)]));
+}
+
+const samePhotos = (a, b) => a.length === b.length && a.every((u, i) => u === b[i]);
 
 // Admin Platform Phase 3 (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §5.3/§6.2) —
 // the Store Admin Portal's real Inventory screen backend, mirroring
@@ -124,6 +139,9 @@ class StoreInventoryController {
     const errors = [];
     if (!priceCheck.ok) errors.push({ path: 'price', msg: priceCheck.msg });
     if (!costCheck.ok) errors.push({ path: 'cost_price', msg: costCheck.msg });
+    if (!isStockMap(stock_by_size)) {
+      errors.push({ path: 'stock_by_size', msg: 'Stock must be a whole number of 0 or more for every size.' });
+    }
     if (errors.length) return res.status(400).json({ errors });
 
     try {
@@ -155,7 +173,7 @@ class StoreInventoryController {
           // because 0 is falsy, so the same input meant "free to us" through
           // updateProduct and "cost unknown" through here.
           req.storeId, product_name, category || null, brand || null, priceCheck.value, costCheck.value,
-          JSON.stringify(sizes), JSON.stringify(stock_by_size), imageUrl, description || null,
+          JSON.stringify(sizes), JSON.stringify(normalizeStockMap(stock_by_size)), imageUrl, description || null,
           ...(photosColumn ? [JSON.stringify([imageUrl])] : []),
         ],
       );
@@ -276,11 +294,24 @@ class StoreInventoryController {
       }
 
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
-      const product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
-        photos.length >= MAX_PRODUCT_PHOTOS
-          ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
-          : [...photos, uploadResult.url]
-      ));
+      // If the locked append is refused (another tab filled the gallery since
+      // the check above) or fails, the uploaded file is attached to nothing:
+      // delete it so it doesn't linger in public storage.
+      const discardUpload = () => Promise.resolve(s3Service.deletePublicFile(uploadResult.publicId)).catch((e) => {
+        console.warn("[StoreInventory] could not delete an unattached product photo:", e.message);
+      });
+      let product;
+      try {
+        product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
+          photos.length >= MAX_PRODUCT_PHOTOS
+            ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
+            : [...photos, uploadResult.url]
+        ));
+      } catch (err) {
+        await discardUpload();
+        throw err;
+      }
+      if (!product || product.error) await discardUpload();
       if (!product) return res.status(404).json({ error: "Product not found" });
       if (product.error) return res.status(product.status).json({ error: product.error });
 
@@ -296,22 +327,32 @@ class StoreInventoryController {
   // PATCH /:productId/photos { image_urls: [...] } -- reorder and/or remove.
   // Only photos the product already has may appear, each at most once, so this
   // can never point a product at an arbitrary URL. The first is the cover.
+  //
+  // expected_image_urls (optional, sent by the portal) is the list the page
+  // loaded. Under the lock, if the product's photos are no longer exactly
+  // that list (e.g. another tab added one), nothing is written: 409, so a
+  // stale reorder can't silently drop a photo added meanwhile.
   static async updatePhotos(req, res) {
     const { productId } = req.params;
     const list = req.body?.image_urls;
-    if (!Array.isArray(list) || list.length > MAX_PRODUCT_PHOTOS
-        || !list.every((u) => typeof u === "string" && u.length > 0)
-        || new Set(list).size !== list.length) {
+    const expected = req.body?.expected_image_urls;
+    const isPhotoList = (v) => Array.isArray(v) && v.length <= MAX_PRODUCT_PHOTOS
+      && v.every((u) => typeof u === "string" && u.length > 0)
+      && new Set(v).size === v.length;
+    if (!isPhotoList(list)) {
       return res.status(400).json({
         error: `image_urls must be a list of up to ${MAX_PRODUCT_PHOTOS} of this product's photos, each once.`,
       });
+    }
+    if (expected !== undefined && !isPhotoList(expected)) {
+      return res.status(400).json({ error: "expected_image_urls must be the list of photos the page loaded." });
     }
     try {
       if (!(await hasProductPhotosColumn({ throwOnError: true }))) {
         return res.status(409).json(PHOTOS_NOT_READY);
       }
       const product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
-        list.every((u) => photos.includes(u))
+        list.every((u) => photos.includes(u)) && (expected === undefined || samePhotos(photos, expected))
           ? list
           : { status: 409, error: "The photos changed. Please reload and try again." }
       ));
@@ -379,7 +420,7 @@ class StoreInventoryController {
       const result = await client.query(
         `UPDATE flash_inventory SET stock_by_size = $1, updated_at = NOW()
          WHERE id = $2 AND store_id = $3 RETURNING *`,
-        [JSON.stringify(stock_by_size), productId, req.storeId],
+        [JSON.stringify(normalizeStockMap(stock_by_size)), productId, req.storeId],
       );
 
       await client.query("COMMIT");

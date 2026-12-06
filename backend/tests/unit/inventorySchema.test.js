@@ -46,3 +46,29 @@ test('a failed check: readers get false, writers get the error, nothing is cache
   pool.query.mockResolvedValueOnce({ rows: [{ n: 1 }] });
   await expect(hasProductPhotosColumn()).resolves.toBe(true);
 });
+
+describe('cap drop review: v47 rolled back while "applied" is still cached', () => {
+  const Inventory = require('../../src/models/Inventory');
+
+  test('the catalog reads again without image_urls instead of failing', async () => {
+    pool.query
+      .mockResolvedValueOnce({ rows: [{ n: 1 }] }) // cached as applied
+      .mockRejectedValueOnce(Object.assign(new Error('column "image_urls" does not exist'), { code: '42703' }))
+      .mockResolvedValueOnce({ rows: [{ id: 'p1' }] });
+    await expect(Inventory.getProducts(null, 1, 20)).resolves.toEqual([{ id: 'p1' }]);
+    const sqls = pool.query.mock.calls.map(([q]) => String(q));
+    expect(sqls[1]).toMatch(/image_urls/);
+    expect(sqls[2]).not.toMatch(/image_urls/);
+    // The cached answer was dropped: the next read checks the catalog again.
+    pool.query.mockResolvedValueOnce({ rows: [{ n: 0 }] }).mockResolvedValueOnce({ rows: [] });
+    await Inventory.getProduct('p1');
+    expect(String(pool.query.mock.calls[3][0])).toMatch(/pg_attribute/);
+  });
+
+  test('any other error still fails', async () => {
+    pool.query
+      .mockResolvedValueOnce({ rows: [{ n: 1 }] })
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), { code: '57014' }));
+    await expect(Inventory.getProduct('p1')).rejects.toThrow('boom');
+  });
+});

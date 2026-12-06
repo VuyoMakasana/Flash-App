@@ -118,12 +118,15 @@ describe('storeApi photos (cap drop)', () => {
   test('updatePhotos PATCHes the full order as image_urls', async () => {
     const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ product: {} }) });
 
-    await storeApi.updatePhotos('prod-1', ['https://cdn/b.jpg', 'https://cdn/a.jpg']);
+    await storeApi.updatePhotos('prod-1', ['https://cdn/b.jpg', 'https://cdn/a.jpg'], ['https://cdn/a.jpg', 'https://cdn/b.jpg']);
 
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toBe('http://localhost:3000/api/store-inventory/prod-1/photos');
     expect(options.method).toBe('PATCH');
-    expect(JSON.parse(options.body)).toEqual({ image_urls: ['https://cdn/b.jpg', 'https://cdn/a.jpg'] });
+    expect(JSON.parse(options.body)).toEqual({
+      image_urls: ['https://cdn/b.jpg', 'https://cdn/a.jpg'],
+      expected_image_urls: ['https://cdn/a.jpg', 'https://cdn/b.jpg'],
+    });
   });
 });
 

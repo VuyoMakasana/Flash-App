@@ -190,7 +190,10 @@ class Order extends BaseModel {
 
         // FOR UPDATE OF flash_inventory: only the product row is locked; the
         // store check is a plain read of stores (the same rule as
-        // Store.listActive).
+        // Store.listActive). Once a line is short the basket is refused, so
+        // later lines are only read (to report them too), never locked or
+        // decremented: a basket known to fail must not hold up other orders.
+        const failing = stockIssues.length > 0;
         const invRow = await client.query(
           `SELECT id, price, product_name, sizes, stock_by_size, store_id
            FROM flash_inventory
@@ -200,7 +203,7 @@ class Order extends BaseModel {
                WHERE s.id = flash_inventory.store_id
                  AND s.is_active = true AND s.status = 'approved'
              )
-           FOR UPDATE OF flash_inventory`,
+           ${failing ? '' : 'FOR UPDATE OF flash_inventory'}`,
           [item.productId]
         );
         if (!invRow.rows.length) {
@@ -242,6 +245,7 @@ class Order extends BaseModel {
             stockIssues.push(issue);
             continue;
           }
+          if (failing) continue;
           const newStock = { ...stock, [size]: available - rawQty };
           await client.query(
             `UPDATE flash_inventory SET stock_by_size = $1, updated_at = NOW() WHERE id = $2`,

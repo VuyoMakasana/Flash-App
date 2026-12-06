@@ -5,7 +5,7 @@
  * read it (a sale meanwhile must never be overwritten).
  */
 jest.mock('../../src/config/database');
-jest.mock('../../src/services/s3Service', () => ({ uploadPublicFile: jest.fn() }));
+jest.mock('../../src/services/s3Service', () => ({ uploadPublicFile: jest.fn(), deletePublicFile: jest.fn() }));
 jest.mock('../../src/models/StoreAction', () => ({ log: jest.fn() }));
 jest.mock('../../src/middleware/cache', () => ({ clearCache: jest.fn(), cache: () => (req, res, next) => next() }));
 jest.mock('../../src/utils/fileSignature', () => ({ detectRealMimeType: jest.fn() }));
@@ -58,7 +58,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   hasProductPhotosColumn.mockResolvedValue(true);
   detectRealMimeType.mockReturnValue('image/jpeg');
-  s3Service.uploadPublicFile.mockResolvedValue({ url: url(9) });
+  s3Service.uploadPublicFile.mockResolvedValue({ url: url(9), publicId: 'flash-product-images/p9' });
+  s3Service.deletePublicFile.mockResolvedValue({ result: 'ok' });
 });
 
 describe('addPhoto', () => {
@@ -103,6 +104,31 @@ describe('addPhoto', () => {
     await C.addPhoto(mockReq({ file: jpeg }), res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(written(client)).toHaveLength(0);
+    // The upload is attached to nothing, so it is deleted from public storage.
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+  });
+
+  test('a database failure after the upload deletes the upload too', async () => {
+    db.query.mockResolvedValue({ rows: [{ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] }] });
+    const client = mockClient({ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] });
+    client.query.mockImplementation(async (sql) => {
+      if (String(sql).includes('UPDATE flash_inventory SET image_urls')) throw new Error('db down');
+      return String(sql).includes('FOR UPDATE') ? { rows: [{ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] }] } : { rows: [] };
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const res = mockRes();
+    await C.addPhoto(mockReq({ file: jpeg }), res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+    console.error.mockRestore();
+  });
+
+  test('a successful add keeps the upload', async () => {
+    const row = { id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] };
+    db.query.mockResolvedValue({ rows: [row] });
+    mockClient(row);
+    await C.addPhoto(mockReq({ file: jpeg }), mockRes());
+    expect(s3Service.deletePublicFile).not.toHaveBeenCalled();
   });
 
   test('another store\'s product is 404 and nothing is uploaded', async () => {
@@ -252,5 +278,46 @@ describe('updateStock: the stock the portal last saw must still be current', () 
     await C.updateStock(mockReq({ body: { stock_by_size: stock } }), res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(db.connect).not.toHaveBeenCalled();
+  });
+});
+
+describe('cap drop review: stale photo lists and string counts', () => {
+  const row = { id: PRODUCT_ID, image_url: url(1), image_urls: [url(1), url(2), url(3)] };
+
+  test('a reorder based on the list the page loaded is written', async () => {
+    const client = mockClient(row);
+    const res = mockRes();
+    await C.updatePhotos(mockReq({ body: { image_urls: [url(2), url(1), url(3)], expected_image_urls: [url(1), url(2), url(3)] } }), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(written(client)).toHaveLength(1);
+  });
+
+  test('another tab added a photo since the page loaded: 409, so the new photo is not dropped', async () => {
+    const client = mockClient({ ...row, image_urls: [url(1), url(2), url(3), url(4)] });
+    const res = mockRes();
+    await C.updatePhotos(mockReq({ body: { image_urls: [url(2), url(1), url(3)], expected_image_urls: [url(1), url(2), url(3)] } }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(written(client)).toHaveLength(0);
+  });
+
+  test('a malformed expected list is a 400', async () => {
+    const res = mockRes();
+    await C.updatePhotos(mockReq({ body: { image_urls: [url(1)], expected_image_urls: 'nope' } }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  test('a product whose counts are stored as strings can still be edited, and is written as numbers', async () => {
+    const client = mockClient({ id: PRODUCT_ID, stock_by_size: { M: '3', L: '2' } });
+    const res = mockRes();
+    await C.updateStock(mockReq({ body: { stock_by_size: { M: 5, L: '2' }, expected_stock_by_size: { M: '3', L: '2' } } }), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(JSON.parse(written(client)[0][1][0])).toEqual({ M: 5, L: 2 });
+  });
+
+  test('addProduct refuses a bad stock map with a field error', async () => {
+    const res = mockRes();
+    await C.addProduct(mockReq({ body: { product_name: 'FLASH CORE', price: '220', sizes: '["One Size"]', stock_by_size: '{"One Size": -1}' } }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0].errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'stock_by_size' })]));
   });
 });

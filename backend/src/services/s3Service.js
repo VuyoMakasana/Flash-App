@@ -117,6 +117,14 @@ class S3Service {
   // documents, so deletion silently no-opped ({"result":"not found"}) for
   // every real document. Callers must now pass the resourceType stored
   // alongside publicId at upload time.
+  // Delete a PUBLIC product image (uploaded by uploadPublicFile, type
+  // 'upload'). Used to clean up a photo that was uploaded but could not be
+  // attached to its product (cap drop review).
+  async deletePublicFile(publicId) {
+    if (!publicId) return;
+    return cloudinary.uploader.destroy(publicId, { type: 'upload', resource_type: 'image' });
+  }
+
   async deleteFile(publicId, resourceType = 'image') {
     if (!publicId) return;
     return cloudinary.uploader.destroy(publicId, {

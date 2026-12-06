@@ -26,7 +26,7 @@ function mockClient(inventory = rows) {
   const client = {
     query: jest.fn(async (sql, params) => {
       const q = String(sql);
-      if (q.includes('FROM flash_inventory') && q.includes('FOR UPDATE')) {
+      if (q.includes('FROM flash_inventory') && q.includes('WHERE id = $1')) {
         return { rows: inventory[params[0]] ? [inventory[params[0]]] : [] };
       }
       return { rows: [] };
@@ -62,6 +62,27 @@ test('every short line is reported at once, and a fine line is not taken either'
   expect(client.query.mock.calls.some(([s]) => /ROLLBACK/.test(String(s)))).toBe(true);
 });
 
+test('two short lines: both are reported; after the first, later lines are read but not locked or taken', async () => {
+  const OTHER = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const client = mockClient({
+    ...rows,
+    [OTHER]: { id: OTHER, price: '80.00', product_name: 'Socks', sizes: ['M'], stock_by_size: { M: 9 }, store_id: STORE },
+  });
+  const err = await Order.create({ ...base, items: [
+    { productId: TEE, name: 'Tee', size: 'M', quantity: 1 },
+    { productId: CAP, name: 'FLASH CORE', size: 'One Size', quantity: 2 },
+    { productId: OTHER, name: 'Socks', size: 'M', quantity: 1 },
+  ] }).catch((e) => e);
+  expect(err.items).toEqual([
+    { productId: TEE, name: 'Tee', size: 'M', requested: 1, reason: 'sold_out' },
+    { productId: CAP, name: 'FLASH CORE', size: 'One Size', requested: 2, available: 1, reason: 'not_enough' },
+  ]);
+  expect(err.message).toBe('Tee size M is out of stock. Only 1 left of FLASH CORE size One Size. Please lower the quantity.');
+  const reads = client.query.mock.calls.map(([q]) => String(q)).filter((q) => q.includes('FROM flash_inventory'));
+  expect(reads.map((q) => q.includes('FOR UPDATE'))).toEqual([true, false, false]);
+  expect(stockWrites(client)).toHaveLength(0);
+});
+
 test('more than 3 left: no count is given', async () => {
   mockClient({ [CAP]: { ...rows[CAP], stock_by_size: { 'One Size': 5 } } });
   const err = await Order.create({ ...base, items: [{ productId: CAP, name: 'FLASH CORE', size: 'One Size', quantity: 6 }] }).catch((e) => e);
@@ -95,6 +116,23 @@ describe('createOrder answers 400 with code and items, and refreshes the cached 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith({ error: e.message, code: 'OUT_OF_STOCK', items: e.items });
     expect(clearCache).toHaveBeenCalledWith('cache:*/inventory*');
+    spy.mockRestore();
+  });
+
+  test('refusals refresh the list at most once every 10 s (any customer can cause one)', async () => {
+    const e = Object.assign(new Error('x'), { code: 'OUT_OF_STOCK', items: [{ productId: CAP, size: 'One Size', reason: 'sold_out' }] });
+    const spy = jest.spyOn(Order, 'create').mockRejectedValue(e);
+    await OrderController.createOrder(req, mockRes()); // within 10 s of the first refusal test
+    expect(clearCache).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  test('the answer never waits for Redis', async () => {
+    clearCache.mockReturnValueOnce(new Promise(() => {})); // Redis hangs
+    const spy = jest.spyOn(Order, 'create').mockResolvedValue({ id: 'o2', order_number: 'FLASH-2' });
+    const res = mockRes();
+    await OrderController.createOrder(req, res);
+    expect(res.status).toHaveBeenCalledWith(201);
     spy.mockRestore();
   });
 

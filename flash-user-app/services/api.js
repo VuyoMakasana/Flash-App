@@ -80,6 +80,16 @@ async function fetchWithTimeout(url, options = {}) {
 }
 
 // ── Shared fetch wrapper ────────────────────────────────────────────────────
+// An Error carrying the server's answer: `message` from `error`, plus
+// `status`, and `code` / `items` when present (checkout's stock answers).
+function serverError(res, body) {
+  const error = new Error(body.error || 'Request failed');
+  error.status = res.status;
+  if (body.code) error.code = body.code;
+  if (Array.isArray(body.items)) error.items = body.items;
+  return error;
+}
+
 async function request(path, options = {}) {
   const token = await getToken();
   // PR G2 (#108): a FormData body (return photos) needs fetch to set its own
@@ -139,11 +149,7 @@ async function request(path, options = {}) {
     // Additive: `message` is unchanged for every caller. Checkout reads
     // `code` and `items` (OUT_OF_STOCK / ITEM_UNAVAILABLE) to name each cart
     // line the server refused instead of showing a generic error.
-    const error = new Error(err.error || 'Request failed');
-    error.status = res.status;
-    if (err.code) error.code = err.code;
-    if (Array.isArray(err.items)) error.items = err.items;
-    throw error;
+    throw serverError(res, err);
   }
 
   // Some endpoints return 204 No Content
