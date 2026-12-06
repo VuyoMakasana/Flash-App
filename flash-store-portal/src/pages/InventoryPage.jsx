@@ -130,8 +130,13 @@ export default function InventoryPage() {
   // Replaces the cover in place (the cover endpoint works whether or not v47
   // is applied, so the cover can always be changed).
   function handleReplaceCover(productId, file) {
+    const product = products.find((p) => p.id === productId);
     const formData = new FormData();
     formData.append('image', file);
+    // The cover the owner saw: if another tab changed it meanwhile, the
+    // backend refuses (409) instead of replacing a different photo.
+    const cover = product ? photosOf(product)[0] : null;
+    if (cover) formData.append('expected_cover', cover);
     return runPhotoAction(productId, () => storeApi.updateProductImage(productId, formData), 'Failed to update image.');
   }
 

@@ -9,7 +9,7 @@ jest.mock('../../src/services/s3Service', () => ({ uploadPublicFile: jest.fn(), 
 jest.mock('../../src/models/StoreAction', () => ({ log: jest.fn() }));
 jest.mock('../../src/middleware/cache', () => ({ clearCache: jest.fn(), cache: () => (req, res, next) => next() }));
 jest.mock('../../src/utils/fileSignature', () => ({ detectRealMimeType: jest.fn() }));
-jest.mock('../../src/services/inventorySchema', () => ({ hasProductPhotosColumn: jest.fn() }));
+jest.mock('../../src/services/inventorySchema', () => ({ hasProductPhotosColumn: jest.fn(), resetInventorySchemaCache: jest.fn() }));
 
 const db = require('../../src/config/database');
 const s3Service = require('../../src/services/s3Service');
@@ -108,7 +108,7 @@ describe('addPhoto', () => {
     expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
   });
 
-  test('a database failure after the upload deletes the upload too', async () => {
+  test('a database failure after the upload keeps the upload (the outcome is unknown)', async () => {
     db.query.mockResolvedValue({ rows: [{ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] }] });
     const client = mockClient({ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] });
     client.query.mockImplementation(async (sql) => {
@@ -119,7 +119,7 @@ describe('addPhoto', () => {
     const res = mockRes();
     await C.addPhoto(mockReq({ file: jpeg }), res);
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+    expect(s3Service.deletePublicFile).not.toHaveBeenCalled();
     console.error.mockRestore();
   });
 
@@ -319,5 +319,41 @@ describe('cap drop review: stale photo lists and string counts', () => {
     await C.addProduct(mockReq({ body: { product_name: 'FLASH CORE', price: '220', sizes: '["One Size"]', stock_by_size: '{"One Size": -1}' } }), res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json.mock.calls[0][0].errors).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'stock_by_size' })]));
+  });
+});
+
+describe('cap drop review 2: replacing the cover', () => {
+  const row = { id: PRODUCT_ID, image_url: url(1), image_urls: [url(1), url(2)] };
+
+  test('the cover the owner saw is replaced, the rest kept', async () => {
+    const client = mockClient(row);
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_cover: url(1) } }), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(JSON.parse(written(client)[0][1][0])).toEqual([url(9), url(2)]);
+    expect(s3Service.deletePublicFile).not.toHaveBeenCalled();
+  });
+
+  test('another tab changed the cover meanwhile: 409, nothing replaced, the upload deleted', async () => {
+    const client = mockClient({ ...row, image_url: url(2), image_urls: [url(2), url(1)] });
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_cover: url(1) } }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(written(client)).toHaveLength(0);
+    expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
+  });
+
+  test('v47 rolled back while "applied" is cached: falls back to the one-photo write', async () => {
+    const client = mockClient(row);
+    client.query.mockImplementation(async (sql) => {
+      if (String(sql).includes('FOR UPDATE')) throw Object.assign(new Error('column "image_urls" does not exist'), { code: '42703' });
+      return { rows: [] };
+    });
+    db.query.mockResolvedValue({ rows: [{ id: PRODUCT_ID, image_url: url(9) }] });
+    const res = mockRes();
+    await C.updateImage(mockReq({ file: jpeg }), res);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(String(db.query.mock.calls[0][0])).toMatch(/UPDATE flash_inventory SET image_url = \$1/);
+    expect(res.json.mock.calls[0][0].product.images).toEqual([url(9)]);
   });
 });

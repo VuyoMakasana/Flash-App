@@ -6,7 +6,7 @@ const { clearCache } = require("../middleware/cache");
 const s3Service = require("../services/s3Service");
 const { detectRealMimeType } = require("../utils/fileSignature");
 const { validateProductPrice, validateProductCostPrice } = require("../utils/helpers");
-const { hasProductPhotosColumn } = require("../services/inventorySchema");
+const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../services/inventorySchema");
 const { MAX_PRODUCT_PHOTOS, jsonField, productPhotos } = require("../utils/productCatalog");
 
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"];
@@ -50,6 +50,16 @@ function isStockMap(value) {
 // Written as integers whatever the input spelling.
 function normalizeStockMap(value) {
   return Object.fromEntries(Object.entries(value).map(([size, n]) => [size, stockCount(n)]));
+}
+
+// Deletes a photo that was uploaded but definitely not attached to any
+// product. Best effort: a failure here never changes the response.
+async function discardUpload(publicId) {
+  try {
+    await s3Service.deletePublicFile(publicId);
+  } catch (e) {
+    console.warn("[StoreInventory] could not delete an unattached product photo:", e.message);
+  }
 }
 
 const samePhotos = (a, b) => a.length === b.length && a.every((u, i) => u === b[i]);
@@ -202,22 +212,45 @@ class StoreInventoryController {
     if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
       return res.status(400).json({ error: BAD_IMAGE_MESSAGE });
     }
+    // The cover the portal showed when the owner chose "Replace" (optional).
+    // If another tab changed the cover meanwhile, nothing is replaced: 409.
+    const expectedCover = typeof req.body?.expected_cover === "string" && req.body.expected_cover
+      ? req.body.expected_cover : null;
     try {
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
-      let product;
-      if (await hasProductPhotosColumn({ throwOnError: true })) {
-        product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
-          photos.length ? [uploadResult.url, ...photos.slice(1)] : [uploadResult.url]
-        ));
-      } else {
+      const legacyWrite = async () => {
         const result = await db.query(
           `UPDATE flash_inventory SET image_url = $1, updated_at = NOW()
            WHERE id = $2 AND store_id = $3 RETURNING *`,
           [uploadResult.url, productId, req.storeId],
         );
-        product = result.rows[0] || null;
+        return result.rows[0] || null;
+      };
+      let product;
+      if (await hasProductPhotosColumn({ throwOnError: true })) {
+        try {
+          product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => {
+            if (expectedCover && photos.length && photos[0] !== expectedCover) {
+              return { status: 409, error: "The cover changed. Please reload and try again." };
+            }
+            return photos.length ? [uploadResult.url, ...photos.slice(1)] : [uploadResult.url];
+          });
+        } catch (err) {
+          // v47 was rolled back while "applied" was still cached: the locked
+          // read failed before anything was written, so use the one-photo path.
+          if (err.code !== "42703") throw err;
+          resetInventorySchemaCache();
+          product = await legacyWrite();
+        }
+      } else {
+        product = await legacyWrite();
+      }
+      // A definite refusal: the upload is attached to nothing, so delete it.
+      if (!product || product.error) {
+        await discardUpload(uploadResult.publicId);
       }
       if (!product) return res.status(404).json({ error: "Product not found" });
+      if (product.error) return res.status(product.status).json({ error: product.error });
 
       await clearCache("cache:*/inventory*");
       StoreAction.log(req.storeUserId, req.storeId, "product_update_image", "flash_inventory", productId);
@@ -294,24 +327,19 @@ class StoreInventoryController {
       }
 
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
-      // If the locked append is refused (another tab filled the gallery since
-      // the check above) or fails, the uploaded file is attached to nothing:
-      // delete it so it doesn't linger in public storage.
-      const discardUpload = () => Promise.resolve(s3Service.deletePublicFile(uploadResult.publicId)).catch((e) => {
-        console.warn("[StoreInventory] could not delete an unattached product photo:", e.message);
-      });
-      let product;
-      try {
-        product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
-          photos.length >= MAX_PRODUCT_PHOTOS
-            ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
-            : [...photos, uploadResult.url]
-        ));
-      } catch (err) {
-        await discardUpload();
-        throw err;
+      // If the locked append is definitely refused (another tab filled the
+      // gallery since the check above), the uploaded file is attached to
+      // nothing: delete it. On a thrown error the outcome is unknown (a
+      // COMMIT can succeed even if its acknowledgment is lost), so the file
+      // is kept rather than risk deleting a photo the gallery uses.
+      const product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
+        photos.length >= MAX_PRODUCT_PHOTOS
+          ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
+          : [...photos, uploadResult.url]
+      ));
+      if (!product || product.error) {
+        await discardUpload(uploadResult.publicId);
       }
-      if (!product || product.error) await discardUpload();
       if (!product) return res.status(404).json({ error: "Product not found" });
       if (product.error) return res.status(product.status).json({ error: product.error });
 

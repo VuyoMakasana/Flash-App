@@ -83,6 +83,19 @@ test('two short lines: both are reported; after the first, later lines are read 
   expect(stockWrites(client)).toHaveLength(0);
 });
 
+test('a failing basket still counts lines it does not take: the same cap twice after a short line', async () => {
+  mockClient({ ...rows, [CAP]: { ...rows[CAP], stock_by_size: { 'One Size': 2 } } });
+  const err = await Order.create({ ...base, items: [
+    { productId: TEE, name: 'Tee', size: 'M', quantity: 1 },
+    { productId: CAP, name: 'FLASH CORE', size: 'One Size', quantity: 2 },
+    { productId: CAP, name: 'FLASH CORE', size: 'One Size', quantity: 1 },
+  ] }).catch((e) => e);
+  expect(err.items).toEqual([
+    { productId: TEE, name: 'Tee', size: 'M', requested: 1, reason: 'sold_out' },
+    { productId: CAP, name: 'FLASH CORE', size: 'One Size', requested: 1, reason: 'sold_out' },
+  ]);
+});
+
 test('more than 3 left: no count is given', async () => {
   mockClient({ [CAP]: { ...rows[CAP], stock_by_size: { 'One Size': 5 } } });
   const err = await Order.create({ ...base, items: [{ productId: CAP, name: 'FLASH CORE', size: 'One Size', quantity: 6 }] }).catch((e) => e);
@@ -122,8 +135,16 @@ describe('createOrder answers 400 with code and items, and refreshes the cached 
   test('refusals refresh the list at most once every 10 s (any customer can cause one)', async () => {
     const e = Object.assign(new Error('x'), { code: 'OUT_OF_STOCK', items: [{ productId: CAP, size: 'One Size', reason: 'sold_out' }] });
     const spy = jest.spyOn(Order, 'create').mockRejectedValue(e);
-    await OrderController.createOrder(req, mockRes()); // within 10 s of the first refusal test
-    expect(clearCache).not.toHaveBeenCalled();
+    // A clock of its own, far from any other test's refusal.
+    const t0 = Date.now() + 3_600_000;
+    const clock = jest.spyOn(Date, 'now');
+    for (const [offset, refreshed] of [[0, true], [9_999, false], [10_000, true]]) {
+      clearCache.mockClear();
+      clock.mockReturnValue(t0 + offset);
+      await OrderController.createOrder(req, mockRes());
+      expect(clearCache).toHaveBeenCalledTimes(refreshed ? 1 : 0);
+    }
+    clock.mockRestore();
     spy.mockRestore();
   });
 

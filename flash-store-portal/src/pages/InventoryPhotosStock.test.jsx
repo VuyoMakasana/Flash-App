@@ -182,6 +182,7 @@ test('the cover can be replaced in place through the cover endpoint (works befor
   await user.upload(screen.getByTestId('cover-input-p-cap'), file);
   expect(cover).toHaveBeenCalledTimes(1);
   expect(cover.mock.calls[0][1].get('image')).toBe(file);
+  expect(cover.mock.calls[0][1].get('expected_cover')).toBe(SIDE);
   expect(add).not.toHaveBeenCalled();
 });
 

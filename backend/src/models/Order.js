@@ -175,6 +175,10 @@ class Order extends BaseModel {
       // Every line that is sold out or short, so the customer sees them all
       // at once. Nothing is taken: the whole basket is refused (rolled back).
       const stockIssues = [];
+      // Once the basket is failing, lines that still fit are not taken from
+      // the row, so what they would take is counted here instead: a later
+      // line for the same product and size must see it as gone.
+      const countedNotTaken = new Map();
 
       for (const item of items) {
         const rawQty = Number(item.quantity);
@@ -232,7 +236,8 @@ class Order extends BaseModel {
             throw new Error(`"${product.product_name}" isn't available in size ${size.slice(0, 20)}.`);
           }
           const stock     = jsonField(product.stock_by_size, {}) || {};
-          const available = Math.max(0, parseInt(stock[size] || 0, 10) || 0);
+          const lineKey   = `${product.id}|${size}`;
+          const available = Math.max(0, (parseInt(stock[size] || 0, 10) || 0) - (countedNotTaken.get(lineKey) || 0));
           if (available < rawQty) {
             const issue = {
               productId: product.id,
@@ -245,7 +250,10 @@ class Order extends BaseModel {
             stockIssues.push(issue);
             continue;
           }
-          if (failing) continue;
+          if (failing) {
+            countedNotTaken.set(lineKey, (countedNotTaken.get(lineKey) || 0) + rawQty);
+            continue;
+          }
           const newStock = { ...stock, [size]: available - rawQty };
           await client.query(
             `UPDATE flash_inventory SET stock_by_size = $1, updated_at = NOW() WHERE id = $2`,
