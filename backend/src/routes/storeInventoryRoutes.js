@@ -44,6 +44,11 @@ router.get('/:productId', validateId, StoreInventoryController.getProduct);
 router.post('/', storeSettingsWrite, storeWriteLimiter, uploadImage.single('image'), StoreInventoryController.addProduct);
 router.patch('/:productId/stock', storeSettingsWrite, storeWriteLimiter, validateId, StoreInventoryController.updateStock);
 router.patch('/:productId/image', storeSettingsWrite, storeWriteLimiter, validateId, uploadImage.single('image'), StoreInventoryController.updateImage);
+// Cap drop (v47): up to 5 ordered photos per product, the first being the
+// cover. Add one (same upload checks as the image above), or reorder/remove
+// with the list of the product's own photos.
+router.post('/:productId/photos', storeSettingsWrite, storeWriteLimiter, validateId, uploadImage.single('image'), StoreInventoryController.addPhoto);
+router.patch('/:productId/photos', storeSettingsWrite, storeWriteLimiter, validateId, StoreInventoryController.updatePhotos);
 // Correcting a product after creation. Same guards as every other write on
 // this router -- validateId first, so a malformed id is a 400 before any
 // handler runs, and the store-scoped SELECT ... FOR UPDATE inside the handler

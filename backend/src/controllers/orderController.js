@@ -20,6 +20,7 @@ const {
   notifyOrderStatusChange,
 } = require('../services/orderStateMachineService');
 const RefundService = require('../services/refundService');
+const { clearCache } = require('../middleware/cache');
 const s3Service = require('../services/s3Service');
 const { isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, FLASH_STORE_LOCATION } = require('../utils/geoBoundary');
 
@@ -137,8 +138,19 @@ class OrderController {
         dropoff_lng,
       });
 
+      // Cap drop: the product list is cached for 60s; a sale changes what it
+      // should say ("Only 2 left", "Sold out"), so it is refreshed now.
+      await clearCache('cache:*/inventory*');
       res.status(201).json({ order, orderNumber: order.order_number });
     } catch (err) {
+      // Cap drop: stock and availability problems name the basket lines
+      // (code + items), so the app can mark each one. Checkout's answer
+      // always wins over the cached list, and the list is refreshed so the
+      // app's next look at it agrees.
+      if (err.code === 'OUT_OF_STOCK' || err.code === 'ITEM_UNAVAILABLE') {
+        await clearCache('cache:*/inventory*');
+        return res.status(400).json({ error: err.message, code: err.code, items: err.items });
+      }
       // Price validation and stock errors are client mistakes — return 400.
       // Everything else is an unexpected server fault — return 500.
       if (isClientError(err.message)) {

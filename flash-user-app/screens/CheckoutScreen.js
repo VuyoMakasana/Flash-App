@@ -10,6 +10,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
 import analytics from '../services/analytics';
+import { isStockError, issuesFromError, issueSummary } from '../services/stockIssues';
 
 const TIME_SLOTS = ['ASAP', '10:00 - 12:00', '12:00 - 14:00', '17:00 - 19:00'];
 
@@ -223,6 +224,18 @@ export default function CheckoutScreen() {
     } catch (err) {
       // Handle session expiry gracefully — don't show error, just redirect to login
       if (err.message === 'SESSION_EXPIRED') return;
+      // Cap drop: stock changed since the product list was loaded. Name each
+      // refused item and send the customer to the cart, where those lines are
+      // marked with Remove / Change quantity. Never a generic error.
+      if (isStockError(err)) {
+        const summary = issueSummary(cart, issuesFromError(err)) || err.message;
+        Alert.alert(
+          'Some items changed',
+          `${summary}\n\nRemove them or lower the quantity in your cart, then try again.`,
+          [{ text: 'Review cart', onPress: () => navigation.navigate('Cart') }],
+        );
+        return;
+      }
       Alert.alert('Order Failed', err.message || 'Could not place order. Check your connection.');
     } finally {
       setLoading(false);

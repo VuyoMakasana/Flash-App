@@ -5,6 +5,7 @@ const BaseModel = require('./BaseModel');
 const { randomBytes } = require('crypto');
 const { calculateDistance } = require('../utils/helpers');
 const UserBlock = require('./UserBlock');
+const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
 
 // H-4 FIX: delivery fee used to be picked by the client (matching
 // pickup_mall_id/dropoff_mall_id, both client-supplied with no malls table
@@ -30,11 +31,43 @@ const NEARBY_DELIVERY_RADIUS_KM = 5;
 // app's offline demo products have ids like 'p1').
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Cap drop: errors about specific basket lines carry a code and the lines,
+// so the app can mark the exact cart item and offer to remove it or lower its
+// quantity instead of showing one generic message. `message` keeps the
+// wording older app versions already show.
+class OrderItemsError extends Error {
+  constructor(message, code, items) {
+    super(message);
+    this.code = code;
+    this.items = items;
+  }
+}
+
 // The name is the client's own cart label (the product may not exist), so
 // it's only echoed back, capped in length.
 function itemNoLongerAvailable(item) {
   const name = String(item?.name || 'An item').slice(0, 80);
-  return new Error(`"${name}" is no longer available. Please remove it from your cart.`);
+  return new OrderItemsError(
+    `"${name}" is no longer available. Please remove it from your cart.`,
+    'ITEM_UNAVAILABLE',
+    [{
+      productId: typeof item?.productId === 'string' ? item.productId.slice(0, 64) : null,
+      size: typeof item?.size === 'string' ? item.size.slice(0, 20) : null,
+      reason: 'unavailable',
+    }],
+  );
+}
+
+// One message for every stock problem in the basket. A count is only given
+// when it is LOW_STOCK_THRESHOLD or fewer, the same rule as the product list.
+function outOfStockMessage(issues) {
+  return issues.map((i) => {
+    if (i.reason === 'sold_out') return `${i.name} size ${i.size} is out of stock.`;
+    if (i.available !== undefined) {
+      return `Only ${i.available} left of ${i.name} size ${i.size}. Please lower the quantity.`;
+    }
+    return `There aren't ${i.requested} of ${i.name} size ${i.size} left. Please lower the quantity.`;
+  }).join(' ');
 }
 
 // FI-113 (#94): sizes and stock.
@@ -139,6 +172,9 @@ class Order extends BaseModel {
       const inventoryStoreIds = new Set();
       // Running quantity per sizeless product, for MAX_QUANTITY_SIZELESS.
       const sizelessQuantities = new Map();
+      // Every line that is sold out or short, so the customer sees them all
+      // at once. Nothing is taken: the whole basket is refused (rolled back).
+      const stockIssues = [];
 
       for (const item of items) {
         const rawQty = Number(item.quantity);
@@ -193,11 +229,18 @@ class Order extends BaseModel {
             throw new Error(`"${product.product_name}" isn't available in size ${size.slice(0, 20)}.`);
           }
           const stock     = jsonField(product.stock_by_size, {}) || {};
-          const available = parseInt(stock[size] || 0, 10);
+          const available = Math.max(0, parseInt(stock[size] || 0, 10) || 0);
           if (available < rawQty) {
-            throw new Error(
-              `${product.product_name} size ${size} is out of stock`
-            );
+            const issue = {
+              productId: product.id,
+              name: product.product_name,
+              size,
+              requested: rawQty,
+              reason: available === 0 ? 'sold_out' : 'not_enough',
+            };
+            if (available > 0 && available <= LOW_STOCK_THRESHOLD) issue.available = available;
+            stockIssues.push(issue);
+            continue;
           }
           const newStock = { ...stock, [size]: available - rawQty };
           await client.query(
@@ -224,6 +267,9 @@ class Order extends BaseModel {
           quantity:    qty,
           serverPrice,
         });
+      }
+      if (stockIssues.length) {
+        throw new OrderItemsError(outOfStockMessage(stockIssues), 'OUT_OF_STOCK', stockIssues);
       }
       // ── END PRICE VALIDATION ───────────────────────────────────────────────
 

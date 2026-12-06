@@ -2,6 +2,7 @@ const Inventory = require("../models/Inventory");
 const AdminAction = require("../models/AdminAction");
 const { clearCache } = require("../middleware/cache");
 const { validateProductPrice, validateProductCostPrice } = require("../utils/helpers");
+const { toPublicProduct } = require("../utils/productCatalog");
 const FLASH_STORE_ID = "flash_closet";
 
 class InventoryController {
@@ -9,7 +10,9 @@ class InventoryController {
     const { category, page = 1, limit = 20 } = req.query;
     try {
       const products = await Inventory.getProducts(category, page, limit);
-      res.json({ products, storeId: FLASH_STORE_ID });
+      // Cap drop: photos in order, and per size "in stock" plus a count only
+      // when 3 or fewer are left. Exact stock counts are never returned.
+      res.json({ products: products.map(toPublicProduct), storeId: FLASH_STORE_ID });
     } catch (err) {
       console.error("[Inventory] getProducts error:", err.message);
       res.status(500).json({ error: "Failed to fetch inventory" });
@@ -23,7 +26,7 @@ class InventoryController {
       if (!product) {
         return res.status(404).json({ error: "Product not found" });
       }
-      res.json({ product, storeId: FLASH_STORE_ID });
+      res.json({ product: toPublicProduct(product), storeId: FLASH_STORE_ID });
     } catch (err) {
       console.error("[Inventory] getProduct error:", err.message);
       res.status(500).json({ error: "Failed to fetch product" });

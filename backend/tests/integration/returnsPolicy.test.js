@@ -43,6 +43,13 @@ const d = hasDb ? describe : describe.skip;
 
 const ROLLBACK = path.join(__dirname, '..', '..', 'src', 'db', 'migrations', 'rollback', 'v46_returns_policy.rollback.sql');
 const V46 = 'v46_returns_policy.sql';
+// Migrations after v46. v46's rollback refuses while any of them is recorded
+// (by design), so they are stepped back first, newest first, and re-applied
+// after v46 in order. A new migration adds one line here.
+const LATER = [
+  { version: 'v47', file: 'v47_product_photos.sql' },
+];
+const rollbackFile = (file) => path.join(__dirname, '..', '..', 'src', 'db', 'migrations', 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 // Store and a customer about 1 km apart: the collection fee is R90 (5 km rule).
 const STORE = { lat: -26.1076, lng: 28.0567 };
 const NEAR = { lat: -26.1150, lng: 28.0620 };
@@ -71,6 +78,10 @@ d('PR G2: returns before and after v46 (real database)', () => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      for (const later of [...LATER].reverse()) {
+        const recorded = await client.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]);
+        if (recorded.rows.length) await client.query(fs.readFileSync(rollbackFile(later.file), 'utf8'));
+      }
       await client.query(fs.readFileSync(ROLLBACK, 'utf8'));
       await client.query('COMMIT');
     } catch (err) {
@@ -84,6 +95,7 @@ d('PR G2: returns before and after v46 (real database)', () => {
     const client = await pool.connect();
     try {
       await applyMigrationFile(client, V46);
+      for (const later of LATER) await applyMigrationFile(client, later.file);
     } finally {
       client.release();
     }
@@ -175,6 +187,14 @@ d('PR G2: returns before and after v46 (real database)', () => {
     if (!pool) return;
     // Never leave the shared test database without v46.
     if ((await columnCount().catch(() => 7)) !== 7) await applyV46().catch(() => {});
+    // ...and any later migration a failure left stepped back (v47 needs v46).
+    for (const later of LATER) {
+      const recorded = await pool.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]).catch(() => ({ rows: [1] }));
+      if (!recorded.rows.length) {
+        const client = await pool.connect();
+        try { await applyMigrationFile(client, later.file); } catch (_) { /* reported by the failing test */ } finally { client.release(); }
+      }
+    }
     returnsSchema.resetReturnsSchemaCache();
     const returnOrders = (await pool.query(
       'SELECT id FROM orders WHERE parent_order_id = ANY($1::uuid[])', [orderIds],

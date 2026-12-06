@@ -91,10 +91,26 @@ export const storeApi = {
   // — always used now, even without an image, so the backend's multer
   // middleware sees one consistent content-type for this route.
   addProduct: (formData) => request('/api/store-inventory', { method: 'POST', body: formData }),
-  updateStock: (productId, stockBySize) =>
-    request(`/api/store-inventory/${productId}/stock`, { method: 'PATCH', body: JSON.stringify({ stock_by_size: stockBySize }) }),
+  // expectedStockBySize is the stock map this page last loaded. The backend
+  // refuses (409 STOCK_CHANGED) when the real stock no longer matches it, so a
+  // sale that happened while the owner was typing is never overwritten.
+  updateStock: (productId, stockBySize, expectedStockBySize) =>
+    request(`/api/store-inventory/${productId}/stock`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        stock_by_size: stockBySize,
+        ...(expectedStockBySize ? { expected_stock_by_size: expectedStockBySize } : {}),
+      }),
+    }),
   updateProductImage: (productId, formData) =>
     request(`/api/store-inventory/${productId}/image`, { method: 'PATCH', body: formData }),
+  // Up to 5 photos per product; the first is the cover. addPhoto appends one
+  // (same type/size checks as the cover upload); updatePhotos sends the full
+  // new order, and leaving a photo out removes it.
+  addPhoto: (productId, formData) =>
+    request(`/api/store-inventory/${productId}/photos`, { method: 'POST', body: formData }),
+  updatePhotos: (productId, imageUrls) =>
+    request(`/api/store-inventory/${productId}/photos`, { method: 'PATCH', body: JSON.stringify({ image_urls: imageUrls }) }),
   // JSON, not FormData: the image is its own endpoint, so nothing here is a
   // file. `fields` carries only the keys the owner actually changed — the
   // backend treats an absent key as "leave it alone", so sending the whole
