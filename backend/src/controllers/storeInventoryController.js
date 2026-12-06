@@ -169,8 +169,10 @@ class StoreInventoryController {
       }
 
       // After v47 the cover is also the first entry of the photo list.
-      const photosColumn = imageUrl && (await hasProductPhotosColumn());
-      const result = await db.query(
+      // If v47 was rolled back while "applied" is still cached, the INSERT
+      // fails on the missing column before writing anything: forget the
+      // cached answer and insert without it (the uploaded cover is kept).
+      const insert = (photosColumn) => db.query(
         photosColumn
           ? `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description, image_urls)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`
@@ -187,6 +189,15 @@ class StoreInventoryController {
           ...(photosColumn ? [JSON.stringify([imageUrl])] : []),
         ],
       );
+      const withColumn = Boolean(imageUrl) && (await hasProductPhotosColumn());
+      let result;
+      try {
+        result = await insert(withColumn);
+      } catch (err) {
+        if (!withColumn || err.code !== "42703") throw err;
+        resetInventorySchemaCache();
+        result = await insert(false);
+      }
       const product = result.rows[0];
       // The public customer catalog (GET /api/inventory) caches this same
       // table for 60s — a store-created product/stock change must not be
@@ -230,7 +241,7 @@ class StoreInventoryController {
         const result = await db.query(
           `UPDATE flash_inventory SET image_url = $1, updated_at = NOW()
            WHERE id = $2 AND store_id = $3
-             AND (CASE WHEN $5::boolean THEN image_url IS NULL
+             AND (CASE WHEN $5::boolean THEN (image_url IS NULL OR image_url = '')
                        WHEN $4::text IS NOT NULL THEN image_url IS NOT DISTINCT FROM $4::text
                        ELSE true END)
            RETURNING *`,
@@ -245,7 +256,10 @@ class StoreInventoryController {
         return exists.rows.length ? COVER_CHANGED : null;
       };
       let product;
-      if (await hasProductPhotosColumn({ throwOnError: true })) {
+      // Checked fresh, not from the 60 s cache: during the minute after v47
+      // is applied, a stale "not applied" would write only image_url and
+      // leave the old cover in a gallery another instance already built.
+      if (await hasProductPhotosColumn({ throwOnError: true, fresh: true })) {
         try {
           product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => {
             if (expectedCover && photos[0] !== expectedCover) return COVER_CHANGED;

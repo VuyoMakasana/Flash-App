@@ -20,8 +20,11 @@ const CACHE_MS = 60 * 1000;
 let cached = null;
 let checkedAt = 0;
 
-async function hasProductPhotosColumn({ now = Date.now(), throwOnError = false } = {}) {
-  if (cached !== null && now - checkedAt < CACHE_MS) return cached;
+// `fresh: true` skips the cached answer (still refreshing it). Used by the
+// cover write, which must pick the right write path even in the minute
+// after v47 is applied or rolled back.
+async function hasProductPhotosColumn({ now = Date.now(), throwOnError = false, fresh = false } = {}) {
+  if (!fresh && cached !== null && now - checkedAt < CACHE_MS) return cached;
   try {
     const result = await pool.query(
       `SELECT count(*)::int AS n

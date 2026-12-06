@@ -72,3 +72,10 @@ describe('cap drop review: v47 rolled back while "applied" is still cached', () 
     await expect(Inventory.getProduct('p1')).rejects.toThrow('boom');
   });
 });
+
+test('fresh: true skips the cached answer', async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ n: 0 }] }).mockResolvedValueOnce({ rows: [{ n: 1 }] });
+  expect(await hasProductPhotosColumn()).toBe(false);
+  expect(await hasProductPhotosColumn({ fresh: true })).toBe(true);
+  expect(pool.query).toHaveBeenCalledTimes(2);
+});

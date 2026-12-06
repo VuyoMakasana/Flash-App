@@ -413,3 +413,29 @@ describe('cap drop review 3: the cover expectation holds everywhere', () => {
     expect(s3Service.deletePublicFile).toHaveBeenCalledWith('flash-product-images/p9');
   });
 });
+
+describe('cap drop review 4', () => {
+  test('before v47, a product whose cover is an empty string counts as having no photo', async () => {
+    hasProductPhotosColumn.mockResolvedValue(false);
+    db.query.mockResolvedValueOnce({ rows: [{ id: PRODUCT_ID, image_url: url(9) }] });
+    await C.updateImage(mockReq({ file: jpeg, body: { expected_empty: 'true' } }), mockRes());
+    expect(String(db.query.mock.calls[0][0])).toMatch(/image_url IS NULL OR image_url = ''/);
+  });
+
+  test('the cover write checks the schema fresh, not from the cache', async () => {
+    mockClient({ id: PRODUCT_ID, image_url: url(1), image_urls: [url(1)] });
+    await C.updateImage(mockReq({ file: jpeg }), mockRes());
+    expect(hasProductPhotosColumn).toHaveBeenCalledWith({ throwOnError: true, fresh: true });
+  });
+
+  test('addProduct after a v47 rollback still cached as applied: inserted without image_urls', async () => {
+    db.query
+      .mockRejectedValueOnce(Object.assign(new Error('column "image_urls" does not exist'), { code: '42703' }))
+      .mockResolvedValueOnce({ rows: [{ id: PRODUCT_ID, image_url: url(9) }] });
+    const res = mockRes();
+    await C.addProduct(mockReq({ file: jpeg, body: { product_name: 'FLASH CORE', price: '220', sizes: '["One Size"]', stock_by_size: '{"One Size": 7}' } }), res);
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(String(db.query.mock.calls[0][0])).toMatch(/image_urls/);
+    expect(String(db.query.mock.calls[1][0])).not.toMatch(/image_urls/);
+  });
+});
