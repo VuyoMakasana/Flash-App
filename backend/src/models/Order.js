@@ -463,6 +463,15 @@ class Order extends BaseModel {
              (d.updated_at AT TIME ZONE 'UTC') as driver_location_updated_at,
              EXISTS(SELECT 1 FROM driver_ratings dr WHERE dr.order_id = o.id) as has_rating,
              EXISTS(SELECT 1 FROM return_requests rr WHERE rr.order_id = o.id) as return_requested,
+             -- FI-187: lets the app explain a cancellation. The latest reason
+             -- recorded for this order (e.g. 'payment_not_completed_timeout'),
+             -- and whether a payment arrived that Flash refunds automatically
+             -- (payments.status = 'stray', orderChargeService), e.g. a payment
+             -- made after an unpaid order was cancelled.
+             (SELECT oc.reason FROM order_cancellations oc
+               WHERE oc.order_id = o.id
+               ORDER BY oc.created_at DESC LIMIT 1) as cancellation_reason,
+             EXISTS(SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'stray') as late_payment_refunded,
              json_agg(json_build_object(
                'id', oi.id, 'product_name', oi.product_name, 'size', oi.size,
                'quantity', oi.quantity, 'total_price', oi.total_price
@@ -499,6 +508,12 @@ class Order extends BaseModel {
              d.rating as driver_rating, d.total_deliveries as driver_total_deliveries,
              d.current_lat as driver_lat, d.current_lng as driver_lng,
              EXISTS(SELECT 1 FROM return_requests rr WHERE rr.order_id = o.id) as return_requested,
+             -- FI-187: same two fields as getByIdWithDetails (the Orders list
+             -- opens the order screen with this row, without a fetch).
+             (SELECT oc.reason FROM order_cancellations oc
+               WHERE oc.order_id = o.id
+               ORDER BY oc.created_at DESC LIMIT 1) as cancellation_reason,
+             EXISTS(SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'stray') as late_payment_refunded,
              json_agg(json_build_object(
                'id', oi.id, 'product_id', oi.product_id, 'product_name', oi.product_name,
                'size', oi.size, 'quantity', oi.quantity, 'unit_price', oi.unit_price, 'total_price', oi.total_price

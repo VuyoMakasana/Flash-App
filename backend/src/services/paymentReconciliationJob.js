@@ -1,41 +1,34 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
 const RefundService = require("./refundService");
-const { updateOrderStatus, notifyAdminNewOrderPendingAcceptance } = require("./orderStateMachineService");
-const { applyOrderCharge } = require("./orderChargeService");
+const { updateOrderStatus } = require("./orderStateMachineService");
+const { applyOrderCharge, finishCardPayment } = require("./orderChargeService");
+const { afterUnpaidOrderCancelled } = require("./unpaidOrderCancellation");
+const { UNPAID_ORDER_HOLD_MINUTES } = require("../utils/constants");
 
-// Step 1 (#102): how long an unpaid card order keeps its reserved stock
-// before a definite "not paid" answer from Paystack cancels it.
-const STALE_PAYMENT_MINUTES = 60;
+// Step 1 (#102), FI-187: how long an unpaid card order keeps its reserved
+// stock before a definite "not paid" answer from Paystack cancels it. One
+// setting for both unpaid-order checks (utils/constants.js).
+const STALE_PAYMENT_MINUTES = UNPAID_ORDER_HOLD_MINUTES;
 
-// Moves a just-paid order into store acceptance. Same follow-on steps the
-// job always ran after marking an order paid.
-async function advancePaidOrder(orderId, io) {
+// FI-187: finishes a just-paid order with the SAME steps as the
+// charge.success webhook (orderChargeService.finishCardPayment): 'paid',
+// then 'scheduled_for_morning' when the store is closed (before this, the
+// job always moved it to store acceptance, even at night), otherwise
+// 'pending_store_acceptance' plus the admin alert. Never throws, as before:
+// recover-stuck-paid finishes anything left half done.
+async function advancePaidOrder(orderId, io, userId) {
   try {
-    await updateOrderStatus(orderId, "paid", {
+    await finishCardPayment(orderId, {
+      userId,
+      io,
       actorId: "reconciliation_job",
       actorRole: "system",
-      io,
+      logPrefix: "[Reconciliation]",
     });
-  } catch (_) {}
-
-  // No longer transitions straight to waiting_for_driver / auto-
-  // assigns below -- a paid order now waits for a real store
-  // accept/reject (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0)
-  // before driver matching begins, same as the webhook/cash paths
-  // this job exists to catch missed webhooks for.
-  try {
-    const updated = await updateOrderStatus(orderId, "pending_store_acceptance", {
-      actorId: "reconciliation_job",
-      actorRole: "system",
-      io,
-    });
-    // §2.12 audit — same reasoning as webhookController's own call
-    // site for this exact transition: a new order reaching
-    // pending_store_acceptance previously had zero admin-facing
-    // signal. Best-effort.
-    notifyAdminNewOrderPendingAcceptance(updated, io);
-  } catch (_) {}
+  } catch (err) {
+    console.warn(`[Reconciliation] follow-up after payment failed for order ${orderId}: ${err.message}`);
+  }
 }
 
 // Catches a missed charge.success webhook. Step 1 (#102): a success found
@@ -69,7 +62,7 @@ async function reconcilePendingPayments(io) {
       }, { source: "reconciliation" });
 
       if (applied.outcome === "paid") {
-        await advancePaidOrder(order.id, io);
+        await advancePaidOrder(order.id, io, applied.userId || order.user_id);
       }
     } catch (err) {
       console.warn(`[Reconciliation] orderId=${order.id} failed: ${err.message}`);
@@ -79,7 +72,13 @@ async function reconcilePendingPayments(io) {
 
 // Step 1 (#102), founder rule: an unpaid card order is cancelled only on a
 // DEFINITE answer from Paystack that it wasn't paid ('failed', 'abandoned',
-// 'reversed'), and only after STALE_PAYMENT_MINUTES. No answer, a network
+// 'reversed'), and only after STALE_PAYMENT_MINUTES (30 since FI-187).
+// 'reversed' cancels too (founder, 2026-12-07): the customer already has the
+// money back, and ignoring it would hold the stock for ever. Only UNPAID
+// orders are ever looked at (payment_status 'pending' or 'failed', checked
+// again under the lock), so a 'reversed' on a paid order can never cancel it
+// here. A 'success' is left to reconcilePendingPayments, which runs just
+// before this in the same cron and records it the webhook's way. No answer, a network
 // error or an in-flight status never cancels anything; the order is looked
 // at again on the next run. Cancelling goes through updateOrderStatus, which
 // restocks the items exactly once (charge.failed no longer restocks).
@@ -151,13 +150,7 @@ async function cancelStalePendingPayments(io, { staleMinutes = STALE_PAYMENT_MIN
         console.log(
           `[Reconciliation] Cancelled unpaid order ${order.id} (Paystack: ${tx.status}); items restocked`,
         );
-        if (io) {
-          io.to(`user:${order.user_id}`).emit("order_update", {
-            orderId: order.id,
-            status: "cancelled",
-            message: "Your order was cancelled because the payment wasn't completed. You haven't been charged.",
-          });
-        }
+        afterUnpaidOrderCancelled({ orderId: order.id, userId: order.user_id, io });
       }
     } catch (err) {
       console.warn(`[Reconciliation] stale payment check failed for order ${order.id}: ${err.message}`);

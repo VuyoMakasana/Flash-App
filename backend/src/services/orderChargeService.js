@@ -179,6 +179,17 @@ async function applyOrderCharge(charge, context = {}) {
           })],
       );
       await client.query('COMMIT');
+      // FI-187: the webhook and the reconciliation job can see the same
+      // success at the same moment. Both pass the "already recorded?" check
+      // above before either holds the order lock; the second then finds the
+      // order paid and lands here, but its INSERT hits the first one's row
+      // for this exact Paystack transaction and inserts nothing. That is the
+      // same charge, already recorded, not a second payment: no stray alert
+      // and no refund. (With no transaction id there is nothing to conflict
+      // on, so a row is always inserted and this never applies.)
+      if (transactionId && !inserted.rows.length) {
+        return { outcome: 'duplicate' };
+      }
       result = { outcome: 'stray', reason: strayReason, paymentId: inserted.rows[0]?.id || null, userId: order.user_id };
     }
   } catch (err) {
@@ -228,4 +239,76 @@ async function applyOrderCharge(charge, context = {}) {
   return result;
 }
 
-module.exports = { applyOrderCharge, referenceBelongsToOrder, STRAY_REASONS };
+/**
+ * FI-187: the steps after a card payment is recorded as 'paid' (outcome
+ * 'paid' above). Moved here unchanged from webhookController.handleChargeSuccess
+ * so the webhook and the reconciliation job (a missed webhook) finish a paid
+ * order the same way: -> 'paid', then 'scheduled_for_morning' when the store
+ * is closed, otherwise 'pending_store_acceptance' plus the admin alert, and
+ * the customer's payment_confirmed socket events.
+ *
+ * Each status change is best effort, exactly as in the webhook: a failure is
+ * logged and the next step still runs (recover-stuck-paid finishes it later).
+ * Only the scheduled_for UPDATE can throw, as before.
+ *
+ * The state machine and operating hours are looked up when called, not at
+ * load time: orderStateMachineService is required by modules this file's
+ * callers load, and tests replace both modules.
+ *
+ * @param {string} orderId
+ * @param {object} opts { userId, io, actorId, actorRole, logPrefix }
+ * @returns {Promise<{ scheduled: boolean, openAt?: Date }>}
+ */
+async function finishCardPayment(orderId, {
+  userId, io = null, actorId, actorRole, logPrefix = '[Webhook]',
+} = {}) {
+  const { updateOrderStatus, notifyAdminNewOrderPendingAcceptance } = require('./orderStateMachineService');
+  const { isClosedNow, getNextOpenTime } = require('./operatingHoursService');
+
+  try {
+    await updateOrderStatus(orderId, 'paid', { actorId, actorRole, io });
+  } catch (transitionErr) {
+    console.warn(`${logPrefix} paid transition skipped:`, transitionErr.message);
+  }
+
+  if (isClosedNow()) {
+    const openAt = getNextOpenTime();
+    await pool.query(
+      `UPDATE orders SET scheduled_for = $1, updated_at = NOW() WHERE id = $2`,
+      [openAt, orderId],
+    );
+    try {
+      await updateOrderStatus(orderId, 'scheduled_for_morning', { actorId, actorRole, io });
+    } catch (e) {
+      console.warn(`${logPrefix} scheduled_for_morning transition skipped:`, e.message);
+    }
+    if (io) {
+      io.to(`user:${userId}`).emit('payment_confirmed', { orderId, scheduled: true, openAt });
+      io.to(`user:${userId}`).emit('order_scheduled', {
+        orderId,
+        openAt:  openAt.toISOString(),
+        message: `Flash opens at 07:00. Your order will be assigned to a driver then.`,
+      });
+    }
+    console.log(`${logPrefix} Card order ${orderId} scheduled for morning — outside operating hours`);
+    return { scheduled: true, openAt };
+  }
+
+  // A paid order waits for a real store accept/reject
+  // (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0) before driver matching.
+  try {
+    const updated = await updateOrderStatus(orderId, 'pending_store_acceptance', { actorId, actorRole, io });
+    // §2.12 audit: a new order reaching pending_store_acceptance alerts
+    // admins. Best effort.
+    notifyAdminNewOrderPendingAcceptance(updated, io);
+  } catch (transitionErr) {
+    console.warn(`${logPrefix} pending_store_acceptance transition skipped:`, transitionErr.message);
+  }
+
+  if (io) {
+    io.to(`user:${userId}`).emit('payment_confirmed', { orderId });
+  }
+  return { scheduled: false };
+}
+
+module.exports = { applyOrderCharge, finishCardPayment, referenceBelongsToOrder, STRAY_REASONS };

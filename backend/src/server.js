@@ -752,7 +752,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     }
   });
 
-  // PAYMENT-NEVER-INITIATED AUTO-CANCEL: Runs every 15 minutes.
+  // PAYMENT-NEVER-INITIATED AUTO-CANCEL: Runs every 5 minutes (FI-187: 30-minute hold).
   // §2.10 audit (stuck-order state machine) — a customer who abandons
   // checkout before ever calling initializePayment leaves that order, and
   // the real flash_inventory stock Order.create() already decremented for
@@ -761,7 +761,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // the real logic and reasoning — kept there, not here, so it's
   // independently unit-testable like paymentReconciliationJob.js's
   // functions already are.
-  job("cancel-payment-never-initiated", "*/15 * * * *", async () => {
+  job("cancel-payment-never-initiated", "*/5 * * * *", async () => {
     try {
       const { cancelAbandonedPaymentPendingOrders } = require('./services/orderStateMachineService');
       await cancelAbandonedPaymentPendingOrders({ io: _io });

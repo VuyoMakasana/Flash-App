@@ -13,7 +13,16 @@ const REQUIRED_DRIVER_DOCS = [
   "vehicle_registration",
 ];
 
+// FI-187 (founder decision, 2026-12-07): how long an unpaid order keeps the
+// stock it reserved at checkout, counted from its last payment attempt
+// (orders.updated_at). Used by both unpaid-order checks:
+//   - payment never started: orderStateMachineService.cancelAbandonedPaymentPendingOrders
+//   - payment started:       paymentReconciliationJob.cancelStalePendingPayments
+// Both crons run every 5 minutes, so the real hold is 30 to 35 minutes.
+const UNPAID_ORDER_HOLD_MINUTES = 30;
+
 module.exports = {
   PLANS,
   REQUIRED_DRIVER_DOCS,
+  UNPAID_ORDER_HOLD_MINUTES,
 };

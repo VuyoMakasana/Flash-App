@@ -14,6 +14,8 @@ const pool        = require('../config/database');
 const DriverWallet = require('../models/DriverWallet');
 const Order        = require('../models/Order');
 const { computeStoreCommission } = require('./commissionService');
+const { UNPAID_ORDER_HOLD_MINUTES } = require('../utils/constants');
+const { afterUnpaidOrderCancelled } = require('./unpaidOrderCancellation');
 
 // pending_store_acceptance / preparing: the store-facing accept/reject/
 // preparing gate (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0). A paid order
@@ -739,9 +741,16 @@ async function markReadyForPickup(orderId, context = {}) {
 // explicitly excludes this one (its own paystack_reference IS NOT NULL
 // guard). No refund is needed or attempted — payment_status never reached
 // 'paid' here, so there is genuinely nothing to refund.
+//
+// FI-187: 30 minutes since the last payment attempt (UNPAID_ORDER_HOLD_MINUTES,
+// cron every 5 minutes), and each order is re-checked under its row lock
+// before cancelling. Without the re-check, a customer who pressed Pay and
+// paid between this scan and the cancel could have a PAID order cancelled
+// and restocked here (the webhook records payment_status = 'paid' before it
+// moves the status on), with nothing on this path refunding them.
 async function cancelAbandonedPaymentPendingOrders(context = {}) {
   const io = context.io;
-  const thresholdMinutes = context.thresholdMinutes ?? 60;
+  const thresholdMinutes = context.thresholdMinutes ?? UNPAID_ORDER_HOLD_MINUTES;
 
   const result = await pool.query(
     `SELECT id, user_id FROM orders
@@ -755,31 +764,41 @@ async function cancelAbandonedPaymentPendingOrders(context = {}) {
   for (const order of result.rows) {
     try {
       const client = await pool.connect();
+      let stillAbandoned = false;
       try {
         await client.query('BEGIN');
-        await client.query(
-          `INSERT INTO order_cancellations (order_id, cancelled_by_role, reason, refund_mode)
-           VALUES ($1, 'system', 'payment_never_initiated_timeout', 'full_refund')`,
-          [order.id],
-        );
-        await updateOrderStatus(order.id, 'cancelled', {
-          actorId: 'system', actorRole: 'system', io, externalClient: client,
-        });
-        await client.query('COMMIT');
+        // Still unpaid, still no payment started? A reference means the
+        // customer pressed Pay since the scan (the payment-started check
+        // handles it from now on); 'paid' means the money is already
+        // recorded. Either way, leave it.
+        const fresh = await client.query(`SELECT * FROM orders WHERE id = $1 FOR UPDATE`, [order.id]);
+        const row = fresh.rows[0];
+        stillAbandoned = Boolean(row)
+          && row.status === 'payment_pending'
+          && !row.paystack_reference
+          && row.payment_status !== 'paid';
+        if (!stillAbandoned) {
+          await client.query('ROLLBACK');
+        } else {
+          await client.query(
+            `INSERT INTO order_cancellations (order_id, cancelled_by_role, reason, refund_mode)
+             VALUES ($1, 'system', 'payment_never_initiated_timeout', 'full_refund')`,
+            [order.id],
+          );
+          await updateOrderStatus(order.id, 'cancelled', {
+            actorId: 'system', actorRole: 'system', io, externalClient: client,
+          });
+          await client.query('COMMIT');
+        }
       } catch (err) {
         await client.query('ROLLBACK');
         throw err;
       } finally {
         client.release();
       }
+      if (!stillAbandoned) continue;
 
-      if (io) {
-        io.to(`user:${order.user_id}`).emit('order_update', {
-          orderId: order.id,
-          status: 'cancelled',
-          message: 'Your order was cancelled because payment was never completed.',
-        });
-      }
+      afterUnpaidOrderCancelled({ orderId: order.id, userId: order.user_id, io });
       console.log(`[OrderStateMachine] Auto-cancelled abandoned payment_pending order ${order.id}`);
       cancelled += 1;
     } catch (orderErr) {

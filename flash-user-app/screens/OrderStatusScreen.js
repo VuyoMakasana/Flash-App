@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import api from '../services/api';
 import Skeleton from '../components/Skeleton';
+import { cancelledOrderText } from '../services/orderCancellation';
 
 // FIX 4: Align status steps with backend state machine values
 const STEPS = [
@@ -93,8 +94,10 @@ export default function OrderStatusScreen() {
   // confirmed as soon as webhook finalization is complete.
   useEffect(() => {
     const id = order?.id || orderId;
-    const isPendingPayment =
-      order?.payment_status === 'pending' || order?.status === 'payment_pending';
+    // FI-187: an unpaid order cancelled for running out of time keeps
+    // payment_status 'pending'; a cancelled order has nothing left to wait for.
+    const isPendingPayment = order?.status !== 'cancelled'
+      && (order?.payment_status === 'pending' || order?.status === 'payment_pending');
 
     if (!id || !isPendingPayment) return;
 
@@ -245,8 +248,8 @@ export default function OrderStatusScreen() {
             <Ionicons name="close-circle" size={16} color="#ef4444" />
             <View style={{ flex: 1 }}>
               <Text style={styles.cancelledTitle}>Order Cancelled</Text>
-              <Text style={styles.cancelledBody}>
-                This order was cancelled. If you were charged, your refund will follow the policy in our Terms & Conditions.
+              <Text style={styles.cancelledBody} testID="order-cancelled-text">
+                {cancelledOrderText(order)}
               </Text>
             </View>
           </View>
