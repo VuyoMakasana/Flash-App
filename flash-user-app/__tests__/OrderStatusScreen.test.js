@@ -90,3 +90,18 @@ test('opened with no order and no id: "Order not found", no retry button', () =>
   expect(screen.getByText('Order not found')).toBeTruthy();
   expect(screen.queryByTestId('order-retry')).toBeNull();
 });
+
+test('UI skeletons PR: while the order loads, a placeholder of the status card, no spinner', async () => {
+  mockParams = { orderId: 'order-123' };
+  let finish;
+  api.orders.getOrder.mockReturnValueOnce(new Promise(r => { finish = r; }));
+
+  render(<OrderStatusScreen />);
+
+  expect(screen.getByTestId('order-status-loading')).toBeTruthy();
+  expect(screen.queryByText('We couldn’t load your order')).toBeNull();
+
+  finish({ order: { id: 'order-123', order_number: 'FL-3003', total: '10.00', status: 'paid', payment_status: 'paid' } });
+  expect(await screen.findByText('Order #FL-3003', undefined, WAIT)).toBeTruthy();
+  expect(screen.queryByTestId('order-status-loading')).toBeNull();
+});

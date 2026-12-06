@@ -3,6 +3,7 @@ import { View, Text, ScrollView, Pressable, StyleSheet, Alert, ActivityIndicator
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import api from '../services/api';
+import Skeleton from '../components/Skeleton';
 
 // FIX 4: Align status steps with backend state machine values
 const STEPS = [
@@ -178,7 +179,26 @@ export default function OrderStatusScreen() {
   };
 
   if (loading) {
-    return <View style={styles.center}><ActivityIndicator size="large" color="#0a0a0a" /></View>;
+    // Same card as the loaded screen: order number, total, then the steps.
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={styles.content} testID="order-status-loading">
+        <View style={styles.card}>
+          <Skeleton width={150} height={18} radius={6} />
+          <Skeleton width={120} height={34} radius={8} />
+          <View style={styles.steps}>
+            {STEPS.map((step, idx) => (
+              <View key={step.key} style={styles.stepRow}>
+                <View style={styles.stepLeft}>
+                  <Skeleton width={28} height={28} radius={14} />
+                  {idx < STEPS.length - 1 && <View style={styles.stepLine} />}
+                </View>
+                <Skeleton width={110} height={16} radius={6} style={{ marginTop: 6 }} />
+              </View>
+            ))}
+          </View>
+        </View>
+      </ScrollView>
+    );
   }
 
   if (!order) {

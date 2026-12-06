@@ -18,6 +18,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
 import driverApi, { BASE_URL } from '../../services/api';
 import analytics from '../../services/analytics';
+import Skeleton from '../../components/Skeleton';
 import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
@@ -101,6 +102,29 @@ function openNavigation(lat, lng) {
       Alert.alert('Maps unavailable', 'Could not open Google Maps on this device.');
     });
   }
+}
+
+// Placeholders shown while the dashboard's first load runs, with the same
+// card sizes as the real stat cards and available-order cards.
+function StatCardSkeleton() {
+  return (
+    <View style={styles.statCard}>
+      <Skeleton width={70} height={22} radius={6} />
+      <Skeleton width={44} height={13} radius={6} style={{ marginTop: 6 }} />
+    </View>
+  );
+}
+
+function OrderCardSkeleton() {
+  return (
+    <View style={styles.orderCard}>
+      <Skeleton width="40%" height={17} radius={6} />
+      <Skeleton width="85%" height={16} radius={6} />
+      <Skeleton width="75%" height={16} radius={6} />
+      <Skeleton width="35%" height={18} radius={6} />
+      <Skeleton width="100%" height={46} radius={12} />
+    </View>
+  );
 }
 
 export default function DriverDashboard() {
@@ -463,10 +487,41 @@ export default function DriverDashboard() {
   };
 
   if (loading) {
+    // Placeholders in the dashboard's own layout instead of a spinner. As
+    // before, nothing is tappable until the first load settles (no toggle,
+    // order or trust-request actions, logout or pull to refresh), so a late
+    // startup response can't overwrite something the driver did meanwhile.
     return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#f59e0b" />
-        <Text style={styles.loadingText}>Loading dashboard...</Text>
+      <View style={styles.container} testID="dashboard-loading">
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
+            <Skeleton width={110} height={16} radius={6} style={{ marginTop: 2 }} />
+          </View>
+        </View>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={{ flex: 1, gap: 4 }}>
+              <Skeleton width="55%" height={19} radius={6} />
+              <Skeleton width="40%" height={15} radius={6} />
+            </View>
+            <Skeleton width={51} height={31} radius={16} />
+          </View>
+        </View>
+        <View style={styles.statsRow}>
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </View>
+        <View style={styles.statsRow}>
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </View>
+        <View style={styles.section}>
+          <Skeleton width={150} height={19} radius={6} style={{ marginBottom: 10 }} />
+          <OrderCardSkeleton />
+          <OrderCardSkeleton />
+        </View>
       </View>
     );
   }
@@ -905,8 +960,6 @@ export default function DriverDashboard() {
 const styles = StyleSheet.create({
   container:          { flex: 1, backgroundColor: '#0a0a0a' },
   content:            { paddingBottom: 40 },
-  loadingContainer:   { flex: 1, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center', gap: 12 },
-  loadingText:        { color: '#9ca3af', fontSize: 14 },
   header:             { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, paddingTop: 60 },
   greeting:           { color: '#fff', fontSize: 22, fontWeight: '700' },
   subGreeting:        { color: '#9ca3af', fontSize: 13, marginTop: 2 },

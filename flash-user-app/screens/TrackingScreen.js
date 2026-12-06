@@ -9,6 +9,7 @@ import { io } from 'socket.io-client';
 import * as Location from 'expo-location';
 import api, { BASE_URL, getToken } from '../services/api';
 import analytics from '../services/analytics';
+import Skeleton from '../components/Skeleton';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 
 // FIX 4: Align tracking labels with backend state machine values
@@ -61,6 +62,9 @@ export default function TrackingScreen() {
   const [driver, setDriver]                 = useState(null);
   const [driverLocation, setDriverLocation] = useState(null);
   const [loading, setLoading]               = useState(true);
+  // True until the first order fetch answers: the driver card area shows a
+  // placeholder of the card instead of "Finding a driver nearby...".
+  const [orderLoading, setOrderLoading]     = useState(!!orderId);
   const [socketConnected, setSocketConnected] = useState(false);
   // Critical-flow/edge-case audit §2.2 — real freshness tracking for the
   // driver's location, not just the marker position.
@@ -180,6 +184,8 @@ export default function TrackingScreen() {
         }
       } catch (_) {
         // Socket fallback will still keep tracking live updates.
+      } finally {
+        setOrderLoading(false);
       }
     };
 
@@ -491,6 +497,16 @@ export default function TrackingScreen() {
             <Pressable style={[styles.iconActionBtn, { backgroundColor: '#0a0a0a' }]} onPress={handleMessage}>
               <Ionicons name="chatbubble-ellipses" size={16} color="#fff" />
             </Pressable>
+          </View>
+        ) : orderLoading ? (
+          <View style={styles.driverCard} testID="driver-card-skeleton">
+            <Skeleton width={46} height={46} radius={14} />
+            <View style={{ flex: 1, gap: 6 }}>
+              <Skeleton width="55%" height={16} radius={6} />
+              <Skeleton width="75%" height={13} radius={6} />
+            </View>
+            <Skeleton width={40} height={40} radius={12} />
+            <Skeleton width={40} height={40} radius={12} />
           </View>
         ) : loading ? (
           <View style={styles.waitingCard}>
