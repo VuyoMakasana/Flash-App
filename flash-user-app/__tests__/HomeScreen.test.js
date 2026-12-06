@@ -115,3 +115,12 @@ test('pull to refresh reloads quietly and keeps the products on screen', async (
   expect(mockFlash.reloadProducts).toHaveBeenCalledWith({ quiet: true });
   expect(screen.getByText('Velvet Tee')).toBeTruthy();
 });
+
+test('cap drop: a sold-out product stays on Home, marked "Sold out" on its photo', () => {
+  mockFlash = flash({ products: [{ ...PRODUCTS[0], soldOut: true }, PRODUCTS[1]] });
+  render(<HomeScreen />);
+
+  expect(screen.getByText('Velvet Tee')).toBeTruthy();
+  expect(screen.getByTestId('sold-out-a')).toBeTruthy();
+  expect(screen.queryByTestId('sold-out-b')).toBeNull();
+});

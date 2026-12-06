@@ -20,6 +20,23 @@ const {
   notifyOrderStatusChange,
 } = require('../services/orderStateMachineService');
 const RefundService = require('../services/refundService');
+const { clearCache } = require('../middleware/cache');
+
+// Cap drop: refreshing the cached product list is best effort and never
+// delays the checkout answer (a slow or reconnecting Redis must not hold the
+// response after the order has committed). A refusal changes no stock, so
+// refusals refresh the list at most once every 10 s: any customer can cause
+// one, and each refresh scans Redis keys and evicts every catalog entry.
+const INVENTORY_CACHE = 'cache:*/inventory*';
+const REFUSAL_REFRESH_MS = 10_000;
+let lastRefusalRefresh = 0;
+function refreshInventoryCache({ refusal = false, now = Date.now() } = {}) {
+  if (refusal) {
+    if (now - lastRefusalRefresh < REFUSAL_REFRESH_MS) return;
+    lastRefusalRefresh = now;
+  }
+  Promise.resolve(clearCache(INVENTORY_CACHE)).catch(() => {});
+}
 const s3Service = require('../services/s3Service');
 const { isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, FLASH_STORE_LOCATION } = require('../utils/geoBoundary');
 
@@ -137,8 +154,19 @@ class OrderController {
         dropoff_lng,
       });
 
+      // Cap drop: the product list is cached for 60s; a sale changes what it
+      // should say ("Only 2 left", "Sold out"), so it is refreshed now.
+      refreshInventoryCache();
       res.status(201).json({ order, orderNumber: order.order_number });
     } catch (err) {
+      // Cap drop: stock and availability problems name the basket lines
+      // (code + items), so the app can mark each one. Checkout's answer
+      // always wins over the cached list, and the list is refreshed so the
+      // app's next look at it agrees.
+      if (err.code === 'OUT_OF_STOCK' || err.code === 'ITEM_UNAVAILABLE') {
+        refreshInventoryCache({ refusal: true });
+        return res.status(400).json({ error: err.message, code: err.code, items: err.items });
+      }
       // Price validation and stock errors are client mistakes — return 400.
       // Everything else is an unexpected server fault — return 500.
       if (isClientError(err.message)) {

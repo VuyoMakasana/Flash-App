@@ -2,7 +2,17 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { storeApi } from '../services/api';
 import PortalLayout from '../components/PortalLayout';
 
-const SIZE_OPTIONS = ['XS', 'S', 'M', 'L', 'XL'];
+// 'One Size' is for one-size items such as caps; the customer app shows it as
+// "One size · Adjustable" and selects it automatically.
+const SIZE_OPTIONS = ['XS', 'S', 'M', 'L', 'XL', 'One Size'];
+const MAX_PHOTOS = 5;
+
+// Photos in order, cover first. `images` comes from the backend; before v47 is
+// applied it is just the cover, and very old rows may only have image_url.
+function photosOf(product) {
+  if (Array.isArray(product.images)) return product.images;
+  return product.image_url ? [product.image_url] : [];
+}
 
 export default function InventoryPage() {
   const [products, setProducts] = useState([]);
@@ -56,32 +66,80 @@ export default function InventoryPage() {
   async function handleStockChange(productId, size, newCount) {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
-    const updatedStock = { ...(product.stock_by_size || {}), [size]: newCount };
+    const seen = product.stock_by_size || {};
+    const updatedStock = { ...seen, [size]: newCount };
     setActioningId(productId);
     setError(null);
     try {
-      await storeApi.updateStock(productId, updatedStock);
+      // `seen` is what this page loaded. If a customer bought one (or another
+      // tab edited stock) since then, the backend refuses with 409 instead of
+      // silently overwriting the sale.
+      await storeApi.updateStock(productId, updatedStock, seen);
       await loadProducts();
     } catch (err) {
-      setError(err.message || 'Failed to update stock.');
+      if (err.status === 409 && err.code === 'STOCK_CHANGED') {
+        // Reload first: loadProducts clears the error banner when it starts.
+        await loadProducts();
+        setError('Stock changed, reload: the latest numbers are now shown. Please enter your change again.');
+      } else {
+        setError(err.message || 'Failed to update stock.');
+      }
     } finally {
       setActioningId(null);
     }
   }
 
-  async function handleImageChange(productId, file) {
+  // Every photo change reloads the list afterwards, so the order shown is
+  // always the order the backend stored. A 409 means the photos changed in
+  // another tab (or v47 is not applied yet); the reload shows the truth.
+  async function runPhotoAction(productId, action, fallbackMessage) {
     setActioningId(productId);
     setError(null);
     try {
-      const formData = new FormData();
-      formData.append('image', file);
-      await storeApi.updateProductImage(productId, formData);
+      await action();
       await loadProducts();
     } catch (err) {
-      setError(err.message || 'Failed to update image.');
+      // Reload first: loadProducts clears the error banner when it starts.
+      if (err.status === 409) await loadProducts();
+      setError(err.message || fallbackMessage);
     } finally {
       setActioningId(null);
     }
+  }
+
+  function handleAddPhoto(productId, file) {
+    const product = products.find((p) => p.id === productId);
+    const formData = new FormData();
+    formData.append('image', file);
+    // The first photo goes through the cover endpoint, which works whether or
+    // not v47 is applied; later photos are appended. The first one says the
+    // page saw no photo, so it can't replace one another tab just added.
+    const first = !product || photosOf(product).length === 0;
+    if (first) formData.append('expected_empty', 'true');
+    return runPhotoAction(
+      productId,
+      () => (first ? storeApi.updateProductImage(productId, formData) : storeApi.addPhoto(productId, formData)),
+      'Failed to add photo.',
+    );
+  }
+
+  function handleReorderPhotos(productId, imageUrls) {
+    const product = products.find((p) => p.id === productId);
+    const seen = product ? photosOf(product) : undefined;
+    return runPhotoAction(productId, () => storeApi.updatePhotos(productId, imageUrls, seen), 'Failed to update photos.');
+  }
+
+  // Replaces the cover in place (the cover endpoint works whether or not v47
+  // is applied, so the cover can always be changed).
+  function handleReplaceCover(productId, file) {
+    const product = products.find((p) => p.id === productId);
+    const formData = new FormData();
+    formData.append('image', file);
+    // The cover the owner saw: if another tab changed it meanwhile, the
+    // backend refuses (409) instead of replacing a different photo.
+    const cover = product ? photosOf(product)[0] : null;
+    if (cover) formData.append('expected_cover', cover);
+    return runPhotoAction(productId, () => storeApi.updateProductImage(productId, formData), 'Failed to update image.');
   }
 
   async function handleDeactivate(productId) {
@@ -167,7 +225,9 @@ export default function InventoryPage() {
                   actioning={actioningId === product.id}
                   editing={editingId === product.id}
                   onStockChange={handleStockChange}
-                  onImageChange={handleImageChange}
+                  onAddPhoto={handleAddPhoto}
+                  onReorderPhotos={handleReorderPhotos}
+                  onReplaceCover={handleReplaceCover}
                   onDeactivate={handleDeactivate}
                   onEditToggle={() => setEditingId(editingId === product.id ? null : product.id)}
                   onEditSubmit={handleEdit}
@@ -197,22 +257,18 @@ export default function InventoryPage() {
 }
 
 function ProductRow({
-  product, actioning, onStockChange, onImageChange, onDeactivate, readOnly,
+  product, actioning, onStockChange, onAddPhoto, onReorderPhotos, onReplaceCover, onDeactivate, readOnly,
   editing, onEditToggle, onEditSubmit, onReactivate,
 }) {
   const stock = product.stock_by_size || {};
-  const fileInputRef = useRef(null);
-
-  function handleFileSelected(e) {
-    const file = e.target.files?.[0];
-    if (file) onImageChange(product.id, file);
-    e.target.value = '';
-  }
+  const photos = photosOf(product);
+  const cover = photos[0];
+  const [managingPhotos, setManagingPhotos] = useState(false);
 
   return (
     <div className="product-row">
-      {product.image_url ? (
-        <img src={product.image_url} alt={product.product_name} className="product-thumb" />
+      {cover ? (
+        <img src={cover} alt={product.product_name} className="product-thumb" />
       ) : (
         <div className="product-thumb product-thumb-empty">No image</div>
       )}
@@ -242,18 +298,11 @@ function ProductRow({
       {!readOnly && (
         actioning ? <span>Working…</span> : (
           <div className="product-row-actions">
-            <input
-              type="file"
-              accept="image/jpeg,image/png"
-              ref={fileInputRef}
-              style={{ display: 'none' }}
-              onChange={handleFileSelected}
-            />
             <button className="btn-secondary" onClick={onEditToggle}>
               {editing ? 'Cancel' : 'Edit Details'}
             </button>
-            <button className="btn-secondary" onClick={() => fileInputRef.current?.click()}>
-              {product.image_url ? 'Change Image' : 'Add Image'}
+            <button className="btn-secondary" onClick={() => setManagingPhotos((v) => !v)}>
+              {managingPhotos ? 'Done' : `Photos (${photos.length}/${MAX_PHOTOS})`}
             </button>
             <button className="btn-deactivate" onClick={() => onDeactivate(product.id)}>Deactivate</button>
           </div>
@@ -271,6 +320,114 @@ function ProductRow({
       {editing && !actioning && (
         <EditProductForm product={product} onSubmit={onEditSubmit} />
       )}
+      {managingPhotos && !readOnly && (
+        <PhotoManager
+          product={product}
+          photos={photos}
+          busy={actioning}
+          onAdd={(file) => onAddPhoto(product.id, file)}
+          onReorder={(urls) => onReorderPhotos(product.id, urls)}
+          onReplaceCover={(file) => onReplaceCover(product.id, file)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Up to MAX_PHOTOS photos; the first is the cover customers see on Home.
+// Every change sends the whole new order, and a removed photo is simply left
+// out. The backend only accepts photos the product already has.
+function PhotoManager({ product, photos, busy, onAdd, onReorder, onReplaceCover }) {
+  const fileInputRef = useRef(null);
+  const coverInputRef = useRef(null);
+  const full = photos.length >= MAX_PHOTOS;
+
+  function move(index, delta) {
+    const next = [...photos];
+    const [item] = next.splice(index, 1);
+    next.splice(index + delta, 0, item);
+    onReorder(next);
+  }
+
+  function handleFileSelected(e) {
+    const file = e.target.files?.[0];
+    if (file) onAdd(file);
+    e.target.value = '';
+  }
+
+  function handleCoverSelected(e) {
+    const file = e.target.files?.[0];
+    if (file) onReplaceCover(file);
+    e.target.value = '';
+  }
+
+  return (
+    <div className="photo-manager" aria-label={`Photos of ${product.product_name}`}>
+      <ol className="photo-list">
+        {photos.map((url, i) => (
+          <li key={url} className="photo-item">
+            <img src={url} alt={`${product.product_name} photo ${i + 1}`} className="photo-thumb" />
+            {i === 0 && <span className="photo-cover-badge">Cover</span>}
+            <div className="photo-item-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy || i === 0}
+                aria-label={`Move photo ${i + 1} left`}
+                onClick={() => move(i, -1)}
+              >←</button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy || i === photos.length - 1}
+                aria-label={`Move photo ${i + 1} right`}
+                onClick={() => move(i, 1)}
+              >→</button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                aria-label={`Remove photo ${i + 1}`}
+                onClick={() => onReorder(photos.filter((_, j) => j !== i))}
+              >Remove</button>
+              {i === 0 && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  aria-label="Replace cover photo"
+                  onClick={() => coverInputRef.current?.click()}
+                >Replace</button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+      <input
+        type="file"
+        accept="image/jpeg,image/png"
+        ref={fileInputRef}
+        style={{ display: 'none' }}
+        data-testid={`photo-input-${product.id}`}
+        onChange={handleFileSelected}
+      />
+      <input
+        type="file"
+        accept="image/jpeg,image/png"
+        ref={coverInputRef}
+        style={{ display: 'none' }}
+        data-testid={`cover-input-${product.id}`}
+        onChange={handleCoverSelected}
+      />
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={busy || full}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        {full ? `${MAX_PHOTOS} photos (the most allowed)` : 'Add photo'}
+      </button>
+      <p className="photo-hint">The first photo is the cover. JPG or PNG, up to 5 photos.</p>
     </div>
   );
 }

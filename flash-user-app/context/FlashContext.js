@@ -20,6 +20,9 @@ import Constants from 'expo-constants';
 import api, { saveTokens, clearTokens } from '../services/api';
 import analytics from '../services/analytics';
 import { fetchProducts } from '../services/products';
+import {
+  isStockError, issuesFromError, issuesAfterQuantityChange, issuesForCart, issueKey,
+} from '../services/stockIssues';
 
 const FlashContext = createContext(null);
 
@@ -41,6 +44,9 @@ export const FlashProvider = ({ children }) => {
   const [token, setToken]               = useState(null);
   const [user, setUser]                 = useState(null);
   const [cart, setCart]                 = useState([]);
+  // Cap drop: cart lines the server last refused at checkout (sold out, not
+  // enough left, no longer available), keyed by product + size.
+  const [stockIssues, setStockIssues]   = useState({});
   const [orders, setOrders]             = useState([]);
   const [subscription, setSubscription] = useState('payg');
   const [hydrated, setHydrated]         = useState(false);
@@ -280,6 +286,7 @@ export const FlashProvider = ({ children }) => {
   }, []);
 
   const updateCartQuantity = useCallback((productId, size, quantity) => {
+    setStockIssues(prev => issuesAfterQuantityChange(prev, productId, size, Math.max(1, quantity)));
     setCart(prev =>
       prev.map(i => i.productId === productId && i.size === size
         ? { ...i, quantity: Math.max(1, quantity) }
@@ -289,10 +296,21 @@ export const FlashProvider = ({ children }) => {
   }, []);
 
   const removeCartItem = useCallback((productId, size) => {
+    // The mark goes with the line, so re-adding it later starts clean.
+    setStockIssues(prev => {
+      const key = issueKey(productId, size);
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setCart(prev => prev.filter(i => !(i.productId === productId && i.size === size)));
   }, []);
 
-  const clearCart = useCallback(() => setCart([]), []);
+  const clearCart = useCallback(() => {
+    setStockIssues({});
+    setCart([]);
+  }, []);
 
   // ── Orders ────────────────────────────────────────────────────────────────
   const placeOrder = useCallback(async ({
@@ -318,7 +336,20 @@ export const FlashProvider = ({ children }) => {
       dropoff_lng:         dropoffLng || null,
     };
 
-    const data = await api.orders.create(orderData);
+    let data;
+    try {
+      data = await api.orders.create(orderData);
+    } catch (err) {
+      // The server's answer always wins over the (up to a minute old) product
+      // list: mark the refused lines, and refresh the list so Home shows the
+      // same truth. The error is rethrown for the checkout screen.
+      if (isStockError(err)) {
+        setStockIssues(issuesFromError(err));
+        reloadProducts({ quiet: true });
+      }
+      throw err;
+    }
+    setStockIssues({});
     setOrders(prev => [data.order, ...prev]);
     setCart([]);
     analytics.orderPlaced({
@@ -329,7 +360,10 @@ export const FlashProvider = ({ children }) => {
       deliveryType: timeSlot && timeSlot !== 'ASAP' ? 'scheduled' : 'immediate',
     });
     return data.order;
-  }, [cart, profile.address]);
+  }, [cart, profile.address, reloadProducts]);
+
+  // A removed line (or an emptied cart) takes its mark with it.
+  const cartIssues = useMemo(() => issuesForCart(stockIssues, cart), [stockIssues, cart]);
 
   const fetchOrders = useCallback(async () => {
     try {
@@ -383,6 +417,7 @@ export const FlashProvider = ({ children }) => {
     updateCartQuantity,
     removeCartItem,
     clearCart,
+    cartIssues,
     placeOrder,
     fetchOrders,
     orders,
@@ -400,7 +435,7 @@ export const FlashProvider = ({ children }) => {
     handleSessionExpired,
   }), [
     hydrated, isAuthenticated, user, token, profile, subscription,
-    cart, addToCart, updateCartQuantity, removeCartItem, clearCart,
+    cart, addToCart, updateCartQuantity, removeCartItem, clearCart, cartIssues,
     placeOrder, fetchOrders, orders, requestReturn, products, productsStatus, reloadProducts,
     login, register, loginWithApple, loginWithGoogle,
     acceptTermsAndAuthenticate, logout, handleSessionExpired, updateProfile,

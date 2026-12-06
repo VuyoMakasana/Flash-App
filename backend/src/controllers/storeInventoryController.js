@@ -6,6 +6,63 @@ const { clearCache } = require("../middleware/cache");
 const s3Service = require("../services/s3Service");
 const { detectRealMimeType } = require("../utils/fileSignature");
 const { validateProductPrice, validateProductCostPrice } = require("../utils/helpers");
+const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../services/inventorySchema");
+const { MAX_PRODUCT_PHOTOS, jsonField, productPhotos } = require("../utils/productCatalog");
+
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"];
+const BAD_IMAGE_MESSAGE = "File content does not match an allowed image type (JPG or PNG).";
+const PHOTOS_NOT_READY = {
+  error: "More than one photo per product isn't available yet. Please try again later.",
+  code: "PHOTOS_NOT_READY",
+};
+
+// The portal sees the photo list in order (cover first), whether or not v47's
+// image_urls column exists yet (before it, image_url is the only photo).
+function withPhotos(row) {
+  return { ...row, images: productPhotos(row) };
+}
+
+// Two stock maps say the same thing when every size has the same count
+// (a missing size counts as 0, and "3" equals 3).
+function sameStock(a, b) {
+  const x = jsonField(a, {}) || {};
+  const y = jsonField(b, {}) || {};
+  const sizes = new Set([...Object.keys(x), ...Object.keys(y)]);
+  for (const size of sizes) {
+    if ((parseInt(x[size] ?? 0, 10) || 0) !== (parseInt(y[size] ?? 0, 10) || 0)) return false;
+  }
+  return true;
+}
+
+// A stock count: a whole number 0-100000, or the same written as digits
+// ("5"). Older rows can hold counts as strings, and the portal sends back the
+// map it loaded, so those must stay editable (cap drop review).
+function stockCount(n) {
+  const v = typeof n === "string" && /^\d+$/.test(n.trim()) ? Number(n.trim()) : n;
+  return Number.isInteger(v) && v >= 0 && v <= 100000 ? v : null;
+}
+
+function isStockMap(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+    && Object.values(value).every((n) => stockCount(n) !== null);
+}
+
+// Written as integers whatever the input spelling.
+function normalizeStockMap(value) {
+  return Object.fromEntries(Object.entries(value).map(([size, n]) => [size, stockCount(n)]));
+}
+
+// Deletes a photo that was uploaded but definitely not attached to any
+// product. Best effort: a failure here never changes the response.
+async function discardUpload(publicId) {
+  try {
+    await s3Service.deletePublicFile(publicId);
+  } catch (e) {
+    console.warn("[StoreInventory] could not delete an unattached product photo:", e.message);
+  }
+}
+
+const samePhotos = (a, b) => a.length === b.length && a.every((u, i) => u === b[i]);
 
 // Admin Platform Phase 3 (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §5.3/§6.2) —
 // the Store Admin Portal's real Inventory screen backend, mirroring
@@ -29,15 +86,16 @@ class StoreInventoryController {
   static async listProducts(req, res) {
     const { page, limit, offset } = parsePagination(req.query);
     try {
+      const photosColumn = (await hasProductPhotosColumn()) ? ", image_urls" : "";
       const result = await db.query(
         `SELECT id, product_name, category, brand, price, cost_price, sizes,
-                stock_by_size, image_url, description, is_active, created_at, updated_at
+                stock_by_size, image_url${photosColumn}, description, is_active, created_at, updated_at
          FROM flash_inventory
          WHERE store_id = $1
          ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
         [req.storeId, limit, offset],
       );
-      res.json({ products: result.rows, page, limit });
+      res.json({ products: result.rows.map(withPhotos), page, limit });
     } catch (err) {
       console.error("[StoreInventory] listProducts error:", err.message);
       res.status(500).json({ error: "Failed to fetch products" });
@@ -53,7 +111,7 @@ class StoreInventoryController {
       if (String(product.store_id) !== String(req.storeId)) {
         return res.status(404).json({ error: "Product not found" });
       }
-      res.json({ product });
+      res.json({ product: withPhotos(product) });
     } catch (err) {
       console.error("[StoreInventory] getProduct error:", err.message);
       res.status(500).json({ error: "Failed to fetch product" });
@@ -91,6 +149,9 @@ class StoreInventoryController {
     const errors = [];
     if (!priceCheck.ok) errors.push({ path: 'price', msg: priceCheck.msg });
     if (!costCheck.ok) errors.push({ path: 'cost_price', msg: costCheck.msg });
+    if (!isStockMap(stock_by_size)) {
+      errors.push({ path: 'stock_by_size', msg: 'Stock must be a whole number of 0 or more for every size.' });
+    }
     if (errors.length) return res.status(400).json({ errors });
 
     try {
@@ -100,16 +161,23 @@ class StoreInventoryController {
       let imageUrl = null;
       if (req.file) {
         const realType = detectRealMimeType(req.file.buffer);
-        if (!["image/jpeg", "image/png"].includes(realType)) {
-          return res.status(400).json({ error: "File content does not match an allowed image type (JPG or PNG)." });
+        if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
+          return res.status(400).json({ error: BAD_IMAGE_MESSAGE });
         }
         const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
         imageUrl = uploadResult.url;
       }
 
-      const result = await db.query(
-        `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      // After v47 the cover is also the first entry of the photo list.
+      // If v47 was rolled back while "applied" is still cached, the INSERT
+      // fails on the missing column before writing anything: forget the
+      // cached answer and insert without it (the uploaded cover is kept).
+      const insert = (photosColumn) => db.query(
+        photosColumn
+          ? `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description, image_urls)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`
+          : `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
         [
           // priceCheck.value / costCheck.value, not the raw body values: these
           // are the parsed, cent-rounded numbers. costCheck.value also fixes a
@@ -117,68 +185,292 @@ class StoreInventoryController {
           // because 0 is falsy, so the same input meant "free to us" through
           // updateProduct and "cost unknown" through here.
           req.storeId, product_name, category || null, brand || null, priceCheck.value, costCheck.value,
-          JSON.stringify(sizes), JSON.stringify(stock_by_size), imageUrl, description || null,
+          JSON.stringify(sizes), JSON.stringify(normalizeStockMap(stock_by_size)), imageUrl, description || null,
+          ...(photosColumn ? [JSON.stringify([imageUrl])] : []),
         ],
       );
+      const withColumn = Boolean(imageUrl) && (await hasProductPhotosColumn());
+      let result;
+      try {
+        result = await insert(withColumn);
+      } catch (err) {
+        if (!withColumn || err.code !== "42703") throw err;
+        resetInventorySchemaCache();
+        result = await insert(false);
+      }
       const product = result.rows[0];
       // The public customer catalog (GET /api/inventory) caches this same
       // table for 60s — a store-created product/stock change must not be
       // invisible to real customers for up to a minute.
       await clearCache("cache:*/inventory*");
       StoreAction.log(req.storeUserId, req.storeId, "product_create", "flash_inventory", product.id);
-      res.status(201).json({ product });
+      res.status(201).json({ product: withPhotos(product) });
     } catch (err) {
       console.error("[StoreInventory] addProduct error:", err.message);
       res.status(500).json({ error: "Failed to add product" });
     }
   }
 
+  // Replaces the cover photo. Before v47 that is the only photo (image_url);
+  // after it, the first entry of the photo list is replaced too, so the
+  // list and image_url never disagree.
   static async updateImage(req, res) {
     const { productId } = req.params;
     if (!req.file) {
       return res.status(400).json({ error: "An image file is required" });
     }
     const realType = detectRealMimeType(req.file.buffer);
-    if (!["image/jpeg", "image/png"].includes(realType)) {
-      return res.status(400).json({ error: "File content does not match an allowed image type (JPG or PNG)." });
+    if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
+      return res.status(400).json({ error: BAD_IMAGE_MESSAGE });
     }
+    // What the portal showed (optional): `expected_cover` is the cover the
+    // owner chose to replace; `expected_empty` = "true" means the product had
+    // no photo (the owner is adding the first). If the product no longer
+    // matches (another tab changed it), nothing is written: 409. Without
+    // either field the cover is replaced unconditionally, as before.
+    const expectedCover = typeof req.body?.expected_cover === "string" && req.body.expected_cover
+      ? req.body.expected_cover : null;
+    const expectedEmpty = !expectedCover && String(req.body?.expected_empty) === "true";
+    const COVER_CHANGED = { status: 409, error: "The cover changed. Please reload and try again." };
     try {
+      // Checked fresh, not from the 60 s cache: during the minute after v47
+      // is applied, a stale "not applied" would write only image_url and
+      // leave the old cover in a gallery another instance already built.
+      // Checked BEFORE uploading, so a failed check leaves no stray file.
+      const photosApplied = await hasProductPhotosColumn({ throwOnError: true, fresh: true });
       const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
-      const result = await db.query(
-        `UPDATE flash_inventory SET image_url = $1, updated_at = NOW()
-         WHERE id = $2 AND store_id = $3 RETURNING *`,
-        [uploadResult.url, productId, req.storeId],
-      );
-      if (!result.rows.length) return res.status(404).json({ error: "Product not found" });
+      // Before v47: one atomic UPDATE that also checks the expectation.
+      // No row means either not this store's product (404) or the cover
+      // changed (409); a plain read tells which.
+      const legacyWrite = async () => {
+        const result = await db.query(
+          `UPDATE flash_inventory SET image_url = $1, updated_at = NOW()
+           WHERE id = $2 AND store_id = $3
+             AND (CASE WHEN $5::boolean THEN (image_url IS NULL OR image_url = '')
+                       WHEN $4::text IS NOT NULL THEN image_url IS NOT DISTINCT FROM $4::text
+                       ELSE true END)
+           RETURNING *`,
+          [uploadResult.url, productId, req.storeId, expectedCover, expectedEmpty],
+        );
+        if (result.rows[0]) return result.rows[0];
+        if (!expectedCover && !expectedEmpty) return null;
+        const exists = await db.query(
+          `SELECT id FROM flash_inventory WHERE id = $1 AND store_id = $2`,
+          [productId, req.storeId],
+        );
+        return exists.rows.length ? COVER_CHANGED : null;
+      };
+      let product;
+      if (photosApplied) {
+        try {
+          product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => {
+            if (expectedCover && photos[0] !== expectedCover) return COVER_CHANGED;
+            if (expectedEmpty && photos.length) return COVER_CHANGED;
+            return photos.length ? [uploadResult.url, ...photos.slice(1)] : [uploadResult.url];
+          });
+        } catch (err) {
+          // v47 was rolled back while "applied" was still cached: the locked
+          // read failed before anything was written, so use the one-photo path.
+          if (err.code !== "42703") throw err;
+          resetInventorySchemaCache();
+          product = await legacyWrite();
+        }
+      } else {
+        product = await legacyWrite();
+      }
+      // A definite refusal: the upload is attached to nothing, so delete it.
+      if (!product || product.error) {
+        await discardUpload(uploadResult.publicId);
+      }
+      if (!product) return res.status(404).json({ error: "Product not found" });
+      if (product.error) return res.status(product.status).json({ error: product.error });
 
       await clearCache("cache:*/inventory*");
       StoreAction.log(req.storeUserId, req.storeId, "product_update_image", "flash_inventory", productId);
-      res.json({ product: result.rows[0] });
+      res.json({ product: withPhotos(product) });
     } catch (err) {
       console.error("[StoreInventory] updateImage error:", err.message);
       res.status(500).json({ error: "Failed to update image" });
     }
   }
 
-  // Wraps a real transaction with SELECT...FOR UPDATE first, so this write
-  // correctly serializes against a concurrent customer checkout on the same
-  // product instead of racing it with no ordering guarantee. Same residual
-  // limitation as the platform-wide Inventory.updateStock(): this still
-  // takes a full stock_by_size replacement, not a per-size delta, so a
-  // stale Store Portal submission can still overwrite a concurrent
-  // decrement once the lock is acquired — flagged, not silently solved.
+  // Locked, store-scoped read-modify-write of a product's photo list (v47).
+  // `change(photos)` gets the current list (cover first) and returns the new
+  // one, or an { error, status } object to refuse without writing. image_url
+  // is always kept equal to the first photo. Returns the updated row, null
+  // when the product isn't this store's, or the refusal object.
+  static async _writePhotos(productId, storeId, change) {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        `SELECT id, image_url, image_urls FROM flash_inventory WHERE id = $1 AND store_id = $2 FOR UPDATE`,
+        [productId, storeId],
+      );
+      if (!locked.rows.length) {
+        await client.query("ROLLBACK");
+        return null;
+      }
+      const next = change(productPhotos(locked.rows[0]));
+      if (!Array.isArray(next)) {
+        await client.query("ROLLBACK");
+        return next;
+      }
+      const result = await client.query(
+        `UPDATE flash_inventory SET image_urls = $1, image_url = $2, updated_at = NOW()
+         WHERE id = $3 AND store_id = $4 RETURNING *`,
+        [JSON.stringify(next), next[0] || null, productId, storeId],
+      );
+      await client.query("COMMIT");
+      return result.rows[0];
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // POST /:productId/photos -- add one photo at the end of the list (up to
+  // MAX_PRODUCT_PHOTOS). Same upload checks as every product image: multer's
+  // type and 10MB limit, then the real bytes (magic number) must be JPG/PNG,
+  // and the product must belong to the token's store (404 otherwise).
+  static async addPhoto(req, res) {
+    const { productId } = req.params;
+    if (!req.file) {
+      return res.status(400).json({ error: "An image file is required" });
+    }
+    const realType = detectRealMimeType(req.file.buffer);
+    if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
+      return res.status(400).json({ error: BAD_IMAGE_MESSAGE });
+    }
+    try {
+      if (!(await hasProductPhotosColumn({ throwOnError: true }))) {
+        return res.status(409).json(PHOTOS_NOT_READY);
+      }
+      // Checked before uploading so a full or foreign product never leaves a
+      // stray file in storage; checked again under the lock below.
+      const current = await db.query(
+        `SELECT id, image_url, image_urls FROM flash_inventory WHERE id = $1 AND store_id = $2`,
+        [productId, req.storeId],
+      );
+      if (!current.rows.length) return res.status(404).json({ error: "Product not found" });
+      if (productPhotos(current.rows[0]).length >= MAX_PRODUCT_PHOTOS) {
+        return res.status(400).json({ error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` });
+      }
+
+      const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
+      // If the locked append is definitely refused (another tab filled the
+      // gallery since the check above), the uploaded file is attached to
+      // nothing: delete it. On a thrown error the outcome is unknown (a
+      // COMMIT can succeed even if its acknowledgment is lost), so the file
+      // is kept rather than risk deleting a photo the gallery uses.
+      let product;
+      try {
+        product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
+          photos.length >= MAX_PRODUCT_PHOTOS
+            ? { status: 400, error: `A product can have at most ${MAX_PRODUCT_PHOTOS} photos.` }
+            : [...photos, uploadResult.url]
+        ));
+      } catch (err) {
+        // v47 was rolled back after the check above: the locked read failed
+        // before any write, so the outcome is definite. Delete the upload.
+        if (err.code !== "42703") throw err;
+        resetInventorySchemaCache();
+        await discardUpload(uploadResult.publicId);
+        return res.status(409).json(PHOTOS_NOT_READY);
+      }
+      if (!product || product.error) {
+        await discardUpload(uploadResult.publicId);
+      }
+      if (!product) return res.status(404).json({ error: "Product not found" });
+      if (product.error) return res.status(product.status).json({ error: product.error });
+
+      await clearCache("cache:*/inventory*");
+      StoreAction.log(req.storeUserId, req.storeId, "product_add_photo", "flash_inventory", productId);
+      res.status(201).json({ product: withPhotos(product) });
+    } catch (err) {
+      console.error("[StoreInventory] addPhoto error:", err.message);
+      res.status(500).json({ error: "Failed to add photo" });
+    }
+  }
+
+  // PATCH /:productId/photos { image_urls: [...] } -- reorder and/or remove.
+  // Only photos the product already has may appear, each at most once, so this
+  // can never point a product at an arbitrary URL. The first is the cover.
+  //
+  // expected_image_urls (optional, sent by the portal) is the list the page
+  // loaded. Under the lock, if the product's photos are no longer exactly
+  // that list (e.g. another tab added one), nothing is written: 409, so a
+  // stale reorder can't silently drop a photo added meanwhile.
+  static async updatePhotos(req, res) {
+    const { productId } = req.params;
+    const list = req.body?.image_urls;
+    const expected = req.body?.expected_image_urls;
+    const isPhotoList = (v) => Array.isArray(v) && v.length <= MAX_PRODUCT_PHOTOS
+      && v.every((u) => typeof u === "string" && u.length > 0)
+      && new Set(v).size === v.length;
+    if (!isPhotoList(list)) {
+      return res.status(400).json({
+        error: `image_urls must be a list of up to ${MAX_PRODUCT_PHOTOS} of this product's photos, each once.`,
+      });
+    }
+    if (expected !== undefined && !isPhotoList(expected)) {
+      return res.status(400).json({ error: "expected_image_urls must be the list of photos the page loaded." });
+    }
+    try {
+      if (!(await hasProductPhotosColumn({ throwOnError: true }))) {
+        return res.status(409).json(PHOTOS_NOT_READY);
+      }
+      const product = await StoreInventoryController._writePhotos(productId, req.storeId, (photos) => (
+        list.every((u) => photos.includes(u)) && (expected === undefined || samePhotos(photos, expected))
+          ? list
+          : { status: 409, error: "The photos changed. Please reload and try again." }
+      ));
+      if (!product) return res.status(404).json({ error: "Product not found" });
+      if (product.error) return res.status(product.status).json({ error: product.error });
+
+      await clearCache("cache:*/inventory*");
+      StoreAction.log(req.storeUserId, req.storeId, "product_update_photos", "flash_inventory", productId,
+        { count: list.length });
+      res.json({ product: withPhotos(product) });
+    } catch (err) {
+      console.error("[StoreInventory] updatePhotos error:", err.message);
+      res.status(500).json({ error: "Failed to update photos" });
+    }
+  }
+
+  // Sets a product's stock per size. Locked (SELECT ... FOR UPDATE inside a
+  // transaction), so it is correctly ordered against a concurrent checkout.
+  //
+  // The lock alone can't stop a lost sale: the portal reads the stock, the
+  // owner types for a few seconds, a customer buys meanwhile, and the portal
+  // then sends the whole old map. So the portal also sends the stock it last
+  // saw (expected_stock_by_size). Under the lock, if the current stock differs
+  // from it, nothing is written and the answer is 409 STOCK_CHANGED with the
+  // current stock, so the owner reloads and sees the sale.
+  //
+  // expected_stock_by_size is optional only so a portal tab opened before
+  // this change keeps working; that tab gets the old, unchecked overwrite
+  // (FOUND_ISSUES). The current portal always sends it.
   static async updateStock(req, res) {
     const { productId } = req.params;
-    const { stock_by_size } = req.body;
-    if (!stock_by_size || typeof stock_by_size !== "object") {
+    const { stock_by_size, expected_stock_by_size } = req.body;
+    if (!stock_by_size || typeof stock_by_size !== "object" || Array.isArray(stock_by_size)) {
       return res.status(400).json({ error: "stock_by_size object is required" });
+    }
+    if (!isStockMap(stock_by_size)) {
+      return res.status(400).json({ error: "Stock must be a whole number of 0 or more for every size." });
+    }
+    if (expected_stock_by_size !== undefined && !isStockMap(expected_stock_by_size)) {
+      return res.status(400).json({ error: "expected_stock_by_size must map each size to a whole number." });
     }
     const client = await db.connect();
     try {
       await client.query("BEGIN");
 
       const existing = await client.query(
-        `SELECT id FROM flash_inventory WHERE id = $1 AND store_id = $2 FOR UPDATE`,
+        `SELECT id, stock_by_size FROM flash_inventory WHERE id = $1 AND store_id = $2 FOR UPDATE`,
         [productId, req.storeId],
       );
       if (!existing.rows.length) {
@@ -186,17 +478,27 @@ class StoreInventoryController {
         return res.status(404).json({ error: "Product not found" });
       }
 
+      if (expected_stock_by_size !== undefined
+          && !sameStock(existing.rows[0].stock_by_size, expected_stock_by_size)) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Stock changed, reload",
+          code: "STOCK_CHANGED",
+          stock_by_size: jsonField(existing.rows[0].stock_by_size, {}) || {},
+        });
+      }
+
       const result = await client.query(
         `UPDATE flash_inventory SET stock_by_size = $1, updated_at = NOW()
          WHERE id = $2 AND store_id = $3 RETURNING *`,
-        [JSON.stringify(stock_by_size), productId, req.storeId],
+        [JSON.stringify(normalizeStockMap(stock_by_size)), productId, req.storeId],
       );
 
       await client.query("COMMIT");
 
       await clearCache("cache:*/inventory*");
       StoreAction.log(req.storeUserId, req.storeId, "product_update_stock", "flash_inventory", productId);
-      res.json({ product: result.rows[0] });
+      res.json({ product: withPhotos(result.rows[0]) });
     } catch (err) {
       await client.query("ROLLBACK");
       console.error("[StoreInventory] updateStock error:", err.message);

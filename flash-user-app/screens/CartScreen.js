@@ -4,10 +4,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
+import { issueKey, issueText } from '../services/stockIssues';
 
 export default function CartScreen() {
   const navigation = useNavigation();
-  const { cart, updateCartQuantity, removeCartItem } = useFlash();
+  const { cart, updateCartQuantity, removeCartItem, cartIssues = {} } = useFlash();
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Cart'); }, []));
 
@@ -32,28 +33,63 @@ export default function CartScreen() {
         data={cart}
         keyExtractor={i => `${i.productId}-${i.size}`}
         contentContainerStyle={styles.list}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Image source={{ uri: item.image }} style={styles.img} />
-            <View style={styles.info}>
-              <Text style={styles.name} numberOfLines={2}>{item.name}</Text>
-              <Text style={styles.meta}>Size {item.size}</Text>
-              <Text style={styles.price}>R{item.price * item.quantity}</Text>
-              <View style={styles.qtyRow}>
-                <Pressable style={styles.qBtn} onPress={() => updateCartQuantity(item.productId, item.size, item.quantity - 1)}>
-                  <Ionicons name="remove" size={16} color="#111827" />
-                </Pressable>
-                <Text style={styles.qty}>{item.quantity}</Text>
-                <Pressable style={styles.qBtn} onPress={() => updateCartQuantity(item.productId, item.size, item.quantity + 1)}>
-                  <Ionicons name="add" size={16} color="#111827" />
-                </Pressable>
+        renderItem={({ item }) => {
+          // Set when checkout refused this line (the server's answer wins
+          // over the product list): say why, and offer the fix.
+          const issue = cartIssues[issueKey(item.productId, item.size)];
+          const canLower = issue?.reason === 'not_enough' && issue.available && item.quantity > issue.available;
+          const atMax = Boolean(issue?.available) && item.quantity >= issue.available;
+          return (
+            <View style={[styles.card, issue && styles.cardIssue]} testID={`cart-line-${item.productId}-${item.size}`}>
+              <Image source={{ uri: item.image }} style={styles.img} />
+              <View style={styles.info}>
+                <Text style={styles.name} numberOfLines={2}>{item.name}</Text>
+                <Text style={styles.meta}>Size {item.size}</Text>
+                <Text style={styles.price}>R{item.price * item.quantity}</Text>
+                <View style={styles.qtyRow}>
+                  <Pressable style={styles.qBtn} onPress={() => updateCartQuantity(item.productId, item.size, item.quantity - 1)}>
+                    <Ionicons name="remove" size={16} color="#111827" />
+                  </Pressable>
+                  <Text style={styles.qty}>{item.quantity}</Text>
+                  <Pressable
+                    style={[styles.qBtn, atMax && styles.qBtnDisabled]}
+                    disabled={atMax}
+                    accessibilityState={{ disabled: atMax }}
+                    onPress={() => updateCartQuantity(item.productId, item.size, item.quantity + 1)}
+                  >
+                    <Ionicons name="add" size={16} color="#111827" />
+                  </Pressable>
+                </View>
+                {issue && (
+                  <View style={styles.issue} testID="cart-line-issue">
+                    <Text style={styles.issueText}>{issueText(issue)}</Text>
+                    <View style={styles.issueActions}>
+                      {canLower && (
+                        <Pressable
+                          style={styles.issueBtn}
+                          accessibilityRole="button"
+                          onPress={() => updateCartQuantity(item.productId, item.size, issue.available)}
+                        >
+                          <Text style={styles.issueBtnText}>Change to {issue.available}</Text>
+                        </Pressable>
+                      )}
+                      <Pressable
+                        style={styles.issueBtn}
+                        accessibilityRole="button"
+                        onPress={() => removeCartItem(item.productId, item.size)}
+                      >
+                        <Text style={styles.issueBtnText}>Remove</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
               </View>
+              <Pressable style={styles.remove} onPress={() => removeCartItem(item.productId, item.size)}>
+                <Ionicons name="trash-outline" size={18} color="#ef4444" />
+              </Pressable>
             </View>
-            <Pressable style={styles.remove} onPress={() => removeCartItem(item.productId, item.size)}>
-              <Ionicons name="trash-outline" size={18} color="#ef4444" />
-            </Pressable>
-          </View>
-        )}
+          );
+        }}
       />
 
       <View style={styles.footer}>
@@ -82,6 +118,13 @@ const styles = StyleSheet.create({
   qtyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 4 },
   qBtn: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#f3f4f6', alignItems: 'center', justifyContent: 'center' },
   qty: { fontWeight: '800', fontSize: 16, color: '#0a0a0a', minWidth: 24, textAlign: 'center' },
+  qBtnDisabled: { opacity: 0.4 },
+  cardIssue: { borderWidth: 1, borderColor: '#0a0a0a' },
+  issue: { marginTop: 6, gap: 6 },
+  issueText: { color: '#b91c1c', fontWeight: '700', fontSize: 13 },
+  issueActions: { flexDirection: 'row', gap: 8 },
+  issueBtn: { borderWidth: 1, borderColor: '#0a0a0a', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  issueBtnText: { color: '#0a0a0a', fontWeight: '700', fontSize: 12 },
   remove: { padding: 4, alignSelf: 'flex-start' },
   footer: { backgroundColor: '#fff', padding: 20, gap: 14, borderTopWidth: 1, borderTopColor: '#f3f4f6' },
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between' },
