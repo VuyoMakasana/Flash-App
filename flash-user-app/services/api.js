@@ -136,7 +136,14 @@ async function request(path, options = {}) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Request failed' }));
-    throw new Error(err.error || 'Request failed');
+    // Additive: `message` is unchanged for every caller. Checkout reads
+    // `code` and `items` (OUT_OF_STOCK / ITEM_UNAVAILABLE) to name each cart
+    // line the server refused instead of showing a generic error.
+    const error = new Error(err.error || 'Request failed');
+    error.status = res.status;
+    if (err.code) error.code = err.code;
+    if (Array.isArray(err.items)) error.items = err.items;
+    throw error;
   }
 
   // Some endpoints return 204 No Content

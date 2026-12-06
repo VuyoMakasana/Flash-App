@@ -68,6 +68,12 @@ export default function HomeScreen() {
   const renderProduct = ({ item }) => (
     <Pressable style={styles.card} onPress={() => navigation.navigate('Product', { product: item })}>
       <Image source={{ uri: item.image }} style={styles.img} />
+      {/* Sold out stays visible (the next drop restocks it), marked on the photo. */}
+      {item.soldOut && (
+        <View style={styles.soldOutTag} testID={`sold-out-${item.id}`}>
+          <Text style={styles.soldOutTagText}>Sold out</Text>
+        </View>
+      )}
       {item.badge && (
         <View style={styles.badgeTag}>
           <Text style={styles.badgeTagText}>{item.badge}</Text>
@@ -226,6 +232,8 @@ const styles = StyleSheet.create({
   img: { width: '100%', height: 180, backgroundColor: '#e5e7eb' },
   badgeTag: { position: 'absolute', top: 10, left: 10, backgroundColor: '#0a0a0a', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
   badgeTagText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  soldOutTag: { position: 'absolute', top: 10, right: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: '#0a0a0a', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+  soldOutTagText: { color: '#0a0a0a', fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
   info: { padding: 12, gap: 2 },
   name: { fontWeight: '700', fontSize: 14, color: '#111827' },
   cat2: { color: '#9ca3af', fontSize: 12 },

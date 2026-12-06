@@ -115,7 +115,7 @@ d('H4/C3: only products of active, approved stores can be seen and ordered', () 
     await expect(order([{ productId: products.approved, name: 'Tee', size: 'XXL', quantity: 1 }]))
       .rejects.toThrow(/isn't available in size XXL/);
     await expect(order([{ productId: products.approved, name: 'Tee', size: 'M', quantity: 4 }]))
-      .rejects.toThrow(/size M is out of stock/);
+      .rejects.toThrow(/Only 3 left of .*-tee size M. Please lower the quantity./);
     const stock = await pool.query('SELECT stock_by_size FROM flash_inventory WHERE id = $1', [products.approved]);
     expect(stock.rows[0].stock_by_size).toEqual({ M: 3 });
   });

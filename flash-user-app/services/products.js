@@ -21,14 +21,57 @@ function parseSizes(sizes) {
   }
 }
 
+// Photos in order, cover first (`images` from the backend). An older backend
+// only sends image_url, so that is the single photo.
+function parsePhotos(p) {
+  const list = Array.isArray(p.images)
+    ? p.images.filter((u) => typeof u === 'string' && u.length > 0)
+    : [];
+  if (list.length) return list;
+  return [p.image_url || DEFAULT_IMAGE];
+}
+
+// Per size: in stock or not, and `left` only when 3 or fewer remain (the
+// backend never sends exact counts). null when the backend sent no stock
+// (an older backend): treat everything as available, checkout still decides.
+function parseStock(stock) {
+  if (!Array.isArray(stock)) return null;
+  return stock
+    .filter((s) => s && typeof s.size === 'string')
+    .map((s) => ({
+      size: s.size,
+      inStock: s.in_stock !== false,
+      left: Number.isInteger(s.left) && s.left > 0 ? s.left : null,
+    }));
+}
+
+// A size label such as "One Size", "One size" or "onesize".
+export function isOneSizeLabel(size) {
+  return typeof size === 'string' && /^one\s*size$/i.test(size.trim());
+}
+
+// What the screens need to know about one size: { inStock, left }.
+// Unknown stock (older backend, or a size missing from the list) is shown as
+// available; the order itself is still checked by the server.
+export function sizeStock(product, size) {
+  const entry = product?.stock?.find((s) => s.size === size);
+  if (!entry) return { inStock: true, left: null };
+  return { inStock: entry.inStock, left: entry.left };
+}
+
 export function normaliseProduct(p) {
+  const images = parsePhotos(p);
   return {
     id:          p.id,
     name:        p.product_name,
     category:    p.category    || 'All',
     price:       parseFloat(p.price),
     sizes:       parseSizes(p.sizes),
-    image:       p.image_url   || DEFAULT_IMAGE,
+    // `image` stays the cover (Home card, cart line); `images` is the gallery.
+    image:       images[0],
+    images,
+    stock:       parseStock(p.stock),
+    soldOut:     p.sold_out === true,
     badge:       p.brand       || null,
     description: p.description || '',
     // No default here: flash_inventory has no store_id column today (it's a

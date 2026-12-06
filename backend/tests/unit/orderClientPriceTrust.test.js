@@ -144,8 +144,9 @@ describe('FI-113: sizes are checked and stock is always enforced', () => {
 
   test('more than the stock of that size is refused (sized product)', async () => {
     const captured = makeClient({ inventory: { [P1]: sized } });
+    // Cap drop: 5 are left (more than 3), so the message gives no count.
     await expect(Order.create({ ...baseArgs, items: [{ productId: P1, name: 'Tee', size: 'M', quantity: 6 }] }))
-      .rejects.toThrow(/Tee size M is out of stock/);
+      .rejects.toThrow("There aren't 6 of Tee size M left. Please lower the quantity.");
     expect(captured.insertOrderParams).toBeNull();
   });
 

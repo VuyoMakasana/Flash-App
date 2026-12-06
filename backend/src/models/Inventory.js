@@ -1,12 +1,21 @@
 const BaseModel = require("./BaseModel");
+const { hasProductPhotosColumn } = require("../services/inventorySchema");
 
 // Public-facing reads (getProducts/getProduct) must never return cost_price —
 // it's Flash's internal wholesale/margin data, not something either public
 // endpoint should expose to an unauthenticated caller. Admin-only writes
 // (addProduct/updateStock) still return it via RETURNING * since that's an
 // admin action that legitimately needs to see what it just set.
+//
+// Cap drop: stock_by_size is read here only so the controller can derive
+// "in stock / only N left" (utils/productCatalog.toPublicProduct); the exact
+// counts are never sent to customers. image_urls (v47) is read once it exists.
 const PUBLIC_COLUMNS = `id, product_name, category, brand, price, sizes,
   stock_by_size, image_url, description, is_active, created_at, updated_at`;
+
+async function publicColumns() {
+  return (await hasProductPhotosColumn()) ? `${PUBLIC_COLUMNS}, image_urls` : PUBLIC_COLUMNS;
+}
 
 // H4 (#94): customers only see products whose store is active and approved —
 // the same rule Store.listActive applies to stores. A suspended, rejected or
@@ -28,9 +37,10 @@ class Inventory extends BaseModel {
       SELECT 1 FROM store_boosts sb
       WHERE sb.product_id = flash_inventory.id AND sb.status = 'active' AND sb.expires_at > NOW()
     ) DESC`;
+    const columns = await publicColumns();
     const query = category
-      ? `SELECT ${PUBLIC_COLUMNS} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} AND category=$3 ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
-      : `SELECT ${PUBLIC_COLUMNS} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`;
+      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} AND category=$3 ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
+      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`;
     const params = category ? [limit, offset, category] : [limit, offset];
     const result = await this.query(query, params);
     return result.rows;
@@ -38,7 +48,7 @@ class Inventory extends BaseModel {
 
   static async getProduct(productId) {
     const result = await this.query(
-      `SELECT ${PUBLIC_COLUMNS} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}`,
+      `SELECT ${await publicColumns()} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}`,
       [productId],
     );
     return result.rows[0];

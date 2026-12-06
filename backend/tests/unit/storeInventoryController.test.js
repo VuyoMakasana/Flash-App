@@ -23,6 +23,9 @@ jest.mock('../../src/services/s3Service', () => ({ uploadPublicFile: jest.fn() }
 jest.mock('../../src/models/StoreAction', () => ({ log: jest.fn() }));
 jest.mock('../../src/middleware/cache', () => ({ clearCache: jest.fn(), cache: () => (req, res, next) => next() }));
 jest.mock('../../src/utils/fileSignature', () => ({ detectRealMimeType: jest.fn() }));
+// Cap drop: these tests cover the behaviour before migration v47 (no
+// image_urls column). storeInventoryPhotos.test.js covers it after.
+jest.mock('../../src/services/inventorySchema', () => ({ hasProductPhotosColumn: jest.fn().mockResolvedValue(false) }));
 
 const db = require('../../src/config/database');
 const s3Service = require('../../src/services/s3Service');
@@ -85,7 +88,8 @@ describe('listProducts / getProduct', () => {
     const res = mockRes();
     await StoreInventoryController.getProduct(mockReq({ params: { productId: PRODUCT_ID } }), res);
 
-    expect(res.json).toHaveBeenCalledWith({ product });
+    // Cap drop: plus its photo list (none here).
+    expect(res.json).toHaveBeenCalledWith({ product: { ...product, images: [] } });
   });
 });
 

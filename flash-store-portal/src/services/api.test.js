@@ -75,6 +75,56 @@ describe('storeApi.updateStock', () => {
     const [, options] = fetchMock.mock.calls[0];
     expect(options.headers.Authorization).toBeUndefined();
   });
+
+  test('cap drop: sends the stock the page loaded, and a 409 keeps its code', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'Stock changed, reload', code: 'STOCK_CHANGED', stock_by_size: { 'One Size': 6 } }),
+    });
+
+    const err = await storeApi.updateStock('prod-1', { 'One Size': 10 }, { 'One Size': 7 }).catch((e) => e);
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      stock_by_size: { 'One Size': 10 },
+      expected_stock_by_size: { 'One Size': 7 },
+    });
+    expect(err.status).toBe(409);
+    expect(err.code).toBe('STOCK_CHANGED');
+    expect(err.message).toBe('Stock changed, reload');
+  });
+});
+
+describe('storeApi photos (cap drop)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  test('addPhoto POSTs the FormData to /photos without a manual Content-Type', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ product: {} }) });
+    const formData = new FormData();
+    formData.append('image', new File(['x'], 'a.png', { type: 'image/png' }));
+
+    await storeApi.addPhoto('prod-1', formData);
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:3000/api/store-inventory/prod-1/photos');
+    expect(options.method).toBe('POST');
+    expect(options.body).toBe(formData);
+    expect(options.headers['Content-Type']).toBeUndefined();
+  });
+
+  test('updatePhotos PATCHes the full order as image_urls', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ product: {} }) });
+
+    await storeApi.updatePhotos('prod-1', ['https://cdn/b.jpg', 'https://cdn/a.jpg']);
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:3000/api/store-inventory/prod-1/photos');
+    expect(options.method).toBe('PATCH');
+    expect(JSON.parse(options.body)).toEqual({ image_urls: ['https://cdn/b.jpg', 'https://cdn/a.jpg'] });
+  });
 });
 
 /**
