@@ -44,6 +44,8 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
   let cancelAbandonedPaymentPendingOrders;
   let WebhookController;
   let OrderController;
+  let PaymentController;
+  let Payment;
   let notificationService;
   let emailService;
   let UNPAID_CANCEL_MESSAGE;
@@ -166,6 +168,8 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
     ({ cancelAbandonedPaymentPendingOrders } = require('../../src/services/orderStateMachineService'));
     WebhookController = require('../../src/controllers/webhookController');
     OrderController = require('../../src/controllers/orderController');
+    PaymentController = require('../../src/controllers/paymentController');
+    Payment = require('../../src/models/Payment');
     notificationService = require('../../src/services/notificationService');
     emailService = require('../../src/services/emailService');
     ({ UNPAID_CANCEL_MESSAGE } = require('../../src/services/unpaidOrderCancellation'));
@@ -512,5 +516,156 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
       expect(await stockOf()).toBe(stockWithOrder);
     }
     expect(paystackService.refundTransaction).not.toHaveBeenCalled();
+  });
+  // ─── 8. No new payment on a cancelled order (CodeRabbit on #118) ─────────
+  function resRecorder() {
+    const res = { statusCode: 200, body: null };
+    res.status = (code) => { res.statusCode = code; return res; };
+    res.json = (body) => { res.body = body; return res; };
+    return res;
+  }
+  async function cancelledOrder() {
+    const { id, reference } = await started(31, { definite: true, status: 'abandoned' });
+    await jobs.cancelStalePendingPayments(io);
+    expect((await orderRow(id)).status).toBe('cancelled');
+    paystackAnswers.delete(reference);
+    // Cancelling asked Paystack about this reference; start counting afresh.
+    paystackService.fetchTransactionStatus.mockClear();
+    return { id, reference };
+  }
+
+  test('starting a hosted payment on a cancelled order is refused (409) and Paystack is never called', async () => {
+    const { id, reference } = await cancelledOrder();
+    const init = jest.spyOn(paystackService, 'initializePayment');
+    const res = resRecorder();
+    await PaymentController.initializePayment({ body: { orderId: id }, userId, app: { get: () => io } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ error: 'This order was cancelled. Please place a new order.', code: 'ORDER_CANCELLED' });
+    expect(init).not.toHaveBeenCalled();
+    expect(paystackService.request).not.toHaveBeenCalled();
+    expect((await orderRow(id)).paystack_reference).toBe(reference); // unchanged
+  });
+
+  test('charging a saved card on a cancelled order is refused (409) and Paystack is never called', async () => {
+    const { id, reference } = await cancelledOrder();
+    jest.spyOn(Payment, 'getSavedCardById').mockResolvedValue({ id: 'card-1', authorization_code: 'AUTH_test' });
+    const charge = jest.spyOn(paystackService, 'chargeAuthorization');
+    const res = resRecorder();
+    await PaymentController.chargeSavedCard({ body: { orderId: id, cardId: 'card-1' }, userId, app: { get: () => io } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ error: 'This order was cancelled. Please place a new order.', code: 'ORDER_CANCELLED' });
+    expect(charge).not.toHaveBeenCalled();
+    expect(paystackService.request).not.toHaveBeenCalled();
+    expect((await orderRow(id)).paystack_reference).toBe(reference);
+  });
+
+  // ─── 9. Safety net: a payment on a cancelled order whose webhook was lost ─
+  test('a lost webhook for a payment on a cancelled order: the cron records it as stray and refunds it once', async () => {
+    const before = await stockOf();
+    const { id, reference } = await cancelledOrder();
+    expect(await stockOf()).toBe(before);
+    const answer = await successFor(id, reference); // paid on the old page; no webhook
+
+    // The normal payment check skips cancelled orders; the safety net doesn't.
+    await paymentCron();
+    expect(await payments(id)).toHaveLength(0);
+    const first = await jobs.reconcileCancelledOrderPayments();
+    expect(first.recorded).toBeGreaterThanOrEqual(1);
+
+    const pays = await payments(id);
+    expect(pays.map((p) => p.status)).toEqual(['stray']);
+    expect(pays[0].metadata.strayReason).toBe('late_charge_cancelled_order');
+    expect(pays[0].metadata.source).toBe('reconciliation_cancelled_order');
+    expect(await refunds(id)).toHaveLength(1);
+    expect(paystackService.refundTransaction).toHaveBeenCalledTimes(1);
+    expect(paystackService.refundTransaction).toHaveBeenCalledWith(
+      String(answer.transactionId), null, 'stray_charge:late_charge_cancelled_order',
+    );
+    expect(alertsFor(id)).toHaveLength(1);
+    const o = await orderRow(id);
+    expect(o.status).toBe('cancelled');
+    expect(o.payment_status).not.toBe('paid');
+    expect(await stockOf()).toBe(before); // stock not taken again
+
+    // A second run: Paystack isn't even asked again, nothing more happens.
+    paystackService.fetchTransactionStatus.mockClear();
+    await jobs.reconcileCancelledOrderPayments();
+    expect(paystackService.fetchTransactionStatus).not.toHaveBeenCalledWith(reference);
+    expect(await payments(id)).toHaveLength(1);
+    expect(await refunds(id)).toHaveLength(1);
+    expect(paystackService.refundTransaction).toHaveBeenCalledTimes(1);
+    expect(alertsFor(id)).toHaveLength(1);
+
+    // After Paystack confirms the refund the screen still says a payment came in.
+    const RefundService = require('../../src/services/refundService');
+    await RefundService.finalizeRefund((await refunds(id))[0].refund_reference, null, 'completed', {});
+    expect((await payments(id))[0].status).toBe('stray_refunded');
+    expect((await Order.getByIdWithDetails(id, userId)).late_payment_refunded).toBe(true);
+    await jobs.reconcileCancelledOrderPayments();
+    expect(paystackService.fetchTransactionStatus).not.toHaveBeenCalledWith(reference);
+  });
+
+  test('the webhook and the safety net see the same late payment at once: one refund only', async () => {
+    for (let round = 0; round < 6; round += 1) {
+      const { id, reference } = await cancelledOrder();
+      const answer = await successFor(id, reference);
+      const settled = await Promise.allSettled([
+        webhookSuccess(id, reference, answer),
+        jobs.reconcileCancelledOrderPayments(),
+      ]);
+      expect(settled.map((x) => x.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect((await payments(id)).map((p) => p.status)).toEqual(['stray']);
+      expect(await refunds(id)).toHaveLength(1);
+      expect(alertsFor(id)).toHaveLength(1);
+      expect((await orderRow(id)).status).toBe('cancelled');
+    }
+  });
+
+  test.each(['paid', 'refunded'])('a cancelled order with payment_status %s is never picked up', async (paymentStatus) => {
+    const { id, reference } = await cancelledOrder();
+    await pool.query('UPDATE orders SET payment_status = $2 WHERE id = $1', [id, paymentStatus]);
+    await successFor(id, reference);
+    await jobs.reconcileCancelledOrderPayments();
+    expect(paystackService.fetchTransactionStatus).not.toHaveBeenCalledWith(reference);
+    expect(await payments(id)).toHaveLength(0);
+    expect(paystackService.refundTransaction).not.toHaveBeenCalled();
+  });
+
+  test('an order cancelled more than 48 hours ago is not checked; 47 hours ago it is', async () => {
+    const old = await cancelledOrder();
+    await pool.query(
+      `UPDATE order_cancellations SET created_at = NOW() - interval '49 hours' WHERE order_id = $1`, [old.id],
+    );
+    await pool.query(`UPDATE orders SET updated_at = NOW() - interval '49 hours' WHERE id = $1`, [old.id]);
+    const recent = await cancelledOrder();
+    await pool.query(
+      `UPDATE order_cancellations SET created_at = NOW() - interval '47 hours' WHERE order_id = $1`, [recent.id],
+    );
+    await pool.query(`UPDATE orders SET updated_at = NOW() - interval '47 hours' WHERE id = $1`, [recent.id]);
+    await successFor(old.id, old.reference);
+    await successFor(recent.id, recent.reference);
+
+    await jobs.reconcileCancelledOrderPayments();
+
+    expect(paystackService.fetchTransactionStatus).not.toHaveBeenCalledWith(old.reference);
+    expect(await payments(old.id)).toHaveLength(0);
+    expect(paystackService.fetchTransactionStatus).toHaveBeenCalledWith(recent.reference);
+    expect((await payments(recent.id)).map((p) => p.status)).toEqual(['stray']);
+  });
+
+  test.each([
+    ['failed', { definite: true, status: 'failed' }],
+    ['abandoned', { definite: true, status: 'abandoned' }],
+    ['an error', { definite: false, status: null, error: 'timeout' }],
+  ])('the safety net does nothing when Paystack says %s', async (_label, answer) => {
+    const { id, reference } = await cancelledOrder();
+    const held = await stockOf();
+    paystackAnswers.set(reference, answer);
+    await jobs.reconcileCancelledOrderPayments();
+    expect(paystackService.fetchTransactionStatus).toHaveBeenCalledWith(reference);
+    expect(await payments(id)).toHaveLength(0);
+    expect(alertsFor(id)).toHaveLength(0);
+    expect(await stockOf()).toBe(held);
+    expect((await orderRow(id)).status).toBe('cancelled');
   });
 });

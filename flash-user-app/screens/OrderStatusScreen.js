@@ -59,6 +59,7 @@ export default function OrderStatusScreen() {
   const [fetchingCashOtp, setFetchingCashOtp]   = useState(false);
   const [photos, setPhotos] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Package protection — pickup/drop-off proof photos. Fetched once the
   // order has actually reached a status where a photo could exist; signed
@@ -124,6 +125,19 @@ export default function OrderStatusScreen() {
       if (timeoutId) clearTimeout(timeoutId);
     };
   }, [order?.id, order?.payment_status, order?.status, orderId]);
+
+  // FI-187 (CodeRabbit on #118): a cancelled order isn't polled, so the
+  // customer can fetch it again, e.g. to see that a payment made after the
+  // cancel is being refunded. A failed refresh keeps what's on screen.
+  const refreshOrder = () => {
+    const id = order?.id || orderId;
+    if (!id || refreshing) return;
+    setRefreshing(true);
+    api.orders.getOrder(id)
+      .then((data) => { if (data?.order) setOrder(data.order); })
+      .catch(() => {})
+      .finally(() => setRefreshing(false));
+  };
 
   const currentRank = ORDER_RANK[order?.status] || 0;
 
@@ -251,6 +265,16 @@ export default function OrderStatusScreen() {
               <Text style={styles.cancelledBody} testID="order-cancelled-text">
                 {cancelledOrderText(order)}
               </Text>
+              <Pressable
+                onPress={refreshOrder}
+                disabled={refreshing}
+                style={styles.cancelledRefresh}
+                testID="order-cancelled-refresh"
+                accessibilityRole="button"
+                accessibilityLabel="Refresh this order"
+              >
+                <Text style={styles.cancelledRefreshText}>{refreshing ? 'Refreshing…' : 'Refresh'}</Text>
+              </Pressable>
             </View>
           </View>
         )}
@@ -460,6 +484,8 @@ const styles = StyleSheet.create({
   cancelledBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#fef2f2', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#fecaca' },
   cancelledTitle: { color: '#991b1b', fontWeight: '700', fontSize: 13, marginBottom: 3 },
   cancelledBody: { color: '#7f1d1d', fontSize: 12, lineHeight: 18 },
+  cancelledRefresh: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#fecaca', backgroundColor: '#fff' },
+  cancelledRefreshText: { color: '#991b1b', fontWeight: '600', fontSize: 12 },
   noDriverBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#fffbeb', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#fde68a' },
   noDriverTitle: { color: '#92400e', fontWeight: '700', fontSize: 13, marginBottom: 3 },
   noDriverBody: { color: '#78350f', fontSize: 12, lineHeight: 18 },

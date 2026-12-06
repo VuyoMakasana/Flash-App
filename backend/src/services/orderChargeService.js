@@ -271,8 +271,12 @@ async function finishCardPayment(orderId, {
     console.warn(`${logPrefix} paid transition skipped:`, transitionErr.message);
   }
 
-  if (isClosedNow()) {
-    const openAt = getNextOpenTime();
+  // The clock is read once (CodeRabbit on #118): read twice, a payment in the
+  // millisecond around 07:00 could be judged "closed" and then given
+  // TOMORROW's opening time, waiting a day.
+  const now = new Date();
+  if (isClosedNow(now)) {
+    const openAt = getNextOpenTime(now);
     await pool.query(
       `UPDATE orders SET scheduled_for = $1, updated_at = NOW() WHERE id = $2`,
       [openAt, orderId],

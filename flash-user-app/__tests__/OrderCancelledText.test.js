@@ -4,7 +4,7 @@
  * late payment is being refunded, instead of the general refund-policy text.
  */
 import React from 'react';
-import { render, screen } from '@testing-library/react-native';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 
@@ -65,6 +65,8 @@ describe('cancelledOrderText', () => {
 
   test('the wording', () => {
     expect(UNPAID_CANCELLED_TEXT).toBe("This order was cancelled because payment wasn't completed. You haven't been charged.");
+    // True before and after the refund completes (CodeRabbit on #118).
+    expect(LATE_PAYMENT_REFUNDED_TEXT).toBe("This order was cancelled because payment wasn't completed in time. A payment for it arrived afterwards, and Flash refunds it to you in full.");
   });
 });
 
@@ -93,4 +95,26 @@ describe('OrderStatusScreen: cancelled banner', () => {
     render(<OrderStatusScreen />);
     expect((await screen.findByTestId('order-cancelled-text', undefined, WAIT)).props.children).toBe(GENERAL_CANCELLED_TEXT);
   });
+
+  test('Refresh fetches the order again: a payment that arrived after the cancel then shows', async () => {
+    mockParams = { order: cancelledOrder({ cancellation_reason: 'payment_not_completed_timeout' }) };
+    api.orders.getOrder.mockResolvedValueOnce({
+      order: cancelledOrder({ cancellation_reason: 'payment_not_completed_timeout', late_payment_refunded: true }),
+    });
+    render(<OrderStatusScreen />);
+    expect(screen.getByTestId('order-cancelled-text').props.children).toBe(UNPAID_CANCELLED_TEXT);
+    fireEvent.press(screen.getByTestId('order-cancelled-refresh'));
+    await waitFor(() => expect(screen.getByTestId('order-cancelled-text').props.children).toBe(LATE_PAYMENT_REFUNDED_TEXT), WAIT);
+    expect(api.orders.getOrder).toHaveBeenCalledWith('o1');
+  });
+
+  test('a failed refresh keeps what is on screen', async () => {
+    mockParams = { order: cancelledOrder({ cancellation_reason: 'payment_not_completed_timeout' }) };
+    api.orders.getOrder.mockRejectedValueOnce(new Error('offline'));
+    render(<OrderStatusScreen />);
+    fireEvent.press(screen.getByTestId('order-cancelled-refresh'));
+    await waitFor(() => expect(api.orders.getOrder).toHaveBeenCalledTimes(1), WAIT);
+    expect(screen.getByTestId('order-cancelled-text').props.children).toBe(UNPAID_CANCELLED_TEXT);
+  });
 });
+

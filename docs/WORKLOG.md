@@ -20,7 +20,17 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **Tests:** new `tests/integration/unpaidStockHold.test.js` (17, real Postgres: 31 vs 29 minutes for both cases; failed/abandoned/reversed; success through the webhook's steps, store open and closed; pending/ongoing/error/"not found" change nothing; paid orders never touched; cron + webhook + customer cancel racing over 9 rounds with each one leading in turn, all three winners seen; late payment refunded with stock not taken again; webhook + reconciliation seeing the same success over 8 rounds). New `tests/unit/unpaidStockHold.test.js` (15). User app `__tests__/OrderCancelledText.test.js` (9). Two existing assertions changed, only because the founder changed the number: `stuckOrderRecovery` "defaults to 60 minutes" → 30, `refundCapsAndStalePayments` "older than 60 minutes" → 30. No webhook or reconciliation test was changed.
 - **Verified locally:** backend `npm test` 95 suites, 1,519 tests (93 / 1,487 before), unit + integration on the local test DB; user app jest 13 suites, 81 tests (12 / 72 before); user app `expo export` (Android) bundles. No schema change, no new dependency; `paystackService.js` and the store portal untouched.
 - **Not verified:** on a phone; against real Paystack (never called in tests).
-- **Open:** FI-195 (Paystack "not found" held for ever; founder leaning recorded), FI-196 (50-oldest limit), FI-197 (two pushes per card payment). FI-191 partly done (timeout cancels now refresh the product list).
+- **Open:** FI-198 (07:00 release gap), FI-195 (Paystack "not found" held for ever; founder leaning recorded), FI-196 (50-oldest limit), FI-197 (two pushes per card payment). FI-191 partly done (timeout cancels now refresh the product list).
+- **CodeRabbit on #118 (9f16c27), founder-approved fixes:** 7 points (3 inline, 1 in the review body, 3 architecture notes). Fixed:
+  - a cancelled order refuses new payments: `paymentController.initializePayment` (checked before `paystackService.initializePayment`, which #114 changes and is untouched) and `chargeSavedCard` (under the row lock) answer 409 `ORDER_CANCELLED` "This order was cancelled. Please place a new order." without calling Paystack;
+  - safety net `paymentReconciliationJob.reconcileCancelledOrderPayments` in the 5-minute payment cron: orders cancelled in the last 48 hours with a reference and `payment_status` 'pending'/'failed', newest first, 50 per run, one Paystack call at a time; only a success acts, through `applyOrderCharge` (stray, full refund, admin alert); the order and stock are never changed; a reference already recorded as stray is skipped;
+  - `late_payment_refunded` counts `stray_refunded` too, and the app's wording ("A payment for it arrived afterwards, and Flash refunds it to you in full.") is true before and after the refund completes;
+  - `finishCardPayment` reads the clock once;
+  - the order screen has a Refresh button on a cancelled order.
+
+  Recorded, not changed: FI-198 (07:00 release gap). Not done: combining cache clears per cron run (trivial at this size).
+  Tests: 10 more integration tests (refusals with Paystack never called; lost webhook recorded and refunded once, second run does nothing, still shown after the refund completes; webhook + safety net at once over 6 rounds: one refund; 'paid'/'refunded' never picked up; 49 h not checked, 47 h checked; failed/abandoned/error do nothing). Removing the payment_status filter, or widening the 48-hour window, makes these tests fail. 2 more app tests (Refresh).
+  Verified locally: backend `npm test` 95 suites, 1,529 tests; user app 13 suites, 83 tests; `expo export` (Android) bundles.
 
 ---
 

@@ -65,6 +65,7 @@ const setupSocket = require("./socket/socketServer");
 const {
   reconcilePendingPayments,
   cancelStalePendingPayments,
+  reconcileCancelledOrderPayments,
   reconcileStuckRefunds,
   reconcileMissingRefunds,
   reconcileStrayRefunds,
@@ -375,6 +376,13 @@ let _io = io;
       await reconcileStrayRefunds();
     } catch (e) {
       console.warn("[Cron] stray refund reconciliation error:", e.message);
+    }
+    // FI-187 follow-up: a payment on an already-cancelled order whose
+    // webhook was lost is recorded as stray and refunded (48-hour lookback).
+    try {
+      await reconcileCancelledOrderPayments();
+    } catch (e) {
+      console.warn("[Cron] cancelled-order payment check error:", e.message);
     }
   });
 

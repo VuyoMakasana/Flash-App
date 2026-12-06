@@ -159,6 +159,71 @@ async function cancelStalePendingPayments(io, { staleMinutes = STALE_PAYMENT_MIN
   return { cancelled };
 }
 
+// FI-187 follow-up (CodeRabbit on #118): how far back the cancelled-order
+// safety net looks.
+const CANCELLED_PAYMENT_LOOKBACK_HOURS = 48;
+
+// Safety net for a payment made on an order that is already cancelled, whose
+// charge.success webhook never arrived. reconcilePendingPayments skips
+// cancelled orders, so without this such a charge was never recorded and
+// never refunded. Typical case: the customer pays on a Paystack page that
+// was already open when the 30-minute timeout cancelled the order.
+//
+// Looks at orders cancelled in the last 48 hours that have a Paystack
+// reference and were never paid (payment_status 'pending' or 'failed'; a
+// 'paid' or 'refunded' order is the normal refund flow's business), newest
+// cancellation first, at most 50 per run, one Paystack call at a time.
+// Orders whose reference is already recorded as a stray payment are skipped.
+//
+// Only a 'success' acts, and only through applyOrderCharge, the same function
+// as the webhook: on a cancelled order it records the payment as stray,
+// refunds it in full and alerts admins. The order and its stock are never
+// changed here. Any other answer, or an error, does nothing.
+async function reconcileCancelledOrderPayments({ lookbackHours = CANCELLED_PAYMENT_LOOKBACK_HOURS } = {}) {
+  const result = await db.query(
+    `SELECT o.id, o.paystack_reference
+     FROM orders o
+     CROSS JOIN LATERAL (
+       SELECT COALESCE(
+         (SELECT MAX(oc.created_at) FROM order_cancellations oc WHERE oc.order_id = o.id),
+         o.updated_at
+       ) AS cancelled_at
+     ) c
+     WHERE o.status = 'cancelled'
+       AND o.paystack_reference IS NOT NULL
+       AND o.payment_status IN ('pending', 'failed')
+       AND c.cancelled_at > NOW() - ($1 || ' hours')::interval
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p
+         WHERE p.order_id = o.id
+           AND p.status IN ('stray', 'stray_refunded')
+           AND p.metadata->>'reference' = o.paystack_reference
+       )
+     ORDER BY c.cancelled_at DESC
+     LIMIT 50`,
+    [lookbackHours],
+  );
+
+  let recorded = 0;
+  for (const order of result.rows) {
+    try {
+      const tx = await paystackService.fetchTransactionStatus(order.paystack_reference);
+      if (tx.status !== "success") continue;
+      const applied = await applyOrderCharge({
+        orderId: order.id,
+        reference: order.paystack_reference,
+        transactionId: tx.transactionId,
+        amount: tx.amount,
+        currency: tx.currency,
+      }, { source: "reconciliation_cancelled_order" });
+      if (applied.outcome === "stray") recorded += 1;
+    } catch (err) {
+      console.warn(`[Reconciliation] cancelled-order payment check failed for order ${order.id}: ${err.message}`);
+    }
+  }
+  return { recorded, checked: result.rows.length };
+}
+
 // Polling fallback for refund.processed/refund.failed webhooks — mirrors
 // reconcilePendingPayments' role for charge.success above (webhook-primary,
 // poll as a safety net for a missed webhook). A refund stuck 'processing'
@@ -430,6 +495,7 @@ module.exports = {
   willRetryRefundAutomatically,
   reconcilePendingPayments,
   cancelStalePendingPayments,
+  reconcileCancelledOrderPayments,
   reconcileStuckRefunds,
   reconcileOrphanedProcessingRefunds,
   reconcileMissingRefunds,
@@ -437,4 +503,5 @@ module.exports = {
   retryCancelledOrderRefund,
   manualRetryOrderRefund,
   STALE_PAYMENT_MINUTES,
+  CANCELLED_PAYMENT_LOOKBACK_HOURS,
 };
