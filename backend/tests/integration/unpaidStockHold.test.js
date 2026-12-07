@@ -208,6 +208,7 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
       { status: true, data: { id: `rf_${crypto.randomBytes(4).toString('hex')}`, status: 'pending' } }
     ));
     jest.spyOn(hours, 'isClosedNow').mockReturnValue(false);
+    jobs.resetCancelledOrderCursor(); // the safety net's position is per process
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -667,5 +668,52 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
     expect(alertsFor(id)).toHaveLength(0);
     expect(await stockOf()).toBe(held);
     expect((await orderRow(id)).status).toBe('cancelled');
+  });
+  test('the safety net cycles through every candidate across runs, then starts again from the newest', async () => {
+    // Three more cancelled orders; the OLDEST was paid on its old page and
+    // its webhook was lost. With 2 per run, a fixed "newest 2" would never
+    // reach it.
+    const oldest = await cancelledOrder();
+    await pool.query(
+      `UPDATE order_cancellations SET created_at = NOW() - interval '10 hours' WHERE order_id = $1`, [oldest.id],
+    );
+    await cancelledOrder();
+    await cancelledOrder();
+    await successFor(oldest.id, oldest.reference);
+
+    // Everything the safety net should look at (same rules as its query).
+    const candidates = (await pool.query(
+      `SELECT o.paystack_reference AS ref
+       FROM orders o
+       CROSS JOIN LATERAL (SELECT COALESCE((SELECT MAX(oc.created_at) FROM order_cancellations oc
+                                            WHERE oc.order_id = o.id), o.updated_at) AS cancelled_at) c
+       WHERE o.status = 'cancelled' AND o.paystack_reference IS NOT NULL
+         AND o.payment_status IN ('pending', 'failed')
+         AND c.cancelled_at > NOW() - interval '48 hours'
+         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id
+                         AND p.status IN ('stray', 'stray_refunded')
+                         AND p.metadata->>'reference' = o.paystack_reference)
+       ORDER BY c.cancelled_at DESC, o.id DESC`,
+    )).rows.map((r) => r.ref);
+    expect(candidates.length).toBeGreaterThanOrEqual(3);
+    expect(candidates[candidates.length - 1]).toBe(oldest.reference);
+
+    const asked = [];
+    const runs = Math.ceil(candidates.length / 2);
+    for (let i = 0; i < runs; i += 1) {
+      paystackService.fetchTransactionStatus.mockClear();
+      const r = await jobs.reconcileCancelledOrderPayments({ batchSize: 2 });
+      expect(r.checked).toBeLessThanOrEqual(2);
+      asked.push(...paystackService.fetchTransactionStatus.mock.calls.map((c) => c[0]));
+    }
+    // Every candidate was asked about exactly once in one full cycle, in order.
+    expect(asked).toEqual(candidates);
+    expect((await payments(oldest.id)).map((p) => p.status)).toEqual(['stray']);
+    expect(await refunds(oldest.id)).toHaveLength(1);
+
+    // The next run starts again from the newest.
+    paystackService.fetchTransactionStatus.mockClear();
+    await jobs.reconcileCancelledOrderPayments({ batchSize: 2 });
+    expect(paystackService.fetchTransactionStatus.mock.calls[0][0]).toBe(candidates[0]);
   });
 });

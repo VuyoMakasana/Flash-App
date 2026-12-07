@@ -20,7 +20,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **Tests:** new `tests/integration/unpaidStockHold.test.js` (17, real Postgres: 31 vs 29 minutes for both cases; failed/abandoned/reversed; success through the webhook's steps, store open and closed; pending/ongoing/error/"not found" change nothing; paid orders never touched; cron + webhook + customer cancel racing over 9 rounds with each one leading in turn, all three winners seen; late payment refunded with stock not taken again; webhook + reconciliation seeing the same success over 8 rounds). New `tests/unit/unpaidStockHold.test.js` (15). User app `__tests__/OrderCancelledText.test.js` (9). Two existing assertions changed, only because the founder changed the number: `stuckOrderRecovery` "defaults to 60 minutes" → 30, `refundCapsAndStalePayments` "older than 60 minutes" → 30. No webhook or reconciliation test was changed.
 - **Verified locally:** backend `npm test` 95 suites, 1,519 tests (93 / 1,487 before), unit + integration on the local test DB; user app jest 13 suites, 81 tests (12 / 72 before); user app `expo export` (Android) bundles. No schema change, no new dependency; `paystackService.js` and the store portal untouched.
 - **Not verified:** on a phone; against real Paystack (never called in tests).
-- **Open:** FI-198 (07:00 release gap), FI-195 (Paystack "not found" held for ever; founder leaning recorded), FI-196 (50-oldest limit), FI-197 (two pushes per card payment). FI-191 partly done (timeout cancels now refresh the product list).
+- **Open:** FI-199 (old payment page, lost webhook), FI-198 (07:00 release gap), FI-195 (Paystack "not found" held for ever; founder leaning recorded), FI-196 (50-oldest limit), FI-197 (two pushes per card payment). FI-191 partly done (timeout cancels now refresh the product list).
 - **CodeRabbit on #118 (9f16c27), founder-approved fixes:** 7 points (3 inline, 1 in the review body, 3 architecture notes). Fixed:
   - a cancelled order refuses new payments: `paymentController.initializePayment` (checked before `paystackService.initializePayment`, which #114 changes and is untouched) and `chargeSavedCard` (under the row lock) answer 409 `ORDER_CANCELLED` "This order was cancelled. Please place a new order." without calling Paystack;
   - safety net `paymentReconciliationJob.reconcileCancelledOrderPayments` in the 5-minute payment cron: orders cancelled in the last 48 hours with a reference and `payment_status` 'pending'/'failed', newest first, 50 per run, one Paystack call at a time; only a success acts, through `applyOrderCharge` (stray, full refund, admin alert); the order and stock are never changed; a reference already recorded as stray is skipped;
@@ -31,6 +31,19 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   Recorded, not changed: FI-198 (07:00 release gap). Not done: combining cache clears per cron run (trivial at this size).
   Tests: 10 more integration tests (refusals with Paystack never called; lost webhook recorded and refunded once, second run does nothing, still shown after the refund completes; webhook + safety net at once over 6 rounds: one refund; 'paid'/'refunded' never picked up; 49 h not checked, 47 h checked; failed/abandoned/error do nothing). Removing the payment_status filter, or widening the 48-hour window, makes these tests fail. 2 more app tests (Refresh).
   Verified locally: backend `npm test` 95 suites, 1,529 tests; user app 13 suites, 83 tests; `expo export` (Android) bundles.
+- **CodeRabbit's second review of #118 (71dbf9b), founder-approved fixes:** 6 points (3 inline, 3 architecture notes; one inline was its earlier refresh comment, already fixed). Fixed:
+  - the safety net cycles through every candidate: each run resumes after the last order it checked (newest cancellation first, keyset on cancellation time + id, time carried as exact text) and starts again from the newest at the end; the position resets on restart (accepted);
+  - the safety net is its own cron job, `cancelled-order-payments`, every 5 minutes, so its Paystack calls never delay `payment-reconciliation`; the cron runner already never lets a job overlap itself;
+  - a failed Refresh shows "Couldn’t refresh. Try again." with a retry (APP_STATES Rules 4 and 6); a successful refresh that finds nothing new stays quiet.
+
+  Recorded: FI-199 (old payment page with a lost webhook; open, after #114). Already recorded: FI-198.
+  Tests:
+  - integration: a full cycle with 2 per run asks about every candidate exactly once, in order, records the oldest one's late payment, then starts again from the newest; if the cursor never advances, the test fails;
+  - unit (`cancelledOrderSafetyNetCron.test.js`, 5): its own job every 5 minutes; payment-reconciliation no longer runs it; a slow safety net doesn't hold up payment-reconciliation; a second tick is skipped while it runs; an error is contained;
+  - app (2): failed refresh, then retry; a quiet successful refresh.
+
+  One existing assertion changed, because a job was added on purpose: `cronRegistration.test.js` 16 → 17 jobs.
+  Verified locally: backend `npm test` 96 suites, 1,535 tests; user app 13 suites, 84 tests; `expo export` (Android) bundles.
 
 ---
 

@@ -377,8 +377,15 @@ let _io = io;
     } catch (e) {
       console.warn("[Cron] stray refund reconciliation error:", e.message);
     }
-    // FI-187 follow-up: a payment on an already-cancelled order whose
-    // webhook was lost is recorded as stray and refunded (48-hour lookback).
+  });
+
+  // CANCELLED-ORDER PAYMENT SAFETY NET: every 5 minutes, as its own job
+  // (FI-187 follow-up). A payment on an already-cancelled order whose webhook
+  // was lost is recorded as stray and refunded (48-hour lookback). Separate
+  // from payment-reconciliation so its Paystack calls never delay the
+  // pending-payment and refund checks; the cron runner never lets a job
+  // overlap itself (a tick while the previous run is going is skipped).
+  job("cancelled-order-payments", "*/5 * * * *", async () => {
     try {
       await reconcileCancelledOrderPayments();
     } catch (e) {

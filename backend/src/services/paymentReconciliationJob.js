@@ -171,17 +171,32 @@ const CANCELLED_PAYMENT_LOOKBACK_HOURS = 48;
 //
 // Looks at orders cancelled in the last 48 hours that have a Paystack
 // reference and were never paid (payment_status 'pending' or 'failed'; a
-// 'paid' or 'refunded' order is the normal refund flow's business), newest
-// cancellation first, at most 50 per run, one Paystack call at a time.
-// Orders whose reference is already recorded as a stray payment are skipped.
+// 'paid' or 'refunded' order is the normal refund flow's business), at most
+// 50 per run, one Paystack call at a time. Orders whose reference is already
+// recorded as a stray payment are skipped. Runs as its own cron job
+// (server.js), so it never delays the other payment checks.
+//
+// Cycles through every candidate (CodeRabbit on #118): each run starts
+// where the last one stopped (newest cancellation first), and starts again
+// from the newest once it reaches the end. Without this, the same 50 newest
+// candidates could fill every run while an older one with a real payment
+// aged out unchecked. The position lives in memory; a restart starts again
+// from the newest (accepted by the founder).
 //
 // Only a 'success' acts, and only through applyOrderCharge, the same function
 // as the webhook: on a cancelled order it records the payment as stray,
 // refunds it in full and alerts admins. The order and its stock are never
 // changed here. Any other answer, or an error, does nothing.
-async function reconcileCancelledOrderPayments({ lookbackHours = CANCELLED_PAYMENT_LOOKBACK_HOURS } = {}) {
+let cancelledOrderCursor = null; // { cancelledAt, id } of the last order checked
+
+function resetCancelledOrderCursor() {
+  cancelledOrderCursor = null;
+}
+
+async function findCancelledOrderCandidates(lookbackHours, batchSize, cursor) {
   const result = await db.query(
-    `SELECT o.id, o.paystack_reference
+    `SELECT o.id, o.paystack_reference,
+            c.cancelled_at::text AS cursor_at -- exact (microseconds); a JS Date would round to ms
      FROM orders o
      CROSS JOIN LATERAL (
        SELECT COALESCE(
@@ -199,13 +214,31 @@ async function reconcileCancelledOrderPayments({ lookbackHours = CANCELLED_PAYME
            AND p.status IN ('stray', 'stray_refunded')
            AND p.metadata->>'reference' = o.paystack_reference
        )
-     ORDER BY c.cancelled_at DESC
-     LIMIT 50`,
-    [lookbackHours],
+       AND ($3::timestamptz IS NULL OR (c.cancelled_at, o.id) < ($3::timestamptz, $4::uuid))
+     ORDER BY c.cancelled_at DESC, o.id DESC
+     LIMIT $2`,
+    [lookbackHours, batchSize, cursor ? cursor.cancelledAt : null, cursor ? cursor.id : null],
   );
+  return result.rows;
+}
+
+async function reconcileCancelledOrderPayments({
+  lookbackHours = CANCELLED_PAYMENT_LOOKBACK_HOURS,
+  batchSize = 50,
+} = {}) {
+  let rows = await findCancelledOrderCandidates(lookbackHours, batchSize, cancelledOrderCursor);
+  if (!rows.length && cancelledOrderCursor) {
+    // Past the end of the list: start again from the newest.
+    cancelledOrderCursor = null;
+    rows = await findCancelledOrderCandidates(lookbackHours, batchSize, null);
+  }
+  // A short batch reached the end; the next run starts from the newest.
+  cancelledOrderCursor = rows.length === batchSize
+    ? { cancelledAt: rows[rows.length - 1].cursor_at, id: rows[rows.length - 1].id }
+    : null;
 
   let recorded = 0;
-  for (const order of result.rows) {
+  for (const order of rows) {
     try {
       const tx = await paystackService.fetchTransactionStatus(order.paystack_reference);
       if (tx.status !== "success") continue;
@@ -221,7 +254,7 @@ async function reconcileCancelledOrderPayments({ lookbackHours = CANCELLED_PAYME
       console.warn(`[Reconciliation] cancelled-order payment check failed for order ${order.id}: ${err.message}`);
     }
   }
-  return { recorded, checked: result.rows.length };
+  return { recorded, checked: rows.length };
 }
 
 // Polling fallback for refund.processed/refund.failed webhooks — mirrors
@@ -496,6 +529,7 @@ module.exports = {
   reconcilePendingPayments,
   cancelStalePendingPayments,
   reconcileCancelledOrderPayments,
+  resetCancelledOrderCursor,
   reconcileStuckRefunds,
   reconcileOrphanedProcessingRefunds,
   reconcileMissingRefunds,
