@@ -12,7 +12,7 @@ import { AccessibilityInfo, Animated } from 'react-native';
 const PULSE_MS = 800;
 
 // null = not known yet; treated like "reduce motion on" (no animation).
-function useReduceMotion() {
+export function useReduceMotion() {
   const [reduceMotion, setReduceMotion] = useState(null);
 
   useEffect(() => {

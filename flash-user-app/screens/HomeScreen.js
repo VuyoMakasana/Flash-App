@@ -1,27 +1,38 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, Pressable,
-  Image, TextInput, ScrollView, StatusBar, RefreshControl,
+  TextInput, ScrollView, StatusBar, RefreshControl, useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
 import Skeleton from '../components/Skeleton';
+import HomeProductCard, { CARD_RADIUS, PHOTO_ASPECT } from '../components/HomeProductCard';
 
 const CATEGORIES = ['All', 'Men', 'Women', 'Sports', 'Casual'];
 
-// Placeholder cards shown while products load: same grid, same card size.
+// Placeholder cards shown while products load: same shape and size as the
+// real card (HomeProductCard), so nothing jumps when products arrive.
 const SKELETON_ITEMS = ['s1', 's2', 's3', 's4', 's5', 's6'].map(id => ({ id }));
 
-function SkeletonCard() {
+// The list's side padding (styles.grid) — the card fills the rest of the width.
+const LIST_PADDING = 16;
+
+// A card counts as visible (photos may slide) when 60% of it is on screen.
+const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 60 };
+
+function SkeletonCard({ width }) {
   return (
-    <View style={styles.card} testID="product-skeleton">
-      <Skeleton width="100%" height={180} radius={0} />
-      <View style={styles.info}>
-        <Skeleton width="80%" height={17} radius={6} />
-        <Skeleton width="45%" height={14} radius={6} />
-        <Skeleton width="35%" height={18} radius={6} style={{ marginTop: 4 }} />
+    <View style={styles.skeletonCard} testID="product-skeleton">
+      <Skeleton width="100%" height={Math.round(width * PHOTO_ASPECT)} radius={0} />
+      <View style={styles.skeletonInfo}>
+        <View style={styles.skeletonText}>
+          <Skeleton width="70%" height={22} radius={6} />
+          <Skeleton width="50%" height={13} radius={6} />
+          <Skeleton width="30%" height={26} radius={6} style={{ marginTop: 4 }} />
+        </View>
+        <Skeleton width={48} height={48} radius={24} />
       </View>
     </View>
   );
@@ -39,7 +50,28 @@ export default function HomeScreen() {
   // the backend actually supports multiple stores.
   const [activeStore, setActiveStore] = useState('all');
 
-  useFocusEffect(useCallback(() => { analytics.screenViewed('Home'); }, []));
+  // Card photos only slide while Home is on screen and the card is visible.
+  const [focused, setFocused] = useState(false);
+  const [visibleIds, setVisibleIds] = useState(() => new Set());
+  const { width: windowWidth } = useWindowDimensions();
+  const cardWidth = Math.max(0, windowWidth - LIST_PADDING * 2);
+
+  useFocusEffect(useCallback(() => {
+    analytics.screenViewed('Home');
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  // FlatList needs these to stay the same object for the list's whole life.
+  const viewabilityConfig = useRef(VIEWABILITY_CONFIG).current;
+  const onViewableItemsChanged = useRef(({ viewableItems }) => {
+    setVisibleIds(new Set(viewableItems.filter(v => v.isViewable).map(v => v.item?.id)));
+  }).current;
+
+  const openProduct = useCallback(
+    (product) => navigation.navigate('Product', { product }),
+    [navigation],
+  );
 
   const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
 
@@ -66,25 +98,12 @@ export default function HomeScreen() {
   }, [reloadProducts]);
 
   const renderProduct = ({ item }) => (
-    <Pressable style={styles.card} onPress={() => navigation.navigate('Product', { product: item })}>
-      <Image source={{ uri: item.image }} style={styles.img} />
-      {/* Sold out stays visible (the next drop restocks it), marked on the photo. */}
-      {item.soldOut && (
-        <View style={styles.soldOutTag} testID={`sold-out-${item.id}`}>
-          <Text style={styles.soldOutTagText}>Sold out</Text>
-        </View>
-      )}
-      {item.badge && (
-        <View style={styles.badgeTag}>
-          <Text style={styles.badgeTagText}>{item.badge}</Text>
-        </View>
-      )}
-      <View style={styles.info}>
-        <Text style={styles.name} numberOfLines={1}>{item.name}</Text>
-        <Text style={styles.cat2}>{item.category}</Text>
-        <Text style={styles.price}>R{item.price}</Text>
-      </View>
-    </Pressable>
+    <HomeProductCard
+      product={item}
+      width={cardWidth}
+      active={focused && visibleIds.has(item.id)}
+      onOpen={openProduct}
+    />
   );
 
   let emptyState;
@@ -192,14 +211,14 @@ export default function HomeScreen() {
         style={styles.list}
         data={showSkeleton ? SKELETON_ITEMS : showError ? [] : filtered}
         keyExtractor={item => item.id}
-        numColumns={2}
-        columnWrapperStyle={{ gap: 12 }}
         contentContainerStyle={styles.grid}
         showsVerticalScrollIndicator={false}
         scrollEnabled={!showSkeleton}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0a0a0a" />}
         ListEmptyComponent={emptyState}
-        renderItem={showSkeleton ? () => <SkeletonCard /> : renderProduct}
+        renderItem={showSkeleton ? () => <SkeletonCard width={cardWidth} /> : renderProduct}
+        viewabilityConfig={viewabilityConfig}
+        onViewableItemsChanged={onViewableItemsChanged}
         testID="product-grid"
       />
     </View>
@@ -227,17 +246,10 @@ const styles = StyleSheet.create({
   catActive: { backgroundColor: '#0a0a0a' },
   catText: { fontWeight: '700', color: '#374151' },
   catTextActive: { color: '#fff' },
-  grid: { padding: 16, gap: 12, paddingBottom: 32 },
-  card: { flex: 1, backgroundColor: '#fff', borderRadius: 16, overflow: 'hidden', shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 10, elevation: 2 },
-  img: { width: '100%', height: 180, backgroundColor: '#e5e7eb' },
-  badgeTag: { position: 'absolute', top: 10, left: 10, backgroundColor: '#0a0a0a', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-  badgeTagText: { color: '#fff', fontSize: 11, fontWeight: '700' },
-  soldOutTag: { position: 'absolute', top: 10, right: 10, backgroundColor: '#fff', borderWidth: 1, borderColor: '#0a0a0a', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-  soldOutTagText: { color: '#0a0a0a', fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
-  info: { padding: 12, gap: 2 },
-  name: { fontWeight: '700', fontSize: 14, color: '#111827' },
-  cat2: { color: '#9ca3af', fontSize: 12 },
-  price: { fontWeight: '800', color: '#0a0a0a', fontSize: 15, marginTop: 4 },
+  grid: { padding: LIST_PADDING, gap: 16, paddingBottom: 32 },
+  skeletonCard: { backgroundColor: '#fff', borderRadius: CARD_RADIUS, overflow: 'hidden' },
+  skeletonInfo: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 18, paddingTop: 14, paddingBottom: 18, gap: 12 },
+  skeletonText: { flex: 1, gap: 8 },
   empty: { alignItems: 'center', justifyContent: 'center', paddingVertical: 60, paddingHorizontal: 24, gap: 12 },
   emptyTitle: { color: '#111827', fontWeight: '800', fontSize: 16 },
   emptyText: { color: '#9ca3af', fontWeight: '600', textAlign: 'center' },
