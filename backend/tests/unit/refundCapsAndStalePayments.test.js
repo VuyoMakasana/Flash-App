@@ -79,14 +79,15 @@ describe('cancelStalePendingPayments', () => {
 
   const lockedUnpaid = { status: 'payment_pending', payment_status: 'pending', paystack_reference: REF };
 
-  test('only looks at unpaid card orders older than 60 minutes', async () => {
+  // FI-187 (founder decision 2026-12-07): the hold went from 60 to 30 minutes.
+  test('only looks at unpaid card orders older than 30 minutes', async () => {
     pool.query = jest.fn().mockResolvedValue({ rows: [] });
     await cancelStalePendingPayments(null);
     const [sql, params] = pool.query.mock.calls[0];
     expect(sql).toMatch(/status IN \('created', 'payment_pending'\)/);
     expect(sql).toMatch(/payment_status IN \('pending', 'failed'\)/);
     expect(sql).toMatch(/paystack_reference IS NOT NULL/);
-    expect(params).toEqual([60]);
+    expect(params).toEqual([30]);
   });
 
   test.each(['failed', 'abandoned', 'reversed'])('Paystack says %s: cancelled through the state machine (which restocks once)', async (status) => {

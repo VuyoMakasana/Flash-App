@@ -65,6 +65,7 @@ const setupSocket = require("./socket/socketServer");
 const {
   reconcilePendingPayments,
   cancelStalePendingPayments,
+  reconcileCancelledOrderPayments,
   reconcileStuckRefunds,
   reconcileMissingRefunds,
   reconcileStrayRefunds,
@@ -375,6 +376,20 @@ let _io = io;
       await reconcileStrayRefunds();
     } catch (e) {
       console.warn("[Cron] stray refund reconciliation error:", e.message);
+    }
+  });
+
+  // CANCELLED-ORDER PAYMENT SAFETY NET: every 5 minutes, as its own job
+  // (FI-187 follow-up). A payment on an already-cancelled order whose webhook
+  // was lost is recorded as stray and refunded (48-hour lookback). Separate
+  // from payment-reconciliation so its Paystack calls never delay the
+  // pending-payment and refund checks; the cron runner never lets a job
+  // overlap itself (a tick while the previous run is going is skipped).
+  job("cancelled-order-payments", "*/5 * * * *", async () => {
+    try {
+      await reconcileCancelledOrderPayments();
+    } catch (e) {
+      console.warn("[Cron] cancelled-order payment check error:", e.message);
     }
   });
 
@@ -752,7 +767,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     }
   });
 
-  // PAYMENT-NEVER-INITIATED AUTO-CANCEL: Runs every 15 minutes.
+  // PAYMENT-NEVER-INITIATED AUTO-CANCEL: Runs every 5 minutes (FI-187: 30-minute hold).
   // §2.10 audit (stuck-order state machine) — a customer who abandons
   // checkout before ever calling initializePayment leaves that order, and
   // the real flash_inventory stock Order.create() already decremented for
@@ -761,7 +776,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // the real logic and reasoning — kept there, not here, so it's
   // independently unit-testable like paymentReconciliationJob.js's
   // functions already are.
-  job("cancel-payment-never-initiated", "*/15 * * * *", async () => {
+  job("cancel-payment-never-initiated", "*/5 * * * *", async () => {
     try {
       const { cancelAbandonedPaymentPendingOrders } = require('./services/orderStateMachineService');
       await cancelAbandonedPaymentPendingOrders({ io: _io });

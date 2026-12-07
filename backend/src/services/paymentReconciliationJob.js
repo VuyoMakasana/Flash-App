@@ -1,41 +1,34 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
 const RefundService = require("./refundService");
-const { updateOrderStatus, notifyAdminNewOrderPendingAcceptance } = require("./orderStateMachineService");
-const { applyOrderCharge } = require("./orderChargeService");
+const { updateOrderStatus } = require("./orderStateMachineService");
+const { applyOrderCharge, finishCardPayment } = require("./orderChargeService");
+const { afterUnpaidOrderCancelled } = require("./unpaidOrderCancellation");
+const { UNPAID_ORDER_HOLD_MINUTES } = require("../utils/constants");
 
-// Step 1 (#102): how long an unpaid card order keeps its reserved stock
-// before a definite "not paid" answer from Paystack cancels it.
-const STALE_PAYMENT_MINUTES = 60;
+// Step 1 (#102), FI-187: how long an unpaid card order keeps its reserved
+// stock before a definite "not paid" answer from Paystack cancels it. One
+// setting for both unpaid-order checks (utils/constants.js).
+const STALE_PAYMENT_MINUTES = UNPAID_ORDER_HOLD_MINUTES;
 
-// Moves a just-paid order into store acceptance. Same follow-on steps the
-// job always ran after marking an order paid.
-async function advancePaidOrder(orderId, io) {
+// FI-187: finishes a just-paid order with the SAME steps as the
+// charge.success webhook (orderChargeService.finishCardPayment): 'paid',
+// then 'scheduled_for_morning' when the store is closed (before this, the
+// job always moved it to store acceptance, even at night), otherwise
+// 'pending_store_acceptance' plus the admin alert. Never throws, as before:
+// recover-stuck-paid finishes anything left half done.
+async function advancePaidOrder(orderId, io, userId) {
   try {
-    await updateOrderStatus(orderId, "paid", {
+    await finishCardPayment(orderId, {
+      userId,
+      io,
       actorId: "reconciliation_job",
       actorRole: "system",
-      io,
+      logPrefix: "[Reconciliation]",
     });
-  } catch (_) {}
-
-  // No longer transitions straight to waiting_for_driver / auto-
-  // assigns below -- a paid order now waits for a real store
-  // accept/reject (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0)
-  // before driver matching begins, same as the webhook/cash paths
-  // this job exists to catch missed webhooks for.
-  try {
-    const updated = await updateOrderStatus(orderId, "pending_store_acceptance", {
-      actorId: "reconciliation_job",
-      actorRole: "system",
-      io,
-    });
-    // §2.12 audit — same reasoning as webhookController's own call
-    // site for this exact transition: a new order reaching
-    // pending_store_acceptance previously had zero admin-facing
-    // signal. Best-effort.
-    notifyAdminNewOrderPendingAcceptance(updated, io);
-  } catch (_) {}
+  } catch (err) {
+    console.warn(`[Reconciliation] follow-up after payment failed for order ${orderId}: ${err.message}`);
+  }
 }
 
 // Catches a missed charge.success webhook. Step 1 (#102): a success found
@@ -69,7 +62,7 @@ async function reconcilePendingPayments(io) {
       }, { source: "reconciliation" });
 
       if (applied.outcome === "paid") {
-        await advancePaidOrder(order.id, io);
+        await advancePaidOrder(order.id, io, applied.userId || order.user_id);
       }
     } catch (err) {
       console.warn(`[Reconciliation] orderId=${order.id} failed: ${err.message}`);
@@ -79,7 +72,13 @@ async function reconcilePendingPayments(io) {
 
 // Step 1 (#102), founder rule: an unpaid card order is cancelled only on a
 // DEFINITE answer from Paystack that it wasn't paid ('failed', 'abandoned',
-// 'reversed'), and only after STALE_PAYMENT_MINUTES. No answer, a network
+// 'reversed'), and only after STALE_PAYMENT_MINUTES (30 since FI-187).
+// 'reversed' cancels too (founder, 2026-12-07): the customer already has the
+// money back, and ignoring it would hold the stock for ever. Only UNPAID
+// orders are ever looked at (payment_status 'pending' or 'failed', checked
+// again under the lock), so a 'reversed' on a paid order can never cancel it
+// here. A 'success' is left to reconcilePendingPayments, which runs just
+// before this in the same cron and records it the webhook's way. No answer, a network
 // error or an in-flight status never cancels anything; the order is looked
 // at again on the next run. Cancelling goes through updateOrderStatus, which
 // restocks the items exactly once (charge.failed no longer restocks).
@@ -151,19 +150,111 @@ async function cancelStalePendingPayments(io, { staleMinutes = STALE_PAYMENT_MIN
         console.log(
           `[Reconciliation] Cancelled unpaid order ${order.id} (Paystack: ${tx.status}); items restocked`,
         );
-        if (io) {
-          io.to(`user:${order.user_id}`).emit("order_update", {
-            orderId: order.id,
-            status: "cancelled",
-            message: "Your order was cancelled because the payment wasn't completed. You haven't been charged.",
-          });
-        }
+        afterUnpaidOrderCancelled({ orderId: order.id, userId: order.user_id, io });
       }
     } catch (err) {
       console.warn(`[Reconciliation] stale payment check failed for order ${order.id}: ${err.message}`);
     }
   }
   return { cancelled };
+}
+
+// FI-187 follow-up (CodeRabbit on #118): how far back the cancelled-order
+// safety net looks.
+const CANCELLED_PAYMENT_LOOKBACK_HOURS = 48;
+
+// Safety net for a payment made on an order that is already cancelled, whose
+// charge.success webhook never arrived. reconcilePendingPayments skips
+// cancelled orders, so without this such a charge was never recorded and
+// never refunded. Typical case: the customer pays on a Paystack page that
+// was already open when the 30-minute timeout cancelled the order.
+//
+// Looks at orders cancelled in the last 48 hours that have a Paystack
+// reference and were never paid (payment_status 'pending' or 'failed'; a
+// 'paid' or 'refunded' order is the normal refund flow's business), at most
+// 50 per run, one Paystack call at a time. Orders whose reference is already
+// recorded as a stray payment are skipped. Runs as its own cron job
+// (server.js), so it never delays the other payment checks.
+//
+// Cycles through every candidate (CodeRabbit on #118): each run starts
+// where the last one stopped (newest cancellation first), and starts again
+// from the newest once it reaches the end. Without this, the same 50 newest
+// candidates could fill every run while an older one with a real payment
+// aged out unchecked. The position lives in memory; a restart starts again
+// from the newest (accepted by the founder).
+//
+// Only a 'success' acts, and only through applyOrderCharge, the same function
+// as the webhook: on a cancelled order it records the payment as stray,
+// refunds it in full and alerts admins. The order and its stock are never
+// changed here. Any other answer, or an error, does nothing.
+let cancelledOrderCursor = null; // { cancelledAt, id } of the last order checked
+
+function resetCancelledOrderCursor() {
+  cancelledOrderCursor = null;
+}
+
+async function findCancelledOrderCandidates(lookbackHours, batchSize, cursor) {
+  const result = await db.query(
+    `SELECT o.id, o.paystack_reference,
+            c.cancelled_at::text AS cursor_at -- exact (microseconds); a JS Date would round to ms
+     FROM orders o
+     CROSS JOIN LATERAL (
+       SELECT COALESCE(
+         (SELECT MAX(oc.created_at) FROM order_cancellations oc WHERE oc.order_id = o.id),
+         o.updated_at
+       ) AS cancelled_at
+     ) c
+     WHERE o.status = 'cancelled'
+       AND o.paystack_reference IS NOT NULL
+       AND o.payment_status IN ('pending', 'failed')
+       AND c.cancelled_at > NOW() - ($1 || ' hours')::interval
+       AND NOT EXISTS (
+         SELECT 1 FROM payments p
+         WHERE p.order_id = o.id
+           AND p.status IN ('stray', 'stray_refunded')
+           AND p.metadata->>'reference' = o.paystack_reference
+       )
+       AND ($3::timestamptz IS NULL OR (c.cancelled_at, o.id) < ($3::timestamptz, $4::uuid))
+     ORDER BY c.cancelled_at DESC, o.id DESC
+     LIMIT $2`,
+    [lookbackHours, batchSize, cursor ? cursor.cancelledAt : null, cursor ? cursor.id : null],
+  );
+  return result.rows;
+}
+
+async function reconcileCancelledOrderPayments({
+  lookbackHours = CANCELLED_PAYMENT_LOOKBACK_HOURS,
+  batchSize = 50,
+} = {}) {
+  let rows = await findCancelledOrderCandidates(lookbackHours, batchSize, cancelledOrderCursor);
+  if (!rows.length && cancelledOrderCursor) {
+    // Past the end of the list: start again from the newest.
+    cancelledOrderCursor = null;
+    rows = await findCancelledOrderCandidates(lookbackHours, batchSize, null);
+  }
+  // A short batch reached the end; the next run starts from the newest.
+  cancelledOrderCursor = rows.length === batchSize
+    ? { cancelledAt: rows[rows.length - 1].cursor_at, id: rows[rows.length - 1].id }
+    : null;
+
+  let recorded = 0;
+  for (const order of rows) {
+    try {
+      const tx = await paystackService.fetchTransactionStatus(order.paystack_reference);
+      if (tx.status !== "success") continue;
+      const applied = await applyOrderCharge({
+        orderId: order.id,
+        reference: order.paystack_reference,
+        transactionId: tx.transactionId,
+        amount: tx.amount,
+        currency: tx.currency,
+      }, { source: "reconciliation_cancelled_order" });
+      if (applied.outcome === "stray") recorded += 1;
+    } catch (err) {
+      console.warn(`[Reconciliation] cancelled-order payment check failed for order ${order.id}: ${err.message}`);
+    }
+  }
+  return { recorded, checked: rows.length };
 }
 
 // Polling fallback for refund.processed/refund.failed webhooks — mirrors
@@ -437,6 +528,8 @@ module.exports = {
   willRetryRefundAutomatically,
   reconcilePendingPayments,
   cancelStalePendingPayments,
+  reconcileCancelledOrderPayments,
+  resetCancelledOrderCursor,
   reconcileStuckRefunds,
   reconcileOrphanedProcessingRefunds,
   reconcileMissingRefunds,
@@ -444,4 +537,5 @@ module.exports = {
   retryCancelledOrderRefund,
   manualRetryOrderRefund,
   STALE_PAYMENT_MINUTES,
+  CANCELLED_PAYMENT_LOOKBACK_HOURS,
 };

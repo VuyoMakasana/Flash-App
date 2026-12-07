@@ -21,6 +21,13 @@ const { sendPushNotification, reportPushFailure } = require('../services/notific
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
 const { recordCashCommission, checkCommissionBlock } = require('../services/driverCommissionService');
 
+// FI-187 follow-up (CodeRabbit on #118): an unpaid order is cancelled after
+// 30 minutes and its stock goes back. A customer still on the payment screen
+// must not be able to start a new payment on it: the money would have to be
+// refunded, and if Paystack's webhook were lost it would only be caught by
+// the cancelled-order safety net (paymentReconciliationJob).
+const CANCELLED_ORDER_MESSAGE = 'This order was cancelled. Please place a new order.';
+
 class PaymentController {
   static async initializePayment(req, res) {
     const { orderId } = req.body;
@@ -28,6 +35,18 @@ class PaymentController {
       return res.status(400).json({ error: 'orderId is required' });
     }
     try {
+      // Checked before Paystack is called. initializePayment itself
+      // (paystackService.js) is left unchanged; an order cancelled in the
+      // moment between this check and its locked write can still get a
+      // reference, and a payment on it is then caught by the safety net and
+      // refunded (paymentReconciliationJob.reconcileCancelledOrderPayments).
+      const current = await db.query(
+        'SELECT status FROM orders WHERE id = $1 AND user_id = $2',
+        [orderId, req.userId],
+      );
+      if (current.rows[0] && current.rows[0].status === 'cancelled') {
+        return res.status(409).json({ error: CANCELLED_ORDER_MESSAGE, code: 'ORDER_CANCELLED' });
+      }
       const result = await paystackService.initializePayment(orderId, req.userId);
       res.json(result);
     } catch (err) {
@@ -215,7 +234,7 @@ class PaymentController {
         await client.query('BEGIN');
 
         const lockedResult = await client.query(
-          `SELECT id, total, payment_status, paystack_reference, user_id
+          `SELECT id, total, status, payment_status, paystack_reference, user_id
            FROM orders WHERE id = $1 AND user_id = $2 FOR UPDATE`,
           [orderId, req.userId],
         );
@@ -226,6 +245,12 @@ class PaymentController {
         }
 
         order = lockedResult.rows[0];
+
+        // FI-187 follow-up: under the row lock, so a cancel can't slip in.
+        if (order.status === 'cancelled') {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: CANCELLED_ORDER_MESSAGE, code: 'ORDER_CANCELLED' });
+        }
 
         if (order.payment_status === 'paid') {
           await client.query('ROLLBACK');

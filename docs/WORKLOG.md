@@ -4,6 +4,49 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-07 — Unpaid orders give their stock back after 30 minutes (`launch/drop-stock-hold`, PR open, FI-187)
+- **Why:** for a limited drop (FLASH CORE, 7 caps), a few abandoned checkouts could show "Sold out" for over an hour while nobody had paid. Founder decision 2026-12-07: 30 minutes, act on Paystack only on a definite answer, refund any late payment automatically, stock back exactly once.
+- **Root cause:** `Order.create` takes the stock at checkout, and both unpaid-order checks waited 60 minutes (the never-started one ran every 15 minutes, so 60–75). Found on the way: (1) the never-started cancel did not re-check the order under its lock, so a customer who paid between the scan and the cancel could have a paid order cancelled and restocked with no refund on that path; (2) the reconciliation job finished a found payment differently from the webhook (always to store acceptance, even when the store was closed); (3) when the webhook and the job recorded the same payment at the same moment, the second one sent a false "An order was paid twice" admin alert (reproduced by disabling the fix: the integration test then fails); (4) the order screen told an unpaid customer "If you were charged, your refund will follow the policy…", sent no push, and kept polling a cancelled order every 5 s.
+- **Backend:**
+  - `utils/constants.js`: `UNPAID_ORDER_HOLD_MINUTES = 30`, used by both checks.
+  - `server.js`: `cancel-payment-never-initiated` every 5 minutes (was 15). The payment check was already every 5 minutes. Both are interval crons, so time zones don't apply; Render's overnight sleep still pauses them (FI-090).
+  - `orderStateMachineService.cancelAbandonedPaymentPendingOrders`: 30 minutes, and a re-check under `FOR UPDATE` (still `payment_pending`, still no reference, not paid).
+  - `orderChargeService.finishCardPayment()`: the webhook's after-payment steps, moved unchanged; `webhookController.handleChargeSuccess` and `paymentReconciliationJob.advancePaidOrder` both call it. `applyOrderCharge` returns `duplicate` when its stray insert hits the same Paystack transaction already recorded by the other path.
+  - `paymentReconciliationJob.cancelStalePendingPayments`: 30 minutes. Failed/abandoned/reversed cancel ("reversed" kept, founder); success is left to `reconcilePendingPayments`, which runs first in the same cron and goes through `applyOrderCharge` + `finishCardPayment`. Only unpaid orders are ever looked at (query and lock re-check), so a "reversed" on a paid order can't cancel it.
+  - New `services/unpaidOrderCancellation.js`: after either timeout cancel commits, the socket message, a push ("Your order was cancelled because payment wasn't completed. You haven't been charged.") and a refresh of the cached product list. `notificationService.notifyUserOrderUpdate` takes an optional message.
+  - `models/Order.js`: order detail and order list return `cancellation_reason` and `late_payment_refunded` (additive; existing indexes).
+- **Late payment after a cancel (rule 3):** already covered by `applyOrderCharge` (#102): the payment is recorded as `stray`, refunded in full through `RefundService.refundStrayPayment` (retried by the cron if it fails), with an admin email; the order and its stock are not touched. Now proven on real Postgres.
+- **User app (JS only, EAS update to runtime 1.1.0):** `services/orderCancellation.js` + the cancelled banner in `OrderStatusScreen.js`: "This order was cancelled because payment wasn't completed. You haven't been charged.", or, if a payment arrived afterwards, that it is being refunded in full automatically; other cancels keep the old text. The screen stops polling a cancelled order.
+- **Tests:** new `tests/integration/unpaidStockHold.test.js` (17, real Postgres: 31 vs 29 minutes for both cases; failed/abandoned/reversed; success through the webhook's steps, store open and closed; pending/ongoing/error/"not found" change nothing; paid orders never touched; cron + webhook + customer cancel racing over 9 rounds with each one leading in turn, all three winners seen; late payment refunded with stock not taken again; webhook + reconciliation seeing the same success over 8 rounds). New `tests/unit/unpaidStockHold.test.js` (15). User app `__tests__/OrderCancelledText.test.js` (9). Two existing assertions changed, only because the founder changed the number: `stuckOrderRecovery` "defaults to 60 minutes" → 30, `refundCapsAndStalePayments` "older than 60 minutes" → 30. No webhook or reconciliation test was changed.
+- **Verified locally:** backend `npm test` 95 suites, 1,519 tests (93 / 1,487 before), unit + integration on the local test DB; user app jest 13 suites, 81 tests (12 / 72 before); user app `expo export` (Android) bundles. No schema change, no new dependency; `paystackService.js` and the store portal untouched.
+- **Not verified:** on a phone; against real Paystack (never called in tests).
+- **Open:** FI-199 (old payment page, lost webhook), FI-198 (07:00 release gap), FI-195 (Paystack "not found" held for ever; founder leaning recorded), FI-196 (50-oldest limit), FI-197 (two pushes per card payment). FI-191 partly done (timeout cancels now refresh the product list).
+- **CodeRabbit on #118 (9f16c27), founder-approved fixes:** 7 points (3 inline, 1 in the review body, 3 architecture notes). Fixed:
+  - a cancelled order refuses new payments: `paymentController.initializePayment` (checked before `paystackService.initializePayment`, which #114 changes and is untouched) and `chargeSavedCard` (under the row lock) answer 409 `ORDER_CANCELLED` "This order was cancelled. Please place a new order." without calling Paystack;
+  - safety net `paymentReconciliationJob.reconcileCancelledOrderPayments` in the 5-minute payment cron: orders cancelled in the last 48 hours with a reference and `payment_status` 'pending'/'failed', newest first, 50 per run, one Paystack call at a time; only a success acts, through `applyOrderCharge` (stray, full refund, admin alert); the order and stock are never changed; a reference already recorded as stray is skipped;
+  - `late_payment_refunded` counts `stray_refunded` too, and the app's wording ("A payment for it arrived afterwards, and Flash refunds it to you in full.") is true before and after the refund completes;
+  - `finishCardPayment` reads the clock once;
+  - the order screen has a Refresh button on a cancelled order.
+
+  Recorded, not changed: FI-198 (07:00 release gap). Not done: combining cache clears per cron run (trivial at this size).
+  Tests: 10 more integration tests (refusals with Paystack never called; lost webhook recorded and refunded once, second run does nothing, still shown after the refund completes; webhook + safety net at once over 6 rounds: one refund; 'paid'/'refunded' never picked up; 49 h not checked, 47 h checked; failed/abandoned/error do nothing). Removing the payment_status filter, or widening the 48-hour window, makes these tests fail. 2 more app tests (Refresh).
+  Verified locally: backend `npm test` 95 suites, 1,529 tests; user app 13 suites, 83 tests; `expo export` (Android) bundles.
+- **CodeRabbit's second review of #118 (71dbf9b), founder-approved fixes:** 6 points (3 inline, 3 architecture notes; one inline was its earlier refresh comment, already fixed). Fixed:
+  - the safety net cycles through every candidate: each run resumes after the last order it checked (newest cancellation first, keyset on cancellation time + id, time carried as exact text) and starts again from the newest at the end; the position resets on restart (accepted);
+  - the safety net is its own cron job, `cancelled-order-payments`, every 5 minutes, so its Paystack calls never delay `payment-reconciliation`; the cron runner already never lets a job overlap itself;
+  - a failed Refresh shows "Couldn’t refresh. Try again." with a retry (APP_STATES Rules 4 and 6); a successful refresh that finds nothing new stays quiet.
+
+  Recorded: FI-199 (old payment page with a lost webhook; open, after #114). Already recorded: FI-198.
+  Tests:
+  - integration: a full cycle with 2 per run asks about every candidate exactly once, in order, records the oldest one's late payment, then starts again from the newest; if the cursor never advances, the test fails;
+  - unit (`cancelledOrderSafetyNetCron.test.js`, 5): its own job every 5 minutes; payment-reconciliation no longer runs it; a slow safety net doesn't hold up payment-reconciliation; a second tick is skipped while it runs; an error is contained;
+  - app (2): failed refresh, then retry; a quiet successful refresh.
+
+  One existing assertion changed, because a job was added on purpose: `cronRegistration.test.js` 16 → 17 jobs.
+  Verified locally: backend `npm test` 96 suites, 1,535 tests; user app 13 suites, 84 tests; `expo export` (Android) bundles.
+
+---
+
 ## 2026-12-06 — Limited drop: product photos, stock shown to customers, race safety (`launch/cap-drop`, PR open)
 - **Why:** the founder's first drop, "FLASH CORE" (one black cap, R220, Casual, One Size, 7 units, 3 photos). The founder adds the product himself in the store portal after this is live; no product was created in any database.
 - **Root causes:** a product had one `image_url` only; the public API returned the exact `stock_by_size` but no app used it, so a sold-out item looked buyable until checkout, which answered with one generic message; the portal's stock edit wrote the whole map it had loaded, so a sale made meanwhile was undone (FI-188).

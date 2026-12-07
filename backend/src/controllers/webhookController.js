@@ -17,10 +17,8 @@ const Subscription = require('../models/Subscription');
 const Boost = require('../models/Boost');
 const RefundService = require('../services/refundService');
 const paystackService = require('../services/paystackService');
-const { updateOrderStatus, notifyAdminNewOrderPendingAcceptance } = require('../services/orderStateMachineService');
 const PayoutService               = require('../services/payoutService');
-const { applyOrderCharge } = require('../services/orderChargeService');
-const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
+const { applyOrderCharge, finishCardPayment } = require('../services/orderChargeService');
 
 class WebhookController {
 
@@ -150,69 +148,15 @@ class WebhookController {
     const userId = applied.userId;
 
     try {
-      try {
-        await updateOrderStatus(orderId, 'paid', {
-          actorId:   String(event.id || 'paystack'),
-          actorRole: 'webhook',
-          io,
-        });
-      } catch (transitionErr) {
-        console.warn('[Webhook] paid transition skipped:', transitionErr.message);
-      }
-
-      if (isClosedNow()) {
-        const openAt = getNextOpenTime();
-        await pool.query(
-          `UPDATE orders SET scheduled_for = $1, updated_at = NOW() WHERE id = $2`,
-          [openAt, orderId],
-        );
-        try {
-          await updateOrderStatus(orderId, 'scheduled_for_morning', {
-            actorId:   String(event.id || 'paystack'),
-            actorRole: 'webhook',
-            io,
-          });
-        } catch (e) {
-          console.warn('[Webhook] scheduled_for_morning transition skipped:', e.message);
-        }
-        if (io) {
-          io.to(`user:${userId}`).emit('payment_confirmed', { orderId, scheduled: true, openAt });
-          io.to(`user:${userId}`).emit('order_scheduled', {
-            orderId,
-            openAt:  openAt.toISOString(),
-            message: `Flash opens at 07:00. Your order will be assigned to a driver then.`,
-          });
-        }
-        console.log(`[Webhook] Card order ${orderId} scheduled for morning — outside operating hours`);
-      } else {
-        // No longer transitions straight to waiting_for_driver / notifies
-        // drivers here -- a paid order now waits for a real store
-        // accept/reject (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0) before
-        // driver matching begins. That handoff now lives in
-        // orderStateMachineService.markReadyForPickup(), triggered by the
-        // store's own "Mark Ready for Pickup" admin action, not
-        // automatically the moment payment clears.
-        try {
-          const updated = await updateOrderStatus(orderId, 'pending_store_acceptance', {
-            actorId:   String(event.id || 'paystack'),
-            actorRole: 'webhook',
-            io,
-          });
-          // §2.12 audit — a new order reaching pending_store_acceptance
-          // previously had zero admin-facing signal (see
-          // orderStateMachineService.js's own §2.12 comment for the full
-          // reasoning). Best-effort, never blocks the payment-confirmed
-          // response to the customer.
-          notifyAdminNewOrderPendingAcceptance(updated, io);
-        } catch (transitionErr) {
-          console.warn('[Webhook] pending_store_acceptance transition skipped:', transitionErr.message);
-        }
-
-        if (io) {
-          io.to(`user:${userId}`).emit('payment_confirmed', { orderId });
-        }
-      }
-
+      // FI-187: the follow-on steps live in orderChargeService.finishCardPayment
+      // so the reconciliation job finishes a paid order exactly the same way.
+      await finishCardPayment(orderId, {
+        userId,
+        io,
+        actorId:   String(event.id || 'paystack'),
+        actorRole: 'webhook',
+        logPrefix: '[Webhook]',
+      });
     } catch (err) {
       // The payment is already committed; these are the follow-on steps.
       console.error('[Webhook] handleChargeSuccess follow-up error:', err.message);

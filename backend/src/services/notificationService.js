@@ -147,8 +147,10 @@ async function notifyDriversNewOrder(
   }
 }
 
-// Notify a specific user about their order status update.
-async function notifyUserOrderUpdate(userId, orderId, status) {
+// Notify a specific user about their order status update. `bodyOverride`
+// (optional, FI-187) replaces the standard text for that status, e.g. an
+// unpaid order cancelled for running out of time.
+async function notifyUserOrderUpdate(userId, orderId, status, bodyOverride = null) {
   try {
     const result = await db.query(
       `SELECT push_token FROM users WHERE id = $1 AND push_token IS NOT NULL`,
@@ -174,7 +176,7 @@ async function notifyUserOrderUpdate(userId, orderId, status) {
       cancelled:            "Your order has been cancelled.",
     };
 
-    const body = statusMessages[status] || `Order status updated: ${status}`;
+    const body = bodyOverride || statusMessages[status] || `Order status updated: ${status}`;
 
     const pushResult = await sendPushNotification({
       tokens: [result.rows[0].push_token],

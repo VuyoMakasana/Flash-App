@@ -116,10 +116,11 @@ describe('cancelAbandonedPaymentPendingOrders', () => {
     );
   });
 
-  test('defaults to 60 minutes when no threshold is given', async () => {
+  // FI-187 (founder decision 2026-12-07): the hold went from 60 to 30 minutes.
+  test('defaults to 30 minutes when no threshold is given', async () => {
     pool.query = jest.fn().mockResolvedValue({ rows: [] });
     await cancelAbandonedPaymentPendingOrders({});
-    expect(pool.query).toHaveBeenCalledWith(expect.any(String), [60]);
+    expect(pool.query).toHaveBeenCalledWith(expect.any(String), [30]);
   });
 
   test('one order failing does not stop the rest from being cancelled', async () => {

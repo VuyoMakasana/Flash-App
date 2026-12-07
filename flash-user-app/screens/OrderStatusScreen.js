@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import api from '../services/api';
 import Skeleton from '../components/Skeleton';
+import { cancelledOrderText } from '../services/orderCancellation';
 
 // FIX 4: Align status steps with backend state machine values
 const STEPS = [
@@ -58,6 +59,8 @@ export default function OrderStatusScreen() {
   const [fetchingCashOtp, setFetchingCashOtp]   = useState(false);
   const [photos, setPhotos] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   // Package protection — pickup/drop-off proof photos. Fetched once the
   // order has actually reached a status where a photo could exist; signed
@@ -93,8 +96,10 @@ export default function OrderStatusScreen() {
   // confirmed as soon as webhook finalization is complete.
   useEffect(() => {
     const id = order?.id || orderId;
-    const isPendingPayment =
-      order?.payment_status === 'pending' || order?.status === 'payment_pending';
+    // FI-187: an unpaid order cancelled for running out of time keeps
+    // payment_status 'pending'; a cancelled order has nothing left to wait for.
+    const isPendingPayment = order?.status !== 'cancelled'
+      && (order?.payment_status === 'pending' || order?.status === 'payment_pending');
 
     if (!id || !isPendingPayment) return;
 
@@ -121,6 +126,25 @@ export default function OrderStatusScreen() {
       if (timeoutId) clearTimeout(timeoutId);
     };
   }, [order?.id, order?.payment_status, order?.status, orderId]);
+
+  // FI-187 (CodeRabbit on #118): a cancelled order isn't polled, so the
+  // customer can fetch it again, e.g. to see that a payment made after the
+  // cancel is being refunded. A failed refresh keeps what's on screen and
+  // says so, with a retry (docs/APP_STATES.md Rules 4 and 6); a successful
+  // one that finds nothing new stays quiet.
+  const refreshOrder = () => {
+    const id = order?.id || orderId;
+    if (!id || refreshing) return;
+    setRefreshing(true);
+    setRefreshFailed(false);
+    api.orders.getOrder(id)
+      .then((data) => {
+        if (data?.order) setOrder(data.order);
+        else setRefreshFailed(true);
+      })
+      .catch(() => setRefreshFailed(true))
+      .finally(() => setRefreshing(false));
+  };
 
   const currentRank = ORDER_RANK[order?.status] || 0;
 
@@ -245,9 +269,26 @@ export default function OrderStatusScreen() {
             <Ionicons name="close-circle" size={16} color="#ef4444" />
             <View style={{ flex: 1 }}>
               <Text style={styles.cancelledTitle}>Order Cancelled</Text>
-              <Text style={styles.cancelledBody}>
-                This order was cancelled. If you were charged, your refund will follow the policy in our Terms & Conditions.
+              <Text style={styles.cancelledBody} testID="order-cancelled-text">
+                {cancelledOrderText(order)}
               </Text>
+              {refreshFailed && !refreshing && (
+                <Text style={styles.cancelledRefreshError} testID="order-cancelled-refresh-error" accessibilityRole="alert">
+                  Couldn’t refresh. Try again.
+                </Text>
+              )}
+              <Pressable
+                onPress={refreshOrder}
+                disabled={refreshing}
+                style={styles.cancelledRefresh}
+                testID="order-cancelled-refresh"
+                accessibilityRole="button"
+                accessibilityLabel={refreshFailed ? 'Try refreshing this order again' : 'Refresh this order'}
+              >
+                <Text style={styles.cancelledRefreshText}>
+                  {refreshing ? 'Refreshing…' : (refreshFailed ? 'Try again' : 'Refresh')}
+                </Text>
+              </Pressable>
             </View>
           </View>
         )}
@@ -457,6 +498,9 @@ const styles = StyleSheet.create({
   cancelledBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#fef2f2', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#fecaca' },
   cancelledTitle: { color: '#991b1b', fontWeight: '700', fontSize: 13, marginBottom: 3 },
   cancelledBody: { color: '#7f1d1d', fontSize: 12, lineHeight: 18 },
+  cancelledRefresh: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#fecaca', backgroundColor: '#fff' },
+  cancelledRefreshText: { color: '#991b1b', fontWeight: '600', fontSize: 12 },
+  cancelledRefreshError: { color: '#991b1b', fontSize: 12, marginTop: 6 },
   noDriverBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#fffbeb', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#fde68a' },
   noDriverTitle: { color: '#92400e', fontWeight: '700', fontSize: 13, marginBottom: 3 },
   noDriverBody: { color: '#78350f', fontSize: 12, lineHeight: 18 },
