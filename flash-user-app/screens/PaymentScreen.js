@@ -369,6 +369,14 @@ export default function PaymentScreen() {
               <Text style={s.statusText}>
                 We haven't heard from Paystack yet. If you paid, it will show on your order shortly. You won't be charged twice.
               </Text>
+              {/* Pay is disabled here (the payment may still arrive). A customer
+                  who closed the Paystack page without paying can go back to
+                  that SAME page; no new payment is started. */}
+              {paymentUrl && (
+                <Pressable style={s.statusBtn} onPress={() => openPaymentPage(paymentUrl)}>
+                  <Text style={s.statusBtnText}>Reopen payment page</Text>
+                </Pressable>
+              )}
               <Pressable style={s.statusBtn} onPress={confirmation.checkNow}>
                 <Text style={s.statusBtnText}>Check again</Text>
               </Pressable>

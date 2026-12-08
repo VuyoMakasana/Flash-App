@@ -93,8 +93,12 @@ test('saved card, no answer (timeout): no "Payment Failed"; tells the customer i
   expect(alertSpy.mock.calls[0][0]).toBe("We couldn't confirm your payment");
   expect(alertSpy.mock.calls[0][1]).toMatch(/won't be charged twice/);
   expect(alertSpy.mock.calls.some(([title]) => title === 'Payment Failed')).toBe(false);
-  // Pay stays available (a retry is guarded by the server).
-  expect((await payButton())).toBeTruthy();
+  // Pay really works again (a retry is guarded by the server): pressing it
+  // makes a second charge request, which here answers "already paid".
+  api.payments.chargeSavedCard.mockResolvedValueOnce({ alreadyPaid: true, paid: true, success: true, awaitingWebhook: true });
+  fireEvent.press(await payButton());
+  await waitFor(() => expect(api.payments.chargeSavedCard).toHaveBeenCalledTimes(2), WAIT);
+  await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('OrderStatus', { order: ORDER }), WAIT);
 });
 
 test('saved card, Pay again while the first charge is still pending (409 awaitingWebhook): waits for confirmation', async () => {
