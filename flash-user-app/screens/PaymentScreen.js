@@ -115,6 +115,25 @@ export default function PaymentScreen() {
     await Linking.openURL(url);
   };
 
+  // "Still confirming" → "Reopen payment page": ask the backend first, so a
+  // page is never reopened for an order that was paid or cancelled in the
+  // meantime (CodeRabbit on #120).
+  const reopenAfterTimeout = async () => {
+    try {
+      const status = await api.payments.getStatus(orderId);
+      if (status?.payment_status === 'paid') { confirmation.markPaid(); return; }
+      if (status?.status === 'cancelled') {
+        Alert.alert('Order cancelled', 'This order was cancelled. Please place a new order.');
+        return;
+      }
+    } catch (err) {
+      if (err?.message === 'SESSION_EXPIRED') return;
+      Alert.alert("Couldn't check your order", 'Check your connection and try again.');
+      return;
+    }
+    await openPaymentPage(paymentUrl);
+  };
+
   // Paid: assign the chosen driver (if any) once, then show the order.
   const handledPaidRef = useRef(false);
   useEffect(() => {
@@ -373,7 +392,7 @@ export default function PaymentScreen() {
                   who closed the Paystack page without paying can go back to
                   that SAME page; no new payment is started. */}
               {paymentUrl && (
-                <Pressable style={s.statusBtn} onPress={() => openPaymentPage(paymentUrl)}>
+                <Pressable style={s.statusBtn} onPress={reopenAfterTimeout}>
                   <Text style={s.statusBtnText}>Reopen payment page</Text>
                 </Pressable>
               )}
