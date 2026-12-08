@@ -161,6 +161,8 @@ input, textarea, select {
 }
 .order-row-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 160px; }
 .order-row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* E3: a new order that arrived since the owner last looked at this tab. */
+.order-row-new { outline: 2px solid #e67e22; background: #fff3e0; }
 
 .analytics-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
 .analytics-tile {

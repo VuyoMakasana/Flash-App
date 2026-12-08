@@ -108,10 +108,16 @@ function emitOrderUpdate(io, orderId, userId, status) {
 
 // Push notification side-effect for updateOrderStatus, split out for the same
 // reason as emitOrderUpdate above.
-async function notifyOrderStatusChange(updatedOrder, targetState) {
+// `message` (optional, E5) replaces the default text for that status.
+async function notifyOrderStatusChange(updatedOrder, targetState, message = null) {
   if (!updatedOrder.user_id) return;
   const { notifyUserOrderUpdate } = require('./notificationService');
-  await notifyUserOrderUpdate(updatedOrder.user_id, updatedOrder.id, targetState).catch(() => {});
+  // A push must never fail the caller (E5: it runs after committed cancels).
+  try {
+    await notifyUserOrderUpdate(updatedOrder.user_id, updatedOrder.id, targetState, message);
+  } catch (_) {
+    // best effort
+  }
 }
 
 // A return's reverse-delivery order reaching 'completed' is the moment the
@@ -832,6 +838,7 @@ async function cancelStalePreparingOrders(context = {}) {
   for (const order of result.rows) {
     try {
       const client = await pool.connect();
+      let cancelledOrder;
       try {
         await client.query('BEGIN');
         // PR G1 (#106): re-check under the row lock. If the customer (or the
@@ -847,7 +854,7 @@ async function cancelStalePreparingOrders(context = {}) {
            VALUES ($1, 'system', 'store_preparation_timeout', 'full_refund')`,
           [order.id],
         );
-        await updateOrderStatus(order.id, 'cancelled', {
+        cancelledOrder = await updateOrderStatus(order.id, 'cancelled', {
           actorId: 'system', actorRole: 'system', io, externalClient: client,
         });
         await client.query('COMMIT');
@@ -862,7 +869,8 @@ async function cancelStalePreparingOrders(context = {}) {
       // a card order that already paid gets a real refund; a cash order
       // (payment_status never reaches 'paid' before delivery) has nothing
       // to refund yet.
-      if (order.payment_method === 'card' && order.payment_status === 'paid') {
+      const isCardPaid = order.payment_method === 'card' && order.payment_status === 'paid';
+      if (isCardPaid) {
         const RefundService = require('./refundService');
         await RefundService.refundOrderPayment(
           order.id, order.user_id, 'store_preparation_timeout',
@@ -876,6 +884,15 @@ async function cancelStalePreparingOrders(context = {}) {
           message: 'Your order was cancelled because the store did not confirm it was ready for pickup in time. A refund has been initiated if you were charged.',
         });
       }
+      // E5: a push too, only now that the cancel is committed. It never
+      // throws (notifyOrderStatusChange swallows its own errors).
+      await notifyOrderStatusChange(
+        cancelledOrder || order,
+        'cancelled',
+        isCardPaid
+          ? 'Your order was cancelled because the store did not confirm it was ready for pickup in time. A full refund has been initiated.'
+          : 'Your order was cancelled because the store did not confirm it was ready for pickup in time. You have not been charged.',
+      );
       // §2.12 audit — this function is only ever reached via the system
       // timeout cron, unlike rejectPendingAcceptance (which also serves a
       // real store-initiated reject) -- always a genuinely missed order,
@@ -924,6 +941,7 @@ async function cancelNoDriverOrders(context = {}) {
   for (const order of result.rows) {
     try {
       const client = await pool.connect();
+      let cancelledOrder;
       try {
         await client.query('BEGIN');
         // PR G1 (#106): re-check under the row lock. Since G1 a customer
@@ -940,7 +958,7 @@ async function cancelNoDriverOrders(context = {}) {
            VALUES ($1, 'system', 'no_driver_available_timeout', 'full_refund')`,
           [order.id],
         );
-        await updateOrderStatus(order.id, 'cancelled', {
+        cancelledOrder = await updateOrderStatus(order.id, 'cancelled', {
           actorId: 'system', actorRole: 'system', io, externalClient: client,
         });
         await client.query('COMMIT');
@@ -958,15 +976,19 @@ async function cancelNoDriverOrders(context = {}) {
           .catch((e) => console.warn(`[OrderStateMachine] Refund failed for ${order.id}:`, e.message));
       }
 
+      const noDriverMessage = isCardPaid
+        ? 'No drivers were available. Your order has been cancelled and a full refund has been initiated.'
+        : 'No drivers were available. Your order has been cancelled. You have not been charged.';
       if (io) {
         io.to(`user:${order.user_id}`).emit('order_update', {
           orderId: order.id,
           status: 'cancelled',
-          message: isCardPaid
-            ? 'No drivers were available. Your order has been cancelled and a full refund has been initiated.'
-            : 'No drivers were available. Your order has been cancelled. You have not been charged.',
+          message: noDriverMessage,
         });
       }
+      // E5: a push too, only now that the cancel is committed. It never
+      // throws (notifyOrderStatusChange swallows its own errors).
+      await notifyOrderStatusChange(cancelledOrder || order, 'cancelled', noDriverMessage);
       console.log(`[OrderStateMachine] Auto-cancelled no-driver order ${order.id} (${order.payment_method || 'unknown'})`);
       cancelled += 1;
     } catch (orderErr) {

@@ -4,6 +4,21 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-08 — Pre-TestFlight fixes E1–E8 (`launch/pre-testflight-fixes`, PR open)
+- **Why:** the Prompt D read-only audit (2026-12-08) found these before TestFlight. Founder approved the plan with answers (E7 additive change in `paystackService.initializePayment` only; hidden-tab polling 60 s; saved-card already-paid 200; E6 trade-off accepted with an admin alert; integration tests on the local Docker DB).
+- **E1 (backend):** `Order.create` sets `pickup_address` from the store row (`"<name>, <address>"`, else `FLASH_STORE_ADDRESS` "12B Mkele Street, Kwazakhele, 6205"). The app's value (today the placeholder "Store Address") is ignored. Returns unchanged.
+- **E2 (backend + user app):** an already-paid order gets `200 { alreadyPaid, paid, awaitingWebhook: true }` from initialize and from charge-saved-card (plus `success: true`); Paystack is never called. The app goes straight to the order (`usePaymentConfirmation.markPaid`). Pay is disabled in "Still confirming" (`timeout`), enabled after "failed".
+- **E3 (store portal):** new `hooks/useOrderPolling.js`: 20 s visible / 60 s hidden, immediate fetch on return to the tab, never overlapping (a refresh asked for meanwhile waits and runs once). New pending orders are highlighted and the title shows "(N) New order · Flash Store" until window focus or accept/reject. Socket unchanged.
+- **E4 (user app):** `services/api.js` single-flight refresh; logout only when `/auth/refresh` answers 401/403; network error, timeout, 429, 5xx keep the tokens and throw "Couldn't connect…" (`code: 'NETWORK'`). Also fixes FI-192 (an error on the retried call no longer signs the customer out). Driver app: FI-209, not changed.
+- **E5 (backend):** the no-driver and store-preparation timeout cancels now push the customer once, after COMMIT, with refund or "not charged" wording. A failing push never affects the cancel or refund.
+- **E6 (backend):** a saved-card charge Paystack doesn't answer keeps its reference, answers 202 pending, and sends an admin alert (order number and reference only, not awaited). A definite decline still clears the reference. Trade-off under FI-195.
+- **E7 (backend + user app):** cards are saved only when the customer ticks "Save this card for next time" (off by default, new card only): `saveCard: true` → Paystack metadata → webhook saves only on `metadata.saveCard === true`. Older app builds never send it, so no card is saved from them. Production had 0 saved cards (founder).
+- **E8 (docs):** FI-202..FI-209 added (section P); FI-192 marked fixed; FI-195 trade-off note.
+- **Tests:** backend unit (new: `orderPickupAddress` 9, `preTestflightPayments` 14, `savedCardConsent` 10, `timeoutCancelPush` 10); backend integration (new: `preTestflightFixes` 4, real local Postgres 17 at 127.0.0.1:55432); user app (new: `apiRefresh` 16, `PaymentScreenPaid` 5); portal (new: `OrdersPolling` 11). Counts in the PR.
+- **Not verified:** on a phone or in a real browser tab (focus/visibility behaviour, push delivery); a real Paystack timeout.
+- **Ships as:** backend and store portal deploy on Render on merge; user app as an EAS update to runtime 1.1.0 (JS only). Driver app: nothing.
+- **Note:** open PR #114 also changes `paystackService.js` (different hunks) and will need a rebase after this merges.
+
 ## 2026-12-07 — New product card on Home (`launch/home-card`, PR open)
 - **Why:** founder card spec. The Home grid showed two small cards per row with a cropped 180 px cover photo, so clothes were cut off and only one photo was ever seen.
 - **What changed (user app only, JS only):**

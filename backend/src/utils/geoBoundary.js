@@ -60,9 +60,14 @@ const FLASH_STORE_LOCATION = {
   lng: 25.5853185,
 };
 
+// The street address at FLASH_STORE_LOCATION. Order.create uses it for the
+// driver's pickup text only when the store's own row has no address.
+const FLASH_STORE_ADDRESS = '12B Mkele Street, Kwazakhele, 6205';
+
 module.exports = {
   NMB_BOUNDS,
   isWithinNelsonMandelaBay,
   OUTSIDE_SERVICE_AREA_MESSAGE,
   FLASH_STORE_LOCATION,
+  FLASH_STORE_ADDRESS,
 };

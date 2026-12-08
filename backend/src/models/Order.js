@@ -6,6 +6,19 @@ const { randomBytes } = require('crypto');
 const { calculateDistance } = require('../utils/helpers');
 const UserBlock = require('./UserBlock');
 const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
+const { FLASH_STORE_ADDRESS } = require('../utils/geoBoundary');
+
+// The pickup text the driver sees: "<store name>, <store address>", from the
+// store's own row. The app's pickup_address is never used (older apps sent
+// the placeholder 'Store Address'). Without an address on the row, the fixed
+// store address is used; without a row at all, that address alone.
+function pickupAddressFor(store) {
+  const name = typeof store?.name === 'string' ? store.name.trim() : '';
+  const address = typeof store?.address === 'string' && store.address.trim()
+    ? store.address.trim()
+    : FLASH_STORE_ADDRESS;
+  return name ? `${name}, ${address}` : address;
+}
 
 // H-4 FIX: delivery fee used to be picked by the client (matching
 // pickup_mall_id/dropoff_mall_id, both client-supplied with no malls table
@@ -112,7 +125,7 @@ class Order extends BaseModel {
       preferred_driver_id,
       pickup_mall_id,
       dropoff_mall_id,
-      pickup_address,
+      // pickup_address from the app is ignored: set from the store below (E1).
       dropoff_address,
       pickup_lat,
       pickup_lng,
@@ -312,6 +325,12 @@ class Order extends BaseModel {
         ? [...inventoryStoreIds][0]
         : null;
 
+      // Pickup text for the driver, from the same store (a plain read).
+      const storeRow = derivedStoreId
+        ? (await client.query('SELECT name, address FROM stores WHERE id = $1', [derivedStoreId])).rows[0]
+        : null;
+      const serverPickupAddress = pickupAddressFor(storeRow);
+
       // Flash Premium (R99/mo) perk, approved 25% off the delivery fee,
       // uncapped: delivery_fee/driver_payout/flashCommission below are all
       // still derived from computedDeliveryFee (the full, undiscounted tier
@@ -361,7 +380,7 @@ class Order extends BaseModel {
           derivedStoreId,
           preferred_driver_id || null,
           preferredDriverExpiresAt,
-          pickup_address,
+          serverPickupAddress, // never the app's value (E1)
           dropoff_address,
           pickup_lat,
           pickup_lng,
@@ -564,5 +583,7 @@ class Order extends BaseModel {
     return result.rows;
   }
 }
+
+Order.pickupAddressFor = pickupAddressFor;
 
 module.exports = Order;

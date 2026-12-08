@@ -129,7 +129,10 @@ class WebhookController {
 
     if (!orderId) return;
 
-    if (data.authorization?.reusable && data.metadata?.userId) {
+    // E7 (pre-TestFlight): saved only when the customer ticked "Save this
+    // card for next time" (metadata.saveCard is exactly true). Payments from
+    // older app builds, which never send it, don't save the card.
+    if (data.metadata?.saveCard === true && data.authorization?.reusable && data.metadata?.userId) {
       const auth = data.authorization;
       await Payment.saveCard(data.metadata.userId, auth).catch(() => {});
     }

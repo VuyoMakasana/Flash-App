@@ -90,6 +90,57 @@ function serverError(res, body) {
   return error;
 }
 
+// ── Session refresh (E4) ───────────────────────────────────────────────────
+// The server rotates refresh tokens and treats a reused one as a replay (it
+// then revokes every session of the user). So when several requests get a
+// 401 together, only ONE refresh may run; the rest wait for it and reuse its
+// new token. The user is logged out only when /auth/refresh itself answers
+// 401 or 403 (session really gone). A dropped connection, a timeout, a 429
+// or a 5xx keeps the tokens and throws a "couldn't connect" error instead.
+let refreshInFlight = null;
+
+function connectionError() {
+  const error = new Error("Couldn't connect. Check your connection and try again.");
+  error.code = 'NETWORK';
+  return error;
+}
+
+// Resolves true (new tokens saved) or false (server refused the session).
+// Throws connectionError() when there was no usable answer.
+async function runRefresh() {
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) return false;
+  let refreshRes;
+  try {
+    refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ refreshToken }),
+    });
+  } catch (_networkErr) {
+    throw connectionError();
+  }
+  if (refreshRes.status === 401 || refreshRes.status === 403) return false;
+  if (!refreshRes.ok) throw connectionError();
+  const data = await refreshRes.json().catch(() => null);
+  if (!data || !data.token) throw connectionError();
+  await saveTokens(data.token, data.refreshToken);
+  return true;
+}
+
+function refreshSession() {
+  if (!refreshInFlight) {
+    refreshInFlight = runRefresh().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function expireSession() {
+  await clearTokens();
+  if (onSessionExpired) onSessionExpired();
+  throw new Error('SESSION_EXPIRED');
+}
+
 async function request(path, options = {}) {
   const token = await getToken();
   // PR G2 (#108): a FormData body (return photos) needs fetch to set its own
@@ -104,44 +155,31 @@ async function request(path, options = {}) {
 
   const res = await fetchWithTimeout(`${BASE_URL}/api${path}`, { ...options, headers });
 
-  // Token expired — try to refresh once
+  // Token expired — refresh once (shared by every request that hit 401 at
+  // the same time), then retry with the new token.
   if (res.status === 401) {
-    const refreshToken = await getRefreshToken();
-    if (refreshToken) {
-      try {
-        const refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ refreshToken }),
-        });
-
-        if (refreshRes.ok) {
-          const data = await refreshRes.json();
-          await saveTokens(data.token, data.refreshToken);
-
-          // Retry the original request with the new token
-          const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
-            ...options,
-            headers: {
-              ...headers,
-              Authorization: `Bearer ${data.token}`,
-            },
-          });
-
-          if (!retryRes.ok) {
-            const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
-            throw new Error(err.error || 'Request failed');
-          }
-          return retryRes.json();
-        }
-      } catch (_refreshErr) {
-        // Refresh failed — clear tokens and signal session expiry
-      }
+    // Another request may already be refreshing, or have just refreshed.
+    if (refreshInFlight) await refreshInFlight.catch(() => {});
+    let current = await getToken();
+    if (!current || current === token) {
+      // Throws the 'NETWORK' error (tokens kept) when the refresh could not
+      // get a real answer; false only when the server refused the session.
+      const refreshed = await refreshSession();
+      if (!refreshed) return expireSession();
+      current = await getToken();
     }
 
-    await clearTokens();
-    if (onSessionExpired) onSessionExpired();
-    throw new Error('SESSION_EXPIRED');
+    const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
+      ...options,
+      headers: { ...headers, Authorization: `Bearer ${current}` },
+    });
+    if (retryRes.status === 401) return expireSession();
+    if (!retryRes.ok) {
+      const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
+      throw serverError(retryRes, err);
+    }
+    const retryText = await retryRes.text();
+    return retryText ? JSON.parse(retryText) : {};
   }
 
   if (!res.ok) {
@@ -244,7 +282,12 @@ const orders = {
 
 // ── Payments ──────────────────────────────────────────────────────────────
 const payments = {
-  initialize:    (orderId)         => request('/payments/initialize', { method: 'POST', body: JSON.stringify({ orderId }) }),
+  // E7: `saveCard: true` is sent only when the customer ticked "Save this
+  // card for next time"; otherwise the body is unchanged ({ orderId }).
+  initialize:    (orderId, { saveCard = false } = {}) => request('/payments/initialize', {
+    method: 'POST',
+    body: JSON.stringify(saveCard === true ? { orderId, saveCard: true } : { orderId }),
+  }),
   verify:        (reference)       => request(`/payments/verify/${reference}`),
   cashOnDelivery:(orderId)         => request('/payments/cash-on-delivery', { method: 'POST', body: JSON.stringify({ orderId }) }),
   getStatus:     (orderId)         => request(`/payments/status/${orderId}`),

@@ -106,6 +106,10 @@ export default function usePaymentConfirmation(orderId) {
 
   const reset = useCallback(() => { stopTimer(); set('idle'); }, [set]);
 
+  // E2: the backend already answered "this order is paid" (alreadyPaid), so
+  // there is nothing to wait for: stop any polling and go straight to paid.
+  const markPaid = useCallback(() => { stopTimer(); set('paid'); }, [set]);
+
   useEffect(() => {
     mountedRef.current = true;
     const sub = AppState.addEventListener('change', (next) => {
@@ -120,5 +124,5 @@ export default function usePaymentConfirmation(orderId) {
     };
   }, [beginWindow]);
 
-  return { state, detail, startAfterBrowser, startNow, checkNow, reset };
+  return { state, detail, startAfterBrowser, startNow, checkNow, reset, markPaid };
 }

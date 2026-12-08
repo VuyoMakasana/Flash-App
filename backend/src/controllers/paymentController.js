@@ -20,6 +20,7 @@ const cashOtpService               = require('../services/cashOtpService');
 const { sendPushNotification, reportPushFailure } = require('../services/notificationService');
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
 const { recordCashCommission, checkCommissionBlock } = require('../services/driverCommissionService');
+const { sendPaymentAlertEmail } = require('../services/emailService');
 
 // FI-187 follow-up (CodeRabbit on #118): an unpaid order is cancelled after
 // 30 minutes and its stock goes back. A customer still on the payment screen
@@ -28,28 +29,69 @@ const { recordCashCommission, checkCommissionBlock } = require('../services/driv
 // the cancelled-order safety net (paymentReconciliationJob).
 const CANCELLED_ORDER_MESSAGE = 'This order was cancelled. Please place a new order.';
 
+// E2 (pre-TestFlight): the answer for an order that is already paid. A 200,
+// not an error: every app build turns an error into "Payment Failed", while
+// `awaitingWebhook: true` makes older builds check the order (and find it
+// paid). The current app reads `alreadyPaid` and shows the paid result.
+// No Paystack call is ever made for a paid order.
+function alreadyPaidBody(orderId, extra = {}) {
+  return { alreadyPaid: true, paid: true, awaitingWebhook: true, orderId, ...extra };
+}
+
+// E6 (pre-TestFlight): a saved-card charge Paystack didn't answer (timeout,
+// network error) may still have charged the card, so its reference is kept
+// for the reconciliation job and admins are told. Only the order number and
+// the reference are sent. Never awaited: it must not delay or change the
+// customer's answer, and a failure is only logged.
+function alertUnansweredSavedCardCharge(orderNumber, reference) {
+  try {
+    sendPaymentAlertEmail({
+      title: 'A saved-card charge got no answer from Paystack',
+      orderId: orderNumber,
+      amount: null,
+      details: [
+        `Paystack reference: ${reference}`,
+        'The reference was kept. The payment check (every 5 minutes) asks Paystack about it and records or refunds it.',
+      ],
+    }).catch((e) => console.error('[Paystack] saved-card alert email failed:', e.message));
+  } catch (e) {
+    console.error('[Paystack] saved-card alert email failed:', e.message);
+  }
+}
+
 class PaymentController {
   static async initializePayment(req, res) {
     const { orderId } = req.body;
     if (!orderId) {
       return res.status(400).json({ error: 'orderId is required' });
     }
+    // E7: the card is saved only if the customer ticked "Save this card for
+    // next time" (a real boolean true; anything else means no).
+    const saveCard = req.body.saveCard === true;
     try {
-      // Checked before Paystack is called. initializePayment itself
-      // (paystackService.js) is left unchanged; an order cancelled in the
-      // moment between this check and its locked write can still get a
-      // reference, and a payment on it is then caught by the safety net and
-      // refunded (paymentReconciliationJob.reconcileCancelledOrderPayments).
+      // Checked before Paystack is called. An order cancelled in the moment
+      // between this check and initializePayment's locked write can still
+      // get a reference, and a payment on it is then caught by the safety
+      // net and refunded (paymentReconciliationJob.reconcileCancelledOrderPayments).
       const current = await db.query(
-        'SELECT status FROM orders WHERE id = $1 AND user_id = $2',
+        'SELECT status, payment_status FROM orders WHERE id = $1 AND user_id = $2',
         [orderId, req.userId],
       );
-      if (current.rows[0] && current.rows[0].status === 'cancelled') {
+      const row = current.rows[0];
+      if (row && row.status === 'cancelled') {
         return res.status(409).json({ error: CANCELLED_ORDER_MESSAGE, code: 'ORDER_CANCELLED' });
       }
-      const result = await paystackService.initializePayment(orderId, req.userId);
+      if (row && row.payment_status === 'paid') {
+        return res.json(alreadyPaidBody(orderId));
+      }
+      const result = await paystackService.initializePayment(orderId, req.userId, { saveCard });
       res.json(result);
     } catch (err) {
+      // Paid in the moment after the check above: initializePayment refuses
+      // under its row lock (only after confirming the order is this user's).
+      if (err.message === 'Order already paid') {
+        return res.json(alreadyPaidBody(orderId));
+      }
       console.error('[Paystack] Initialize error:', err.message);
       res.status(500).json({ error: 'Failed to initialize payment' });
     }
@@ -234,7 +276,7 @@ class PaymentController {
         await client.query('BEGIN');
 
         const lockedResult = await client.query(
-          `SELECT id, total, status, payment_status, paystack_reference, user_id
+          `SELECT id, order_number, total, status, payment_status, paystack_reference, user_id
            FROM orders WHERE id = $1 AND user_id = $2 FOR UPDATE`,
           [orderId, req.userId],
         );
@@ -252,9 +294,11 @@ class PaymentController {
           return res.status(409).json({ error: CANCELLED_ORDER_MESSAGE, code: 'ORDER_CANCELLED' });
         }
 
+        // E2: already paid. Same answer as initializePayment; Paystack is
+        // never called.
         if (order.payment_status === 'paid') {
           await client.query('ROLLBACK');
-          return res.status(409).json({ error: 'Order already paid' });
+          return res.json(alreadyPaidBody(orderId, { success: true }));
         }
 
         if (order.payment_status === 'pending' && order.paystack_reference) {
@@ -284,14 +328,34 @@ class PaymentController {
 
       const amountInCents = Math.round(parseFloat(order.total) * 100);
 
-      const paystackRes = await paystackService.chargeAuthorization(
-        card.authorization_code,
-        email,
-        amountInCents,
-        { orderId, userId: req.userId, cardId: card.id, source: 'saved_card' },
-        reference,
-      );
+      let paystackRes;
+      try {
+        paystackRes = await paystackService.chargeAuthorization(
+          card.authorization_code,
+          email,
+          amountInCents,
+          { orderId, userId: req.userId, cardId: card.id, source: 'saved_card' },
+          reference,
+        );
+      } catch (chargeErr) {
+        // E6: no answer from Paystack (timeout, network, unreadable reply).
+        // The card may have been charged, so the reference and 'pending'
+        // stay for reconcilePendingPayments, which asks Paystack and records
+        // a success (or the 30-minute check cancels on a definite failure).
+        // The app gets the same "pending" answer as below and keeps checking.
+        console.error('[Paystack] Saved card charge got no answer; reference kept for the payment check:', chargeErr.message);
+        alertUnansweredSavedCardCharge(order.order_number, reference);
+        return res.status(202).json({
+          success:         false,
+          status:          'pending',
+          message:         'Payment pending',
+          reference,
+          awaitingWebhook: true,
+        });
+      }
 
+      // A definite refusal from Paystack (no charge was created): the
+      // reference is cleared so the customer can try again.
       if (!paystackRes?.status) {
         await db.query(
           `UPDATE orders
