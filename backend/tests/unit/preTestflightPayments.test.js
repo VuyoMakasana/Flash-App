@@ -174,18 +174,19 @@ describe('E6: chargeSavedCard when Paystack does not answer', () => {
   });
 
   // CodeRabbit on #120: a decline Paystack reports inside a successful reply.
-  test("Paystack answered and the transaction failed (declined): reference cleared for this attempt only, 400 with Paystack's reason, no alert", async () => {
+  test("Paystack answered and the transaction failed (declined): marked 'failed' for this attempt only (like the webhook), 400 with Paystack's reason, no alert", async () => {
     savedCardSetup(UNPAID);
     paystackService.chargeAuthorization.mockResolvedValueOnce({ status: true, data: { status: 'failed', gateway_response: 'Declined' } });
     const res = mockRes();
     await PaymentController.chargeSavedCard(savedReq(), res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith({ error: 'Declined' });
-    const clear = db.query.mock.calls.find(([sql]) => String(sql).includes('paystack_reference = NULL'));
-    expect(clear).toBeTruthy();
-    expect(String(clear[0])).toMatch(/AND paystack_reference = \$2/);
-    expect(clear[1][0]).toBe(ORDER_ID);
-    expect(clear[1][1]).toMatch(new RegExp(`^flash_sc_${ORDER_ID}_[0-9a-f]{16}$`));
+    expect(referenceCleared()).toBe(false);
+    const mark = db.query.mock.calls.find(([sql]) => String(sql).includes("payment_status = 'failed'"));
+    expect(mark).toBeTruthy();
+    expect(String(mark[0])).toMatch(/AND paystack_reference = \$2 AND payment_status <> 'paid'/);
+    expect(mark[1][0]).toBe(ORDER_ID);
+    expect(mark[1][1]).toMatch(new RegExp(`^flash_sc_${ORDER_ID}_[0-9a-f]{16}$`));
     expect(sendPaymentAlertEmail).not.toHaveBeenCalled();
   });
 

@@ -211,7 +211,7 @@ d('pre-TestFlight fixes (real database)', () => {
     expect((await pool.query('SELECT * FROM payments WHERE order_id = $1', [order.id])).rows).toHaveLength(1);
   });
 
-  test('a decline Paystack reports inside a successful reply clears the reference; the customer can retry at once', async () => {
+  test("a decline Paystack reports inside a successful reply marks the payment 'failed' (status check says so); the customer can retry at once", async () => {
     const order = await checkout(storeWithAddress);
     jest.spyOn(Payment, 'getSavedCardById').mockResolvedValue({ id: 'card-test', authorization_code: 'AUTH_test_only' });
     jest.spyOn(paystackService, 'chargeAuthorization')
@@ -222,8 +222,17 @@ d('pre-TestFlight fixes (real database)', () => {
     expect(first.statusCode).toBe(400);
     expect(first.body).toEqual({ error: 'Declined' });
     let row = await orderRow(order.id);
-    expect(row.paystack_reference).toBeNull();
-    expect(row.payment_status).toBe('pending');
+    const declinedRef = row.paystack_reference;
+    expect(declinedRef.startsWith(`flash_sc_${order.id}_`)).toBe(true); // kept, like the webhook
+    expect(row.payment_status).toBe('failed');
+
+    // An app already waiting on confirmation reads this and shows "failed".
+    const statusRes = { statusCode: 200, body: null };
+    statusRes.status = (code) => { statusRes.statusCode = code; return statusRes; };
+    statusRes.json = (b) => { statusRes.body = b; return statusRes; };
+    await PaymentController.getPaymentStatus({ params: { orderId: order.id }, userId }, statusRes);
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.body.payment_status).toBe('failed');
 
     const retry = await call(PaymentController.chargeSavedCard, { orderId: order.id, cardId: 'card-test' });
     expect(retry.statusCode).toBe(202);

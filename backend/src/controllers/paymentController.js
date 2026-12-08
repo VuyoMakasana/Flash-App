@@ -368,16 +368,20 @@ class PaymentController {
 
       // CodeRabbit on #120: Paystack answered and the transaction itself
       // failed (e.g. the card was declined). That reference can never
-      // succeed, so it is cleared like the refusal above (only while it is
-      // still this attempt's reference) and the customer can try again at
-      // once, instead of waiting on "Still confirming" with Pay disabled.
-      // A late charge.failed webhook for it changes nothing (that handler
-      // also matches on the reference).
+      // succeed, so the order is marked payment_status 'failed', exactly as
+      // the charge.failed webhook does (reference kept, only while it is
+      // still this attempt's, never over 'paid'). Then:
+      //  - this request gets 400 with Paystack's reason, and anyone already
+      //    waiting on confirmation (an app that got the pending 409) sees
+      //    'failed' instead of "Still confirming" with Pay disabled;
+      //  - a retry is allowed (both endpoints only block on 'pending');
+      //  - the 30-minute check gets Paystack's definite "failed" for this
+      //    reference, as after the webhook.
       if (paystackRes.data?.status === 'failed') {
         await db.query(
           `UPDATE orders
-           SET payment_status = 'pending', paystack_reference = NULL, updated_at = NOW()
-           WHERE id = $1 AND paystack_reference = $2`,
+           SET payment_status = 'failed', updated_at = NOW()
+           WHERE id = $1 AND paystack_reference = $2 AND payment_status <> 'paid'`,
           [orderId, reference],
         );
         return res.status(400).json({ error: paystackRes.data?.gateway_response || 'Card charge failed' });
