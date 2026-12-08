@@ -366,6 +366,23 @@ class PaymentController {
         return res.status(400).json({ error: paystackRes?.message || 'Card charge failed' });
       }
 
+      // CodeRabbit on #120: Paystack answered and the transaction itself
+      // failed (e.g. the card was declined). That reference can never
+      // succeed, so it is cleared like the refusal above (only while it is
+      // still this attempt's reference) and the customer can try again at
+      // once, instead of waiting on "Still confirming" with Pay disabled.
+      // A late charge.failed webhook for it changes nothing (that handler
+      // also matches on the reference).
+      if (paystackRes.data?.status === 'failed') {
+        await db.query(
+          `UPDATE orders
+           SET payment_status = 'pending', paystack_reference = NULL, updated_at = NOW()
+           WHERE id = $1 AND paystack_reference = $2`,
+          [orderId, reference],
+        );
+        return res.status(400).json({ error: paystackRes.data?.gateway_response || 'Card charge failed' });
+      }
+
       if (paystackRes.data?.status !== 'success') {
         return res.status(202).json({
           success:         false,

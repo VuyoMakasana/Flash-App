@@ -211,6 +211,29 @@ d('pre-TestFlight fixes (real database)', () => {
     expect((await pool.query('SELECT * FROM payments WHERE order_id = $1', [order.id])).rows).toHaveLength(1);
   });
 
+  test('a decline Paystack reports inside a successful reply clears the reference; the customer can retry at once', async () => {
+    const order = await checkout(storeWithAddress);
+    jest.spyOn(Payment, 'getSavedCardById').mockResolvedValue({ id: 'card-test', authorization_code: 'AUTH_test_only' });
+    jest.spyOn(paystackService, 'chargeAuthorization')
+      .mockResolvedValueOnce({ status: true, data: { status: 'failed', gateway_response: 'Declined' } })
+      .mockResolvedValueOnce({ status: true, data: { status: 'success' } });
+
+    const first = await call(PaymentController.chargeSavedCard, { orderId: order.id, cardId: 'card-test' });
+    expect(first.statusCode).toBe(400);
+    expect(first.body).toEqual({ error: 'Declined' });
+    let row = await orderRow(order.id);
+    expect(row.paystack_reference).toBeNull();
+    expect(row.payment_status).toBe('pending');
+
+    const retry = await call(PaymentController.chargeSavedCard, { orderId: order.id, cardId: 'card-test' });
+    expect(retry.statusCode).toBe(202);
+    expect(retry.body).toMatchObject({ success: true, awaitingWebhook: true });
+    row = await orderRow(order.id);
+    expect(row.paystack_reference).toBe(retry.body.reference);
+    expect(paystackService.chargeAuthorization).toHaveBeenCalledTimes(2);
+    expect(emailService.sendPaymentAlertEmail).not.toHaveBeenCalled();
+  });
+
   test('E6: a definite decline still clears the reference (no alert)', async () => {
     const order = await checkout(storeWithAddress);
     jest.spyOn(Payment, 'getSavedCardById').mockResolvedValue({ id: 'card-test', authorization_code: 'AUTH_test_only' });
