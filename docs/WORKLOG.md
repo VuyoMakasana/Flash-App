@@ -18,6 +18,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **Not verified:** on a phone or in a real browser tab (focus/visibility behaviour, push delivery); a real Paystack timeout.
 - **Ships as:** backend and store portal deploy on Render on merge; user app as an EAS update to runtime 1.1.0 (JS only). Driver app: nothing.
 - **Note:** open PR #114 also changes `paystackService.js` (different hunks) and will need a rebase after this merges.
+- **CodeRabbit (11 findings: 8 inline + 3 in the review body):** fixed 4 (money/login/stability): requests waiting on a refresh now share its outcome (no second refresh that re-sends a rotated token); a saved-card charge with no answer (app 20 s vs Paystack 30 s) no longer shows "Payment Failed" and a 409 pending now starts the confirmation wait; the timeout-cancel pushes are no longer awaited (a hung push stalled the cron); the pushes say "refund initiated" only when Paystack accepted it. The other 7 are FI-211..FI-217; FI-210 (push transport has no timeout) is pre-existing, found through the review.
 
 ## 2026-12-07 — New product card on Home (`launch/home-card`, PR open)
 - **Why:** founder card spec. The Home grid showed two small cards per row with a cropped 180 px cover photo, so clothes were cut off and only one photo was ever seen.

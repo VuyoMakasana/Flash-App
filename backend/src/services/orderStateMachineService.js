@@ -870,11 +870,13 @@ async function cancelStalePreparingOrders(context = {}) {
       // (payment_status never reaches 'paid' before delivery) has nothing
       // to refund yet.
       const isCardPaid = order.payment_method === 'card' && order.payment_status === 'paid';
+      let refundAccepted = false;
       if (isCardPaid) {
         const RefundService = require('./refundService');
         await RefundService.refundOrderPayment(
           order.id, order.user_id, 'store_preparation_timeout',
-        ).catch((e) => console.warn(`[OrderStateMachine] Refund failed for ${order.id}:`, e.message));
+        ).then(() => { refundAccepted = true; })
+          .catch((e) => console.warn(`[OrderStateMachine] Refund failed for ${order.id}:`, e.message));
       }
 
       if (io) {
@@ -884,14 +886,20 @@ async function cancelStalePreparingOrders(context = {}) {
           message: 'Your order was cancelled because the store did not confirm it was ready for pickup in time. A refund has been initiated if you were charged.',
         });
       }
-      // E5: a push too, only now that the cancel is committed. It never
-      // throws (notifyOrderStatusChange swallows its own errors).
-      await notifyOrderStatusChange(
+      // E5: a push too, only now that the cancel is committed. Not awaited:
+      // the push transport has no deadline, and a hung push must never stall
+      // this loop (the cron skips its next run while one is still going).
+      // It never rejects (notifyOrderStatusChange swallows its own errors).
+      // "Refund initiated" only when Paystack accepted the refund.
+      const prepPrefix = 'Your order was cancelled because the store did not confirm it was ready for pickup in time.';
+      notifyOrderStatusChange(
         cancelledOrder || order,
         'cancelled',
-        isCardPaid
-          ? 'Your order was cancelled because the store did not confirm it was ready for pickup in time. A full refund has been initiated.'
-          : 'Your order was cancelled because the store did not confirm it was ready for pickup in time. You have not been charged.',
+        !isCardPaid
+          ? `${prepPrefix} You have not been charged.`
+          : refundAccepted
+            ? `${prepPrefix} A full refund has been initiated.`
+            : `${prepPrefix} We're arranging your full refund.`,
       );
       // §2.12 audit — this function is only ever reached via the system
       // timeout cron, unlike rejectPendingAcceptance (which also serves a
@@ -970,15 +978,20 @@ async function cancelNoDriverOrders(context = {}) {
       }
 
       const isCardPaid = order.payment_method === 'card' && order.payment_status === 'paid';
+      let refundAccepted = false;
       if (isCardPaid) {
         const RefundService = require('./refundService');
         await RefundService.refundOrderPayment(order.id, order.user_id, 'no_driver_available_timeout')
+          .then(() => { refundAccepted = true; })
           .catch((e) => console.warn(`[OrderStateMachine] Refund failed for ${order.id}:`, e.message));
       }
 
-      const noDriverMessage = isCardPaid
-        ? 'No drivers were available. Your order has been cancelled and a full refund has been initiated.'
-        : 'No drivers were available. Your order has been cancelled. You have not been charged.';
+      // "Refund initiated" only when Paystack accepted the refund.
+      const noDriverMessage = !isCardPaid
+        ? 'No drivers were available. Your order has been cancelled. You have not been charged.'
+        : refundAccepted
+          ? 'No drivers were available. Your order has been cancelled and a full refund has been initiated.'
+          : "No drivers were available. Your order has been cancelled. We're arranging your full refund.";
       if (io) {
         io.to(`user:${order.user_id}`).emit('order_update', {
           orderId: order.id,
@@ -986,9 +999,10 @@ async function cancelNoDriverOrders(context = {}) {
           message: noDriverMessage,
         });
       }
-      // E5: a push too, only now that the cancel is committed. It never
-      // throws (notifyOrderStatusChange swallows its own errors).
-      await notifyOrderStatusChange(cancelledOrder || order, 'cancelled', noDriverMessage);
+      // E5: a push too, only now that the cancel is committed. Not awaited
+      // (a hung push must never stall this loop or the next cron run); it
+      // never rejects (notifyOrderStatusChange swallows its own errors).
+      notifyOrderStatusChange(cancelledOrder || order, 'cancelled', noDriverMessage);
       console.log(`[OrderStateMachine] Auto-cancelled no-driver order ${order.id} (${order.payment_method || 'unknown'})`);
       cancelled += 1;
     } catch (orderErr) {

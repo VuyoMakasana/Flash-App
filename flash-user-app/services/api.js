@@ -70,9 +70,14 @@ async function fetchWithTimeout(url, options = {}) {
   try {
     return await fetch(url, { ...fetchOptions, signal: controller.signal });
   } catch (err) {
+    // `code` is additive (messages unchanged): 'TIMEOUT' or 'NETWORK' means
+    // no answer came back, so the server may or may not have acted.
     if (err.name === 'AbortError') {
-      throw new Error('Request timed out. Check your connection and try again.');
+      const timeoutErr = new Error('Request timed out. Check your connection and try again.');
+      timeoutErr.code = 'TIMEOUT';
+      throw timeoutErr;
     }
+    if (err && typeof err === 'object' && !err.code) err.code = 'NETWORK';
     throw err;
   } finally {
     clearTimeout(timer);
@@ -87,6 +92,8 @@ function serverError(res, body) {
   error.status = res.status;
   if (body.code) error.code = body.code;
   if (Array.isArray(body.items)) error.items = body.items;
+  // A payment for this order is already waiting for Paystack (409).
+  if (body.awaitingWebhook === true) error.awaitingWebhook = true;
   return error;
 }
 
@@ -158,15 +165,24 @@ async function request(path, options = {}) {
   // Token expired — refresh once (shared by every request that hit 401 at
   // the same time), then retry with the new token.
   if (res.status === 401) {
-    // Another request may already be refreshing, or have just refreshed.
-    if (refreshInFlight) await refreshInFlight.catch(() => {});
-    let current = await getToken();
-    if (!current || current === token) {
-      // Throws the 'NETWORK' error (tokens kept) when the refresh could not
-      // get a real answer; false only when the server refused the session.
-      const refreshed = await refreshSession();
+    let current;
+    if (refreshInFlight) {
+      // Another request is already refreshing: share ITS outcome and never
+      // start a second refresh. Re-sending a refresh token the server has
+      // rotated or refused counts as a replay and revokes every session.
+      // A 'NETWORK' rejection propagates as is (tokens kept).
+      const refreshed = await refreshInFlight;
       if (!refreshed) return expireSession();
       current = await getToken();
+    } else {
+      current = await getToken();
+      if (!current || current === token) {
+        // Throws the 'NETWORK' error (tokens kept) when the refresh could not
+        // get a real answer; false only when the server refused the session.
+        const refreshed = await refreshSession();
+        if (!refreshed) return expireSession();
+        current = await getToken();
+      }
     }
 
     const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {

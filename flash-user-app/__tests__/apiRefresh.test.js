@@ -61,6 +61,55 @@ test('three requests that hit 401 together share ONE refresh, then all succeed',
   expect(onExpired).not.toHaveBeenCalled();
 });
 
+// CodeRabbit #120: requests waiting on a refresh share its OUTCOME, so a
+// failed or refused refresh is never followed by a second refresh that would
+// re-send a rotated/refused token (the server would revoke every session).
+test('a shared refresh that fails (no signal): every waiting request gets NETWORK, ONE refresh only, tokens kept', async () => {
+  let fail;
+  const gate = new Promise((_r, rej) => { fail = () => rej(new TypeError('Network request failed')); });
+  serverAcceptingOnly('never', async () => gate);
+
+  const calls = [api.payments.getStatus('o1'), api.payments.getStatus('o2'), api.payments.getSavedCards()]
+    .map((p) => p.catch((e) => e));
+  await new Promise((r) => setTimeout(r, 20));
+  fail();
+  const errors = await Promise.all(calls);
+
+  expect(errors.map((e) => e.code)).toEqual(['NETWORK', 'NETWORK', 'NETWORK']);
+  expect(global.fetch.mock.calls.filter(([u]) => isRefresh(u))).toHaveLength(1);
+  expect(mockStore.FLASH_TOKEN).toBe('old-access');
+  expect(mockStore.FLASH_REFRESH_TOKEN).toBe('old-refresh');
+  expect(onExpired).not.toHaveBeenCalled();
+});
+
+test('a shared refresh that is refused (401): every waiting request expires, ONE refresh only', async () => {
+  let refuse;
+  const gate = new Promise((r) => { refuse = () => r(reply(401, { error: 'Session compromised' })); });
+  serverAcceptingOnly('never', async () => gate);
+
+  const calls = [api.payments.getStatus('o1'), api.payments.getStatus('o2')].map((p) => p.catch((e) => e));
+  await new Promise((r) => setTimeout(r, 20));
+  refuse();
+  const errors = await Promise.all(calls);
+
+  expect(errors.map((e) => e.message)).toEqual(['SESSION_EXPIRED', 'SESSION_EXPIRED']);
+  expect(global.fetch.mock.calls.filter(([u]) => isRefresh(u))).toHaveLength(1);
+  expect(mockStore.FLASH_TOKEN).toBeUndefined();
+});
+
+test('fetch errors carry code TIMEOUT / NETWORK; a 409 keeps awaitingWebhook (messages unchanged)', async () => {
+  global.fetch.mockRejectedValueOnce(new TypeError('Network request failed'));
+  const net = await api.payments.getStatus('o1').catch((e) => e);
+  expect(net.code).toBe('NETWORK');
+  expect(net.message).toBe('Network request failed');
+
+  global.fetch.mockResolvedValueOnce(reply(409, { error: 'Payment already pending confirmation', awaitingWebhook: true, reference: 'r' }));
+  const pending = await api.payments.chargeSavedCard('o1', 'c1').catch((e) => e);
+  expect(pending.status).toBe(409);
+  expect(pending.awaitingWebhook).toBe(true);
+  expect(pending.message).toBe('Payment already pending confirmation');
+});
+
 test('the stored token already changed (refreshed by another request): retry without refreshing', async () => {
   global.fetch.mockImplementation(async (url, init) => {
     if (isRefresh(url)) throw new Error('must not refresh');
@@ -115,6 +164,15 @@ test('a refresh timeout keeps the tokens', async () => {
     const err = await pending;
     expect(err.code).toBe('NETWORK');
     expect(mockStore.FLASH_TOKEN).toBe('old-access');
+    // A plain request that times out says TIMEOUT.
+    global.fetch.mockImplementation((_url, init) => new Promise((_res, rej) => {
+      init.signal.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; rej(e); });
+    }));
+    const slow = api.payments.getStatus('o1').catch((e) => e);
+    await jest.advanceTimersByTimeAsync(21_000);
+    const timeoutErr = await slow;
+    expect(timeoutErr.code).toBe('TIMEOUT');
+    expect(timeoutErr.message).toBe('Request timed out. Check your connection and try again.');
     expect(onExpired).not.toHaveBeenCalled();
   } finally {
     jest.useRealTimers();

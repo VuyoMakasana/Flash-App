@@ -108,6 +108,39 @@ describe('cancelNoDriverOrders sends one push after commit', () => {
   });
 });
 
+describe('CodeRabbit #120: refund wording and a hung push', () => {
+  const NEVER = () => new Promise(() => {});
+
+  test('no-driver: Paystack refused the refund, so the push does not say "initiated"', async () => {
+    setup(waiting(), waiting());
+    RefundService.refundOrderPayment = jest.fn().mockRejectedValue(new Error('Paystack refused'));
+    expect((await cancelNoDriverOrders({})).cancelled).toBe(1);
+    expect(notificationService.notifyUserOrderUpdate.mock.calls[0][3])
+      .toBe("No drivers were available. Your order has been cancelled. We're arranging your full refund.");
+  });
+
+  test('preparing: Paystack refused the refund, so the push does not say "initiated"', async () => {
+    setup(preparing(), preparing());
+    RefundService.refundOrderPayment = jest.fn().mockRejectedValue(new Error('Paystack refused'));
+    expect((await cancelStalePreparingOrders({})).cancelled).toBe(1);
+    expect(notificationService.notifyUserOrderUpdate.mock.calls[0][3])
+      .toBe("Your order was cancelled because the store did not confirm it was ready for pickup in time. We're arranging your full refund.");
+  });
+
+  test('no-driver: a push that never answers does not hold up the run', async () => {
+    setup(waiting(), waiting());
+    notificationService.notifyUserOrderUpdate = jest.fn(NEVER);
+    await expect(cancelNoDriverOrders({})).resolves.toMatchObject({ cancelled: 1 });
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledTimes(1);
+  });
+
+  test('preparing: a push that never answers does not hold up the run', async () => {
+    setup(preparing(), preparing());
+    notificationService.notifyUserOrderUpdate = jest.fn(NEVER);
+    await expect(cancelStalePreparingOrders({})).resolves.toMatchObject({ cancelled: 1 });
+  });
+});
+
 describe('cancelStalePreparingOrders sends one push after commit', () => {
   test('card-paid: one push, after COMMIT, saying a full refund has been initiated', async () => {
     const events = setup(preparing(), preparing());

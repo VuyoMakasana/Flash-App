@@ -81,6 +81,44 @@ test('saved card, chargeSavedCard answers alreadyPaid: goes to the order, no ale
   expect(alertSpy).not.toHaveBeenCalled();
 });
 
+// CodeRabbit #120: the app gives up after 20 s, Paystack after 30 s.
+test('saved card, no answer (timeout): no "Payment Failed"; tells the customer it is safe to press Pay again', async () => {
+  api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
+  api.payments.chargeSavedCard.mockRejectedValue(Object.assign(new Error('Request timed out. Check your connection and try again.'), { code: 'TIMEOUT' }));
+  render(<PaymentScreen />);
+  await screen.findByText('VISA •••• 4242', undefined, WAIT);
+  fireEvent.press(await payButton());
+
+  await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1), WAIT);
+  expect(alertSpy.mock.calls[0][0]).toBe("We couldn't confirm your payment");
+  expect(alertSpy.mock.calls[0][1]).toMatch(/won't be charged twice/);
+  expect(alertSpy.mock.calls.some(([title]) => title === 'Payment Failed')).toBe(false);
+  // Pay stays available (a retry is guarded by the server).
+  expect((await payButton())).toBeTruthy();
+});
+
+test('saved card, Pay again while the first charge is still pending (409 awaitingWebhook): waits for confirmation', async () => {
+  api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
+  api.payments.chargeSavedCard.mockRejectedValue(Object.assign(new Error('Payment already pending confirmation'), { status: 409, awaitingWebhook: true }));
+  render(<PaymentScreen />);
+  await screen.findByText('VISA •••• 4242', undefined, WAIT);
+  fireEvent.press(await payButton());
+
+  // The confirmation wait starts (same as after a normal saved-card charge);
+  // the hook's polling itself is covered elsewhere and needs a foreground app.
+  expect(await screen.findByText('Confirming your payment…', undefined, WAIT)).toBeTruthy();
+  expect(alertSpy).not.toHaveBeenCalled();
+});
+
+test('saved card, a real error is still shown as "Payment Failed"', async () => {
+  api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
+  api.payments.chargeSavedCard.mockRejectedValue(Object.assign(new Error('Card charge failed'), { status: 400 }));
+  render(<PaymentScreen />);
+  await screen.findByText('VISA •••• 4242', undefined, WAIT);
+  fireEvent.press(await payButton());
+  await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Payment Failed', 'Card charge failed'), WAIT);
+});
+
 test('save-card box: off by default, shown for a new card, sends saveCard only when ticked', async () => {
   api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
   render(<PaymentScreen />);

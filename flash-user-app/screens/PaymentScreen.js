@@ -148,7 +148,27 @@ export default function PaymentScreen() {
       if (selected === 'card' && selectedCardId && !useNewCard) {
         // A saved card is charged by the backend; Paystack confirms it via
         // the webhook. Wait here for that confirmation (no browser involved).
-        const charged = await api.payments.chargeSavedCard(orderId, selectedCardId);
+        let charged;
+        try {
+          charged = await api.payments.chargeSavedCard(orderId, selectedCardId);
+        } catch (chargeErr) {
+          // A charge for this order is already waiting for Paystack (e.g. an
+          // earlier attempt whose answer never reached the phone): wait for
+          // it here instead of showing "Payment Failed".
+          if (chargeErr?.awaitingWebhook) { confirmation.startNow(); return; }
+          // No answer came back: the card may or may not have been charged.
+          // Don't claim it failed. Pressing Pay again is safe: the server
+          // then answers "already paid", "pending" (handled above) or, if
+          // the first request never arrived, charges once.
+          if (chargeErr?.code === 'TIMEOUT' || chargeErr?.code === 'NETWORK') {
+            Alert.alert(
+              "We couldn't confirm your payment",
+              "Your connection dropped before we heard back. Press Pay again to check. You won't be charged twice.",
+            );
+            return;
+          }
+          throw chargeErr;
+        }
         if (charged?.alreadyPaid) { confirmation.markPaid(); return; }
         confirmation.startNow();
         return;
