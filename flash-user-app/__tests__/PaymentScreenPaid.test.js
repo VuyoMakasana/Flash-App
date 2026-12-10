@@ -37,7 +37,7 @@ jest.mock('../services/api', () => ({
 }));
 
 import api from '../services/api';
-import PaymentScreen from '../screens/PaymentScreen';
+import PaymentScreen, { SAVE_CARD_ENABLED, paymentScreenFlags } from '../screens/PaymentScreen';
 
 const WAIT = { timeout: 15000 };
 jest.setTimeout(60000);
@@ -123,33 +123,65 @@ test('saved card, a real error is still shown as "Payment Failed"', async () => 
   await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('Payment Failed', 'Card charge failed'), WAIT);
 });
 
-test('save-card box: off by default, shown for a new card, sends saveCard only when ticked', async () => {
-  api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
-  render(<PaymentScreen />);
-  const box = await screen.findByTestId('save-card-checkbox', undefined, WAIT);
-  expect(box.props.accessibilityState).toEqual({ checked: false });
+// FI-219: saved cards are switched off for TestFlight (the shipped setting).
+describe('saved cards OFF (SAVE_CARD_ENABLED = false, the shipped setting)', () => {
+  test('the shipped constant is false', () => {
+    expect(SAVE_CARD_ENABLED).toBe(false);
+    expect(paymentScreenFlags.saveCardEnabled).toBe(false);
+  });
 
-  fireEvent.press(await payButton());
-  await waitFor(() => expect(api.payments.initialize).toHaveBeenCalledWith('order-1', { saveCard: false }), WAIT);
+  test('no save-card box, and initialize is called with the order id only (body stays { orderId })', async () => {
+    api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
+    render(<PaymentScreen />);
+    fireEvent.press(await payButton());
+    await waitFor(() => expect(api.payments.initialize).toHaveBeenCalledTimes(1), WAIT);
+    expect(api.payments.initialize.mock.calls[0]).toEqual(['order-1']);
+    expect(screen.queryByTestId('save-card-checkbox')).toBeNull();
+    expect(screen.queryByText('Save this card for next time')).toBeNull();
+  });
+
+  test('no save-card box after switching to "Pay With New Card" either', async () => {
+    api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
+    render(<PaymentScreen />);
+    await screen.findByText('VISA •••• 4242', undefined, WAIT);
+    fireEvent.press(screen.getByText('Pay With New Card'));
+    expect(screen.queryByTestId('save-card-checkbox')).toBeNull();
+  });
 });
 
-test('ticked: initialize is called with saveCard true', async () => {
-  api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
-  render(<PaymentScreen />);
-  fireEvent.press(await screen.findByTestId('save-card-checkbox', undefined, WAIT));
-  expect(screen.getByTestId('save-card-checkbox').props.accessibilityState).toEqual({ checked: true });
+// The E7 behaviour, for when FI-219 option (a) is done and the flag is on.
+describe('saved cards ON (flag switched on in the test only)', () => {
+  beforeEach(() => { paymentScreenFlags.saveCardEnabled = true; });
+  afterEach(() => { paymentScreenFlags.saveCardEnabled = SAVE_CARD_ENABLED; });
 
-  fireEvent.press(await payButton());
-  await waitFor(() => expect(api.payments.initialize).toHaveBeenCalledWith('order-1', { saveCard: true }), WAIT);
-});
+  test('save-card box: off by default, shown for a new card, sends saveCard only when ticked', async () => {
+    api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
+    render(<PaymentScreen />);
+    const box = await screen.findByTestId('save-card-checkbox', undefined, WAIT);
+    expect(box.props.accessibilityState).toEqual({ checked: false });
 
-test('a saved card is selected: no save-card box', async () => {
-  api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
-  render(<PaymentScreen />);
-  await screen.findByText('VISA •••• 4242', undefined, WAIT);
-  expect(screen.queryByTestId('save-card-checkbox')).toBeNull();
+    fireEvent.press(await payButton());
+    await waitFor(() => expect(api.payments.initialize).toHaveBeenCalledWith('order-1', { saveCard: false }), WAIT);
+  });
 
-  // Switching to "Pay With New Card" shows it.
-  fireEvent.press(screen.getByText('Pay With New Card'));
-  expect(screen.getByTestId('save-card-checkbox')).toBeTruthy();
+  test('ticked: initialize is called with saveCard true', async () => {
+    api.payments.initialize.mockResolvedValue({ authorizationUrl: 'https://checkout.paystack.com/x' });
+    render(<PaymentScreen />);
+    fireEvent.press(await screen.findByTestId('save-card-checkbox', undefined, WAIT));
+    expect(screen.getByTestId('save-card-checkbox').props.accessibilityState).toEqual({ checked: true });
+
+    fireEvent.press(await payButton());
+    await waitFor(() => expect(api.payments.initialize).toHaveBeenCalledWith('order-1', { saveCard: true }), WAIT);
+  });
+
+  test('a saved card is selected: no save-card box', async () => {
+    api.payments.getSavedCards.mockResolvedValue({ cards: [CARD] });
+    render(<PaymentScreen />);
+    await screen.findByText('VISA •••• 4242', undefined, WAIT);
+    expect(screen.queryByTestId('save-card-checkbox')).toBeNull();
+
+    // Switching to "Pay With New Card" shows it.
+    fireEvent.press(screen.getByText('Pay With New Card'));
+    expect(screen.getByTestId('save-card-checkbox')).toBeTruthy();
+  });
 });

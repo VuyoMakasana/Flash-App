@@ -218,6 +218,60 @@ describe('new-order highlight and tab title', () => {
     expect(document.title).toBe('Flash Store Portal');
   });
 
+  // FI-212: tracked by order ID, not creation time.
+  test('an order created BEFORE the newest one but paid (made pending) later IS highlighted and counted', async () => {
+    const A_UNPAID = { id: 'o-a', order_number: 'FL-A', status: 'payment_pending', total: '90', created_at: '2026-12-08T08:00:00.000Z' };
+    const B_LATER = { id: 'o-b', order_number: 'FL-B', status: 'preparing', total: '80', created_at: '2026-12-08T08:01:00.000Z' };
+    storeApi.getOrders
+      .mockResolvedValueOnce({ orders: [B_LATER, A_UNPAID] })
+      .mockResolvedValue({ orders: [B_LATER, { ...A_UNPAID, status: 'pending_store_acceptance' }] });
+    render(<OrdersPage />);
+    await flush();
+    expect(document.title).toBe('Flash Store Portal');
+
+    await advance(20_000);
+    expect(rowOf('FL-A')).toHaveClass('order-row-new');
+    expect(document.title).toBe('(1) New order · Flash Store');
+  });
+
+  test('a seen order is not re-highlighted (seen on focus, then polled again and again)', async () => {
+    storeApi.getOrders
+      .mockResolvedValueOnce({ orders: [OLD] })
+      .mockResolvedValue({ orders: [NEW, OLD] });
+    render(<OrdersPage />);
+    await flush();
+    await advance(20_000);
+    expect(rowOf('FL-2')).toHaveClass('order-row-new');
+
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(rowOf('FL-2')).not.toHaveClass('order-row-new');
+
+    await advance(20_000);
+    await advance(20_000);
+    expect(rowOf('FL-2')).not.toHaveClass('order-row-new');
+    expect(rowOf('FL-1')).not.toHaveClass('order-row-new');
+    expect(document.title).toBe('Flash Store Portal');
+  });
+
+  test('two unseen orders count as 2; accepting one leaves 1', async () => {
+    const NEW2 = { ...NEW, id: 'o-new2', order_number: 'FL-3', created_at: '2026-12-08T07:59:00.000Z' };
+    storeApi.getOrders
+      .mockResolvedValueOnce({ orders: [OLD] })
+      .mockResolvedValue({ orders: [NEW, NEW2, OLD] });
+    storeApi.acceptOrder.mockResolvedValue({});
+    render(<OrdersPage />);
+    await flush();
+    await advance(20_000);
+    expect(document.title).toBe('(2) New order · Flash Store');
+
+    await act(async () => { fireEvent.click(screen.getAllByText('Accept')[0]); }); // FL-2
+    await flush();
+    expect(storeApi.acceptOrder).toHaveBeenCalledWith('o-new');
+    expect(rowOf('FL-2')).not.toHaveClass('order-row-new'); // stale poll still says pending
+    expect(rowOf('FL-3')).toHaveClass('order-row-new');
+    expect(document.title).toBe('(1) New order · Flash Store');
+  });
+
   test('leaving the page restores the original title', async () => {
     storeApi.getOrders
       .mockResolvedValueOnce({ orders: [OLD] })

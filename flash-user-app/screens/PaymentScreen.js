@@ -23,6 +23,17 @@ const ALL_PAYMENT_METHODS = [
 ];
 const PAYMENT_METHODS = ALL_PAYMENT_METHODS.filter(m => m.id === 'card');
 
+// FI-219 (founder decision 2026-12-08): saved cards are switched OFF for
+// TestFlight. The "Save this card for next time" tickbox is not shown and
+// initialize is called with { orderId } only, so no card is ever saved (the
+// backend saves one only when metadata.saveCard === true) and the saved-card
+// charge path can't run. Before switching this back on, implement FI-219
+// option (a) (see docs/FOUND_ISSUES.md).
+export const SAVE_CARD_ENABLED = false;
+// Read at render time so tests can cover both settings. The app never
+// changes it.
+export const paymentScreenFlags = { saveCardEnabled: SAVE_CARD_ENABLED };
+
 export default function PaymentScreen() {
   const navigation = useNavigation();
   const route      = useRoute();
@@ -44,6 +55,7 @@ export default function PaymentScreen() {
   // E7: "Save this card for next time", off by default, new card only.
   const [saveCard, setSaveCard] = useState(false);
   const payingWithNewCard = selected === 'card' && (useNewCard || savedCards.length === 0);
+  const showSaveCard = paymentScreenFlags.saveCardEnabled && payingWithNewCard;
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Payment'); }, []));
   // The checkout screen's total is a client-side estimate (fleet mode
@@ -198,7 +210,10 @@ export default function PaymentScreen() {
       // enter the app). Opening it doesn't mean the customer has paid, so
       // the app waits for them to come back and then asks the backend
       // (usePaymentConfirmation), instead of checking straight away.
-      const data = await api.payments.initialize(orderId, { saveCard: payingWithNewCard && saveCard });
+      // FI-219: with saved cards off, the body stays { orderId }.
+      const data = showSaveCard
+        ? await api.payments.initialize(orderId, { saveCard })
+        : await api.payments.initialize(orderId);
 
       // E2: the order is already paid (e.g. a retry after the payment went
       // through): show the order, never "Payment Failed".
@@ -344,7 +359,7 @@ export default function PaymentScreen() {
         </View>
       )}
 
-      {payingWithNewCard && (
+      {showSaveCard && (
         <Pressable
           style={s.saveCardRow}
           onPress={() => setSaveCard(v => !v)}

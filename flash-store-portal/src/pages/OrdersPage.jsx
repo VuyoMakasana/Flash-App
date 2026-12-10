@@ -6,11 +6,7 @@ import { useStoreSocket } from '../hooks/useStoreSocket';
 import { useOrderPolling } from '../hooks/useOrderPolling';
 
 const PENDING = 'pending_store_acceptance';
-const createdAtMs = (order) => {
-  const t = Date.parse(order?.created_at);
-  return Number.isFinite(t) ? t : 0;
-};
-const latestCreatedAt = (rows) => rows.reduce((max, o) => Math.max(max, createdAtMs(o)), 0);
+const pendingIdsOf = (rows) => rows.filter((o) => o.status === PENDING).map((o) => o.id);
 
 export default function OrdersPage() {
   const [orders, setOrders] = useState([]);
@@ -18,15 +14,15 @@ export default function OrdersPage() {
   const [error, setError] = useState(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [actioningId, setActioningId] = useState(null);
-  // E3: new orders that arrived since the owner last looked (highlighted,
-  // counted in the tab title). "Looked" = the first load, or the window
-  // getting focus. Accepting/rejecting an order also clears its highlight.
+  // E3 / FI-212: pending orders the owner hasn't seen yet (highlighted,
+  // counted in the tab title). Tracked by order ID, not creation time, so an
+  // order created earlier but paid (made pending) later is still new.
+  // "Seen" = pending at the first load, pending when the window gets focus,
+  // or accepted/rejected here.
   const [newIds, setNewIds] = useState(() => new Set());
-  const seenUpToRef = useRef(null);
+  // null until the first successful load.
+  const seenIdsRef = useRef(null);
   const ordersRef = useRef([]);
-  // Orders the owner already accepted/rejected here: never re-highlighted,
-  // even by a poll that started before the action and lands after it.
-  const actedOnRef = useRef(new Set());
 
   const loadOrders = useCallback(async () => {
     setError(null);
@@ -34,19 +30,18 @@ export default function OrdersPage() {
       const { orders: rows } = await storeApi.getOrders();
       ordersRef.current = rows;
       setOrders(rows);
-      if (seenUpToRef.current === null) {
-        // First successful load: everything already here counts as seen.
-        seenUpToRef.current = latestCreatedAt(rows);
+      const pendingIds = pendingIdsOf(rows);
+      if (seenIdsRef.current === null) {
+        // First successful load: everything already pending counts as seen.
+        seenIdsRef.current = new Set(pendingIds);
       } else {
-        const pendingIds = new Set(rows.filter((o) => o.status === PENDING).map((o) => o.id));
-        const fresh = rows.filter((o) => o.status === PENDING
-          && createdAtMs(o) > seenUpToRef.current
-          && !actedOnRef.current.has(o.id));
-        setNewIds((prev) => {
-          const next = new Set([...prev].filter((id) => pendingIds.has(id)));
-          fresh.forEach((o) => next.add(o.id));
-          return next.size === prev.size && [...next].every((id) => prev.has(id)) ? prev : next;
-        });
+        // Every pending order not seen yet. An order accepted/rejected here
+        // is already in seenIds, so a poll that started before the action
+        // and lands after it can't bring its highlight back (no flash-back).
+        const fresh = pendingIds.filter((id) => !seenIdsRef.current.has(id));
+        setNewIds((prev) => (
+          fresh.length === prev.size && fresh.every((id) => prev.has(id)) ? prev : new Set(fresh)
+        ));
       }
     } catch (err) {
       if (err.status === 403) {
@@ -73,11 +68,12 @@ export default function OrdersPage() {
   // manual page load. Goes through the same no-overlap refresh as polling.
   useStoreSocket(refreshOrders);
 
-  // E3: the owner is looking again: everything loaded so far counts as seen.
+  // E3: the owner is looking again: every pending order loaded so far counts
+  // as seen.
   useEffect(() => {
     const onFocus = () => {
-      if (seenUpToRef.current !== null) {
-        seenUpToRef.current = Math.max(seenUpToRef.current, latestCreatedAt(ordersRef.current));
+      if (seenIdsRef.current !== null) {
+        pendingIdsOf(ordersRef.current).forEach((id) => seenIdsRef.current.add(id));
       }
       setNewIds((prev) => (prev.size ? new Set() : prev));
     };
@@ -97,7 +93,8 @@ export default function OrdersPage() {
     setError(null);
     try {
       await action(orderId);
-      actedOnRef.current.add(orderId);
+      // Seen for good: never re-highlighted, even by a stale poll.
+      if (seenIdsRef.current !== null) seenIdsRef.current.add(orderId);
       setNewIds((prev) => {
         if (!prev.has(orderId)) return prev;
         const next = new Set(prev);
