@@ -97,7 +97,9 @@ class PaystackService {
   // call itself then fails, the reference is reverted (scoped to the
   // exact reference we just set, so a concurrent successful attempt's
   // reference is never clobbered) so a retry can proceed cleanly.
-  async initializePayment(orderId, userId) {
+  // E7 (pre-TestFlight): options.saveCard === true only when the customer
+  // ticked "Save this card for next time"; the webhook saves the card only then.
+  async initializePayment(orderId, userId, { saveCard = false } = {}) {
     // Resolved before the transaction below touches anything -- a missing
     // APP_URL in production must fail with zero DB side effects, exactly
     // like before this fix, not leave a committed "pending" reference
@@ -198,6 +200,7 @@ class PaystackService {
           orderId,
           userId,
           platform: "flash",
+          ...(saveCard === true ? { saveCard: true } : {}),
         },
       });
 

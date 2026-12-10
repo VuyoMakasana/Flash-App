@@ -70,9 +70,14 @@ async function fetchWithTimeout(url, options = {}) {
   try {
     return await fetch(url, { ...fetchOptions, signal: controller.signal });
   } catch (err) {
+    // `code` is additive (messages unchanged): 'TIMEOUT' or 'NETWORK' means
+    // no answer came back, so the server may or may not have acted.
     if (err.name === 'AbortError') {
-      throw new Error('Request timed out. Check your connection and try again.');
+      const timeoutErr = new Error('Request timed out. Check your connection and try again.');
+      timeoutErr.code = 'TIMEOUT';
+      throw timeoutErr;
     }
+    if (err && typeof err === 'object' && !err.code) err.code = 'NETWORK';
     throw err;
   } finally {
     clearTimeout(timer);
@@ -87,7 +92,60 @@ function serverError(res, body) {
   error.status = res.status;
   if (body.code) error.code = body.code;
   if (Array.isArray(body.items)) error.items = body.items;
+  // A payment for this order is already waiting for Paystack (409).
+  if (body.awaitingWebhook === true) error.awaitingWebhook = true;
   return error;
+}
+
+// ── Session refresh (E4) ───────────────────────────────────────────────────
+// The server rotates refresh tokens and treats a reused one as a replay (it
+// then revokes every session of the user). So when several requests get a
+// 401 together, only ONE refresh may run; the rest wait for it and reuse its
+// new token. The user is logged out only when /auth/refresh itself answers
+// 401 or 403 (session really gone). A dropped connection, a timeout, a 429
+// or a 5xx keeps the tokens and throws a "couldn't connect" error instead.
+let refreshInFlight = null;
+
+function connectionError() {
+  const error = new Error("Couldn't connect. Check your connection and try again.");
+  error.code = 'NETWORK';
+  return error;
+}
+
+// Resolves true (new tokens saved) or false (server refused the session).
+// Throws connectionError() when there was no usable answer.
+async function runRefresh() {
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) return false;
+  let refreshRes;
+  try {
+    refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ refreshToken }),
+    });
+  } catch (_networkErr) {
+    throw connectionError();
+  }
+  if (refreshRes.status === 401 || refreshRes.status === 403) return false;
+  if (!refreshRes.ok) throw connectionError();
+  const data = await refreshRes.json().catch(() => null);
+  if (!data || !data.token) throw connectionError();
+  await saveTokens(data.token, data.refreshToken);
+  return true;
+}
+
+function refreshSession() {
+  if (!refreshInFlight) {
+    refreshInFlight = runRefresh().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function expireSession() {
+  await clearTokens();
+  if (onSessionExpired) onSessionExpired();
+  throw new Error('SESSION_EXPIRED');
 }
 
 async function request(path, options = {}) {
@@ -104,44 +162,40 @@ async function request(path, options = {}) {
 
   const res = await fetchWithTimeout(`${BASE_URL}/api${path}`, { ...options, headers });
 
-  // Token expired — try to refresh once
+  // Token expired — refresh once (shared by every request that hit 401 at
+  // the same time), then retry with the new token.
   if (res.status === 401) {
-    const refreshToken = await getRefreshToken();
-    if (refreshToken) {
-      try {
-        const refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ refreshToken }),
-        });
-
-        if (refreshRes.ok) {
-          const data = await refreshRes.json();
-          await saveTokens(data.token, data.refreshToken);
-
-          // Retry the original request with the new token
-          const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
-            ...options,
-            headers: {
-              ...headers,
-              Authorization: `Bearer ${data.token}`,
-            },
-          });
-
-          if (!retryRes.ok) {
-            const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
-            throw new Error(err.error || 'Request failed');
-          }
-          return retryRes.json();
-        }
-      } catch (_refreshErr) {
-        // Refresh failed — clear tokens and signal session expiry
+    let current;
+    if (refreshInFlight) {
+      // Another request is already refreshing: share ITS outcome and never
+      // start a second refresh. Re-sending a refresh token the server has
+      // rotated or refused counts as a replay and revokes every session.
+      // A 'NETWORK' rejection propagates as is (tokens kept).
+      const refreshed = await refreshInFlight;
+      if (!refreshed) return expireSession();
+      current = await getToken();
+    } else {
+      current = await getToken();
+      if (!current || current === token) {
+        // Throws the 'NETWORK' error (tokens kept) when the refresh could not
+        // get a real answer; false only when the server refused the session.
+        const refreshed = await refreshSession();
+        if (!refreshed) return expireSession();
+        current = await getToken();
       }
     }
 
-    await clearTokens();
-    if (onSessionExpired) onSessionExpired();
-    throw new Error('SESSION_EXPIRED');
+    const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
+      ...options,
+      headers: { ...headers, Authorization: `Bearer ${current}` },
+    });
+    if (retryRes.status === 401) return expireSession();
+    if (!retryRes.ok) {
+      const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
+      throw serverError(retryRes, err);
+    }
+    const retryText = await retryRes.text();
+    return retryText ? JSON.parse(retryText) : {};
   }
 
   if (!res.ok) {
@@ -244,7 +298,12 @@ const orders = {
 
 // ── Payments ──────────────────────────────────────────────────────────────
 const payments = {
-  initialize:    (orderId)         => request('/payments/initialize', { method: 'POST', body: JSON.stringify({ orderId }) }),
+  // E7: `saveCard: true` is sent only when the customer ticked "Save this
+  // card for next time"; otherwise the body is unchanged ({ orderId }).
+  initialize:    (orderId, { saveCard = false } = {}) => request('/payments/initialize', {
+    method: 'POST',
+    body: JSON.stringify(saveCard === true ? { orderId, saveCard: true } : { orderId }),
+  }),
   verify:        (reference)       => request(`/payments/verify/${reference}`),
   cashOnDelivery:(orderId)         => request('/payments/cash-on-delivery', { method: 'POST', body: JSON.stringify({ orderId }) }),
   getStatus:     (orderId)         => request(`/payments/status/${orderId}`),

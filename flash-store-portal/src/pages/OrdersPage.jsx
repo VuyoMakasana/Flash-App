@@ -1,8 +1,12 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { storeApi } from '../services/api';
 import { statusInfo } from '../utils/orderStatus';
 import PortalLayout from '../components/PortalLayout';
 import { useStoreSocket } from '../hooks/useStoreSocket';
+import { useOrderPolling } from '../hooks/useOrderPolling';
+
+const PENDING = 'pending_store_acceptance';
+const pendingIdsOf = (rows) => rows.filter((o) => o.status === PENDING).map((o) => o.id);
 
 export default function OrdersPage() {
   const [orders, setOrders] = useState([]);
@@ -10,12 +14,35 @@ export default function OrdersPage() {
   const [error, setError] = useState(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [actioningId, setActioningId] = useState(null);
+  // E3 / FI-212: pending orders the owner hasn't seen yet (highlighted,
+  // counted in the tab title). Tracked by order ID, not creation time, so an
+  // order created earlier but paid (made pending) later is still new.
+  // "Seen" = pending at the first load, pending when the window gets focus,
+  // or accepted/rejected here.
+  const [newIds, setNewIds] = useState(() => new Set());
+  // null until the first successful load.
+  const seenIdsRef = useRef(null);
+  const ordersRef = useRef([]);
 
   const loadOrders = useCallback(async () => {
     setError(null);
     try {
       const { orders: rows } = await storeApi.getOrders();
+      ordersRef.current = rows;
       setOrders(rows);
+      const pendingIds = pendingIdsOf(rows);
+      if (seenIdsRef.current === null) {
+        // First successful load: everything already pending counts as seen.
+        seenIdsRef.current = new Set(pendingIds);
+      } else {
+        // Every pending order not seen yet. An order accepted/rejected here
+        // is already in seenIds, so a poll that started before the action
+        // and lands after it can't bring its highlight back (no flash-back).
+        const fresh = pendingIds.filter((id) => !seenIdsRef.current.has(id));
+        setNewIds((prev) => (
+          fresh.length === prev.size && fresh.every((id) => prev.has(id)) ? prev : new Set(fresh)
+        ));
+      }
     } catch (err) {
       if (err.status === 403) {
         // A real, distinct state from "no orders exist" — an empty orders[]
@@ -32,20 +59,49 @@ export default function OrdersPage() {
     }
   }, []);
 
-  useEffect(() => { loadOrders(); }, [loadOrders]);
+  // E3: first load + polling (20 s visible / 60 s hidden), never overlapping.
+  const refreshOrders = useOrderPolling(loadOrders);
 
   // Admin Platform Phase 3 — "stores receive their own orders in real-time"
   // (a new order reaching pending_store_acceptance, or any status change on
   // one already in the list) instead of only ever finding out on the next
-  // manual page load.
-  useStoreSocket(loadOrders);
+  // manual page load. Goes through the same no-overlap refresh as polling.
+  useStoreSocket(refreshOrders);
+
+  // E3: the owner is looking again: every pending order loaded so far counts
+  // as seen.
+  useEffect(() => {
+    const onFocus = () => {
+      if (seenIdsRef.current !== null) {
+        pendingIdsOf(ordersRef.current).forEach((id) => seenIdsRef.current.add(id));
+      }
+      setNewIds((prev) => (prev.size ? new Set() : prev));
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  // E3: "(N) New order · Flash Store" while there are unseen new orders.
+  const baseTitleRef = useRef(document.title);
+  useEffect(() => {
+    document.title = newIds.size > 0 ? `(${newIds.size}) New order · Flash Store` : baseTitleRef.current;
+  }, [newIds]);
+  useEffect(() => () => { document.title = baseTitleRef.current; }, []);
 
   async function runAction(orderId, action) {
     setActioningId(orderId);
     setError(null);
     try {
       await action(orderId);
-      await loadOrders();
+      // Seen for good: never re-highlighted, even by a stale poll.
+      if (seenIdsRef.current !== null) seenIdsRef.current.add(orderId);
+      setNewIds((prev) => {
+        if (!prev.has(orderId)) return prev;
+        const next = new Set(prev);
+        next.delete(orderId);
+        return next;
+      });
+      await refreshOrders();
     } catch (err) {
       setError(err.message || 'Action failed.');
     } finally {
@@ -75,6 +131,7 @@ export default function OrdersPage() {
                 <OrderRow
                   key={order.id}
                   order={order}
+                  isNew={newIds.has(order.id)}
                   actioning={actioningId === order.id}
                   actions={
                     <>
@@ -130,10 +187,10 @@ export default function OrdersPage() {
   );
 }
 
-function OrderRow({ order, actions, actioning }) {
+function OrderRow({ order, actions, actioning, isNew = false }) {
   const { label, tone } = statusInfo(order.status);
   return (
-    <div className="order-row">
+    <div className={isNew ? 'order-row order-row-new' : 'order-row'} data-new={isNew ? 'true' : undefined}>
       <span className={`status-dot status-${tone}`} />
       <div className="order-row-main">
         <strong>{order.order_number}</strong>

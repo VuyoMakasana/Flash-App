@@ -23,6 +23,17 @@ const ALL_PAYMENT_METHODS = [
 ];
 const PAYMENT_METHODS = ALL_PAYMENT_METHODS.filter(m => m.id === 'card');
 
+// FI-219 (founder decision 2026-12-08): saved cards are switched OFF for
+// TestFlight. The "Save this card for next time" tickbox is not shown and
+// initialize is called with { orderId } only, so no card is ever saved (the
+// backend saves one only when metadata.saveCard === true) and the saved-card
+// charge path can't run. Before switching this back on, implement FI-219
+// option (a) (see docs/FOUND_ISSUES.md).
+export const SAVE_CARD_ENABLED = false;
+// Read at render time so tests can cover both settings. The app never
+// changes it.
+export const paymentScreenFlags = { saveCardEnabled: SAVE_CARD_ENABLED };
+
 export default function PaymentScreen() {
   const navigation = useNavigation();
   const route      = useRoute();
@@ -38,7 +49,13 @@ export default function PaymentScreen() {
   // reference but no URL (it won't start a second charge).
   const [paymentUrl, setPaymentUrl] = useState(null);
   const confirmation = usePaymentConfirmation(orderId);
-  const waitingForPayment = ['waiting', 'checking'].includes(confirmation.state);
+  // E2: Pay stays disabled in 'timeout' too (the payment may still arrive;
+  // "Check again" is the action there). It is enabled again after 'failed'.
+  const waitingForPayment = ['waiting', 'checking', 'timeout'].includes(confirmation.state);
+  // E7: "Save this card for next time", off by default, new card only.
+  const [saveCard, setSaveCard] = useState(false);
+  const payingWithNewCard = selected === 'card' && (useNewCard || savedCards.length === 0);
+  const showSaveCard = paymentScreenFlags.saveCardEnabled && payingWithNewCard;
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Payment'); }, []));
   // The checkout screen's total is a client-side estimate (fleet mode
@@ -110,6 +127,25 @@ export default function PaymentScreen() {
     await Linking.openURL(url);
   };
 
+  // "Still confirming" → "Reopen payment page": ask the backend first, so a
+  // page is never reopened for an order that was paid or cancelled in the
+  // meantime (CodeRabbit on #120).
+  const reopenAfterTimeout = async () => {
+    try {
+      const status = await api.payments.getStatus(orderId);
+      if (status?.payment_status === 'paid') { confirmation.markPaid(); return; }
+      if (status?.status === 'cancelled') {
+        Alert.alert('Order cancelled', 'This order was cancelled. Please place a new order.');
+        return;
+      }
+    } catch (err) {
+      if (err?.message === 'SESSION_EXPIRED') return;
+      Alert.alert("Couldn't check your order", 'Check your connection and try again.');
+      return;
+    }
+    await openPaymentPage(paymentUrl);
+  };
+
   // Paid: assign the chosen driver (if any) once, then show the order.
   const handledPaidRef = useRef(false);
   useEffect(() => {
@@ -143,7 +179,28 @@ export default function PaymentScreen() {
       if (selected === 'card' && selectedCardId && !useNewCard) {
         // A saved card is charged by the backend; Paystack confirms it via
         // the webhook. Wait here for that confirmation (no browser involved).
-        await api.payments.chargeSavedCard(orderId, selectedCardId);
+        let charged;
+        try {
+          charged = await api.payments.chargeSavedCard(orderId, selectedCardId);
+        } catch (chargeErr) {
+          // A charge for this order is already waiting for Paystack (e.g. an
+          // earlier attempt whose answer never reached the phone): wait for
+          // it here instead of showing "Payment Failed".
+          if (chargeErr?.awaitingWebhook) { confirmation.startNow(); return; }
+          // No answer came back: the card may or may not have been charged.
+          // Don't claim it failed. Pressing Pay again is safe: the server
+          // then answers "already paid", "pending" (handled above) or, if
+          // the first request never arrived, charges once.
+          if (chargeErr?.code === 'TIMEOUT' || chargeErr?.code === 'NETWORK') {
+            Alert.alert(
+              "We couldn't confirm your payment",
+              "Your connection dropped before we heard back. Press Pay again to check. You won't be charged twice.",
+            );
+            return;
+          }
+          throw chargeErr;
+        }
+        if (charged?.alreadyPaid) { confirmation.markPaid(); return; }
         confirmation.startNow();
         return;
       }
@@ -153,7 +210,17 @@ export default function PaymentScreen() {
       // enter the app). Opening it doesn't mean the customer has paid, so
       // the app waits for them to come back and then asks the backend
       // (usePaymentConfirmation), instead of checking straight away.
-      const data = await api.payments.initialize(orderId);
+      // FI-219: with saved cards off, the body stays { orderId }.
+      const data = showSaveCard
+        ? await api.payments.initialize(orderId, { saveCard })
+        : await api.payments.initialize(orderId);
+
+      // E2: the order is already paid (e.g. a retry after the payment went
+      // through): show the order, never "Payment Failed".
+      if (data.alreadyPaid) {
+        confirmation.markPaid();
+        return;
+      }
 
       if (data.authorizationUrl) {
         setPaymentUrl(data.authorizationUrl);
@@ -292,6 +359,20 @@ export default function PaymentScreen() {
         </View>
       )}
 
+      {showSaveCard && (
+        <Pressable
+          style={s.saveCardRow}
+          onPress={() => setSaveCard(v => !v)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: saveCard }}
+          accessibilityLabel="Save this card for next time"
+          testID="save-card-checkbox"
+        >
+          <Ionicons name={saveCard ? 'checkbox' : 'square-outline'} size={22} color={saveCard ? '#0a0a0a' : '#9ca3af'} />
+          <Text style={s.saveCardText}>Save this card for next time</Text>
+        </Pressable>
+      )}
+
       {confirmation.state !== 'idle' && confirmation.state !== 'paid' && (
         <View style={s.statusBox}>
           {confirmation.state === 'waiting' && (
@@ -322,6 +403,14 @@ export default function PaymentScreen() {
               <Text style={s.statusText}>
                 We haven't heard from Paystack yet. If you paid, it will show on your order shortly. You won't be charged twice.
               </Text>
+              {/* Pay is disabled here (the payment may still arrive). A customer
+                  who closed the Paystack page without paying can go back to
+                  that SAME page; no new payment is started. */}
+              {paymentUrl && (
+                <Pressable style={s.statusBtn} onPress={reopenAfterTimeout}>
+                  <Text style={s.statusBtnText}>Reopen payment page</Text>
+                </Pressable>
+              )}
               <Pressable style={s.statusBtn} onPress={confirmation.checkNow}>
                 <Text style={s.statusBtnText}>Check again</Text>
               </Pressable>
@@ -406,6 +495,8 @@ const s = StyleSheet.create({
   savedCardMetaActive:{ color: '#d1d5db' },
   badge:            { backgroundColor: '#111827', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   badgeText:        { color: '#fff', fontSize: 10, fontWeight: '700' },
+  saveCardRow:      { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4, paddingVertical: 6 },
+  saveCardText:     { color: '#111827', fontSize: 14, fontWeight: '600' },
   secureRow:        { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
   secureText:       { color: '#6b7280', fontSize: 12, flex: 1 },
   payBtn:           { backgroundColor: '#0a0a0a', borderRadius: 16, paddingVertical: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 4 },
