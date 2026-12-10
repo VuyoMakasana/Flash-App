@@ -438,8 +438,12 @@ const CANCELLED_ORDER_RETRY_CONDITIONS = `o.status = 'cancelled'
        AND o.payment_method = 'card'
        AND o.payment_status IN ('paid', 'refund_failed')
        AND NOT EXISTS (
+         -- FI-218: a refund of the order's own 'paid' charge, not of a stray
+         -- one filed under the same order.
          SELECT 1 FROM payment_refunds pr
-         WHERE pr.order_id = o.id AND pr.status IN ('processing', 'completed')
+         JOIN payments p ON p.id = pr.payment_id
+         WHERE pr.order_id = o.id AND p.status = 'paid'
+           AND pr.status IN ('processing', 'completed')
        )
        AND (
          SELECT COUNT(*) FROM payment_refunds pr

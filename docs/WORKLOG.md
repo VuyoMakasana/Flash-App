@@ -4,6 +4,15 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-10 — A cancellation refunds the order's own payment even after a stray refund (`fix/fi-218-own-payment-refund`, PR #121 open, FI-218)
+- **Why:** FI-218 (High, money, from CodeRabbit on #120). A refunded duplicate (stray) charge is filed under the same `order_id`, and the "already refunded?" check matched it, so a later cancellation never refunded the order's own payment (and the timeout push said "refund initiated"). Founder approved the plan (Prompt F) including the `adminRefund` guard.
+- **Change (backend only, 3 queries):** `refundOrderPayment` keys its existing-refund check on the order's own `'paid'` payment (`payment_id`); `paymentReconciliationJob` `CANCELLED_ORDER_RETRY_CONDITIONS` (5-minute retry and `willRetryRefundAutomatically`) and `adminRefund`'s "cancellation refund attempted" guard count only refunds of that payment. Order lock, `'failed'` retryable, amounts/override, attempt cap and the stray-refund path unchanged. No schema change, migration or data change.
+- **Tests:** new `tests/integration/ownPaymentRefund.test.js` (7, real local Postgres at 127.0.0.1:55432; 4 of them fail on `main`'s code); unit mocks updated plus 2 new cases. Backend unit 88/88 suites, 1479/1479 tests; integration 14/14 suites, 121/121 tests. Test DB stopped afterwards.
+- **Not verified:** against real Paystack (mocked).
+- **Recorded:** FI-221 (Low), the 5th-review wording note split out of FI-218.
+- **Ships as:** backend deploy on Render on merge. Apps: nothing.
+- **CodeRabbit (1 finding, shown twice: architecture row + outside-diff on line 141):** not money/double-charge/crash (admin email wording only), recorded as FI-222 and not fixed here.
+
 ## 2026-12-08 — Pre-TestFlight fixes E1–E8 (`launch/pre-testflight-fixes`, PR open)
 - **Why:** the Prompt D read-only audit (2026-12-08) found these before TestFlight. Founder approved the plan with answers (E7 additive change in `paystackService.initializePayment` only; hidden-tab polling 60 s; saved-card already-paid 200; E6 trade-off accepted with an admin alert; integration tests on the local Docker DB).
 - **E1 (backend):** `Order.create` sets `pickup_address` from the store row (`"<name>, <address>"`, else `FLASH_STORE_ADDRESS` "12B Mkele Street, Kwazakhele, 6205"). The app's value (today the placeholder "Store Address") is ignored. Returns unchanged.
