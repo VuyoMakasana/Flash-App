@@ -321,9 +321,18 @@ describe('review fixes, second pass', () => {
     const client = await db.connect();
     const original = client.query.getMockImplementation();
     client.query.mockImplementation(async (sql, params) => (
-      /SELECT 1 FROM payment_refunds WHERE order_id/.test(String(sql)) ? { rows: [{ 1: 1 }] } : original(sql, params)));
+      /SELECT 1 FROM payment_refunds pr\s+JOIN payments p/.test(String(sql)) ? { rows: [{ 1: 1 }] } : original(sql, params)));
     await RefundService.adminRefund('order-1', { reason: 'x', adminId: 'a' });
     expect(calls.some(([s]) => /INSERT INTO payment_refunds/.test(s))).toBe(true);
+  });
+
+  test('FI-218: only an attempt on the order\'s own paid payment counts as the cancellation refund', async () => {
+    const calls = setup({ order: { ...delivered, status: 'cancelled', changed_recently: true } });
+    await expect(RefundService.adminRefund('order-1', { reason: 'x', adminId: 'a' }))
+      .rejects.toThrow(/still being sent automatically/);
+    const guard = calls.find(([s]) => /SELECT 1 FROM payment_refunds pr/.test(String(s)));
+    expect(guard[0]).toMatch(/JOIN payments p ON p\.id = pr\.payment_id/);
+    expect(guard[0]).toMatch(/p\.status = 'paid'/);
   });
 
   test('a customer cannot type a server-owned reason prefix', async () => {

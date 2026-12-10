@@ -38,8 +38,10 @@ function makeClient({ order, existingRefund = null, payment } = {}) {
     if (/FROM orders\s+WHERE id = \$1\s+FOR UPDATE/i.test(s)) {
       return { rows: order ? [order] : [] };
     }
-    if (/FROM payment_refunds\s+WHERE order_id = \$1/i.test(s)) {
-      return { rows: existingRefund ? [existingRefund] : [] };
+    // FI-218: the existing-refund check is keyed on the order's own payment
+    // (payment_id), so a refund row only matches the payment it was made on.
+    if (/FROM payment_refunds\s+WHERE payment_id = \$1/i.test(s)) {
+      return { rows: existingRefund && existingRefund.payment_id === params[0] ? [existingRefund] : [] };
     }
     if (/FROM payments\s+WHERE order_id = \$1/i.test(s)) {
       return { rows: payment ? [payment] : [] };
@@ -110,8 +112,8 @@ describe('RefundService.refundOrderPayment — full-refund baseline (pre partial
   });
 
   test('returns the existing refund unchanged if one is already processing/completed (idempotent)', async () => {
-    const existingRefund = { id: 'refund-uuid-existing', status: 'processing' };
-    const client = makeClient({ order, existingRefund });
+    const existingRefund = { id: 'refund-uuid-existing', status: 'processing', payment_id: PAYMENT_ID };
+    const client = makeClient({ order, existingRefund, payment });
     db.connect = jest.fn().mockResolvedValue(client);
 
     const result = await RefundService.refundOrderPayment(ORDER_ID, USER_ID, 'x');
@@ -119,6 +121,22 @@ describe('RefundService.refundOrderPayment — full-refund baseline (pre partial
     expect(result).toEqual(existingRefund);
     // Must not have attempted a second Paystack call for an already-refunding order.
     expect(paystackService.refundTransaction).not.toHaveBeenCalled();
+  });
+
+  test("FI-218: a stray charge's refund on the order does not stop the order's own refund", async () => {
+    // The stray refund is filed under the same order_id but on another payment.
+    const strayRefund = { id: 'refund-uuid-stray', status: 'completed', payment_id: 'payment-uuid-stray' };
+    const client = makeClient({ order, existingRefund: strayRefund, payment });
+    db.connect = jest.fn().mockResolvedValue(client);
+    paystackService.refundTransaction = jest.fn().mockResolvedValue({ status: true, data: { id: 1001 } });
+
+    await RefundService.refundOrderPayment(ORDER_ID, USER_ID, 'no_driver_available_timeout');
+
+    const lookup = client.calls.find(([sql]) => /FROM payment_refunds\s+WHERE payment_id = \$1/i.test(sql));
+    expect(lookup[1]).toEqual([PAYMENT_ID]);
+    const insert = client.calls.find(([sql]) => /INSERT INTO payment_refunds/i.test(sql));
+    expect(insert[1][2]).toBe(PAYMENT_ID);
+    expect(paystackService.refundTransaction).toHaveBeenCalledWith(PROVIDER_TXN_ID, 25000, 'no_driver_available_timeout');
   });
 
   test('rejects non-card payment methods', async () => {

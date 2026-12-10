@@ -316,6 +316,23 @@ class RefundService {
         throw new Error("Not your order");
       }
 
+      // The order's own charge: the one payments row recorded 'paid' for it
+      // (applyOrderCharge and Payment.markOrderPaidByCard are the only places
+      // that write one, and never a second for the same order; it stays
+      // 'paid' after its own refund). Late, duplicate or wrong-amount charges
+      // are recorded 'stray' and refunded separately.
+      const paymentResult = await client.query(
+        `SELECT id, provider, provider_transaction_id, amount
+         FROM payments
+         WHERE order_id = $1
+           AND status = 'paid'
+           AND provider_transaction_id IS NOT NULL
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [orderId],
+      );
+      payment = paymentResult.rows[0] || null;
+
       // Guards against 'processing' too, not just 'completed' — a refund now
       // stays 'processing' for as long as Paystack takes to actually confirm
       // it (real refunds are asynchronous; a live test call came back
@@ -325,17 +342,22 @@ class RefundService {
       // otherwise submit a second refund against Paystack for the same
       // order. 'failed' is intentionally excluded so a genuinely failed
       // refund can be retried.
-      const existingRefund = await client.query(
-        `SELECT *
-         FROM payment_refunds
-         WHERE order_id = $1 AND status IN ('processing', 'completed')
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [orderId],
-      );
-      if (existingRefund.rows.length) {
-        await client.query("COMMIT");
-        return existingRefund.rows[0];
+      // FI-218: only a refund of the order's OWN charge counts. A stray
+      // charge's refund is filed under the same order_id, and matching it
+      // here meant a later cancellation never refunded the order's payment.
+      if (payment) {
+        const existingRefund = await client.query(
+          `SELECT *
+           FROM payment_refunds
+           WHERE payment_id = $1 AND status IN ('processing', 'completed')
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [payment.id],
+        );
+        if (existingRefund.rows.length) {
+          await client.query("COMMIT");
+          return existingRefund.rows[0];
+        }
       }
 
       if (order.payment_method !== "card") {
@@ -353,22 +375,9 @@ class RefundService {
         throw capError();
       }
 
-      const paymentResult = await client.query(
-        `SELECT id, provider, provider_transaction_id, amount
-         FROM payments
-         WHERE order_id = $1
-           AND status = 'paid'
-           AND provider_transaction_id IS NOT NULL
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [orderId],
-      );
-
-      if (!paymentResult.rows.length) {
+      if (!payment) {
         throw new Error("No provider transaction found for refund");
       }
-
-      payment = paymentResult.rows[0];
 
       // A caller-supplied overrideAmount can only ever reduce the refund
       // below what was actually paid — never increase it. Falls back to the
@@ -534,8 +543,14 @@ class RefundService {
       // cancellation commits. An admin refund in that moment would take its
       // place (review of #107), so wait until it has been attempted.
       if (orderRow.status === "cancelled" && orderRow.changed_recently) {
+        // FI-218: a stray charge's refund on this order is not the
+        // cancellation refund; only an attempt on the order's own 'paid'
+        // payment counts.
         const attempted = await client.query(
-          `SELECT 1 FROM payment_refunds WHERE order_id = $1 LIMIT 1`,
+          `SELECT 1 FROM payment_refunds pr
+           JOIN payments p ON p.id = pr.payment_id
+           WHERE pr.order_id = $1 AND p.status = 'paid'
+           LIMIT 1`,
           [orderId],
         );
         if (!attempted.rows.length) {
