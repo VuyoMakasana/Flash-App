@@ -11,6 +11,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **Not verified:** against real Paystack (mocked).
 - **Recorded:** FI-221 (Low), the 5th-review wording note split out of FI-218.
 - **Ships as:** backend deploy on Render on merge. Apps: nothing.
+- **CodeRabbit (1 finding, shown twice: architecture row + outside-diff on line 141):** not money/double-charge/crash (admin email wording only), recorded as FI-222 and not fixed here.
 
 ## 2026-12-08 — Pre-TestFlight fixes E1–E8 (`launch/pre-testflight-fixes`, PR open)
 - **Why:** the Prompt D read-only audit (2026-12-08) found these before TestFlight. Founder approved the plan with answers (E7 additive change in `paystackService.initializePayment` only; hidden-tab polling 60 s; saved-card already-paid 200; E6 trade-off accepted with an admin alert; integration tests on the local Docker DB).
