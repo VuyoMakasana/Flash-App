@@ -4,7 +4,7 @@
  * loads again and the notice goes away.
  */
 import React from 'react';
-import { Alert } from 'react-native';
+import { Alert, RefreshControl } from 'react-native';
 import { render, screen, fireEvent, act } from '@testing-library/react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
@@ -213,5 +213,44 @@ test('a superseded reload does not clear the notice the newer reload set', async
   await answerA({ order: { ...OFFER, status: 'driver_assigned' } });
   await act(async () => {});
   expect(mockSetActiveOrder).not.toHaveBeenCalled();
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+});
+
+test('an older reload paused on available orders cannot clear a newer failure', async () => {
+  await renderWithNotice();
+
+  // Reload A: its available-orders answer (success) arrives last.
+  let answerAvailableA;
+  driverApi.orders.getAvailable.mockReturnValueOnce(new Promise((r) => { answerAvailableA = r; }));
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  // Reload B (pull to refresh): available orders fail.
+  driverApi.orders.getAvailable.mockRejectedValueOnce(offline());
+  await act(async () => { screen.UNSAFE_getByType(RefreshControl).props.onRefresh(); });
+  await act(async () => {});
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+
+  await act(async () => { answerAvailableA({ orders: [OFFER] }); });
+  await act(async () => {});
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+});
+
+test('an older reload paused while saving the active order cannot clear a newer failure', async () => {
+  await renderWithNotice();
+
+  // Reload A pauses while its (empty) active order is being saved.
+  let finishSaveA;
+  mockSetActiveOrder.mockImplementationOnce(() => new Promise((r) => { finishSaveA = r; }));
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+  await act(async () => {});
+
+  // Reload B (pull to refresh): earnings fail, so the notice must stay.
+  driverApi.earnings.getSummary.mockRejectedValueOnce(offline());
+  await act(async () => { screen.UNSAFE_getByType(RefreshControl).props.onRefresh(); });
+  await act(async () => {});
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+
+  await act(async () => { finishSaveA(); });
+  await act(async () => {});
   expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
 });

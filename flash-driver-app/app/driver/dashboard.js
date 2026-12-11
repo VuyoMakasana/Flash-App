@@ -191,12 +191,18 @@ export default function DriverDashboard() {
     return Number.isFinite(parsed) ? parsed : fallback;
   };
 
-  const fetchAvailableOrders = useCallback(async () => {
+  // isCurrent (optional, from loadAll): writes only while that reload is
+  // still the newest. Other callers (socket, refresh icon, whose onPress
+  // passes an event) always write.
+  const fetchAvailableOrders = useCallback(async (isCurrent) => {
+    const current = typeof isCurrent === 'function' ? isCurrent : () => true;
     try {
       const data = await driverApi.orders.getAvailable();
+      if (!current()) return;
       setAvailableOrders((data.orders || []).slice(0, 50));
       setAvailableFailed(false);
     } catch (e) {
+      if (!current()) return;
       if (e?.message !== 'SESSION_EXPIRED') setAvailableFailed(true);
     }
   }, []);
@@ -260,8 +266,10 @@ export default function DriverDashboard() {
       ]);
 
       // A newer reload has started (or the screen closed): it owns the
-      // screen's state, including the failure notice and its retry.
-      if (started.seq !== loadSeqRef.current || !mountedRef.current) return;
+      // screen's state, including the failure notice and its retry. Checked
+      // again after every wait below.
+      const owns = () => started.seq === loadSeqRef.current && mountedRef.current;
+      if (!owns()) return;
 
       if (earningsRes.status === 'fulfilled') {
         setEarnings({
@@ -269,10 +277,6 @@ export default function DriverDashboard() {
           orders: earningsRes.value.orders        || [],
           wallet: earningsRes.value.wallet        || { wallet_balance: '0.00', pending_balance: '0.00' },
         });
-      }
-
-      if (activeOrderRes.status === 'fulfilled' && stillValid()) {
-        await setActiveOrder(activeOrderRes.value.order || null);
       }
 
       // MEDIUM-fix: previously trustRequests only ever came from the live
@@ -295,7 +299,13 @@ export default function DriverDashboard() {
         r => r.status === 'rejected' && r.reason?.message !== 'SESSION_EXPIRED',
       ));
 
-      await fetchAvailableOrders();
+      if (activeOrderRes.status === 'fulfilled' && stillValid()) {
+        await setActiveOrder(activeOrderRes.value.order || null);
+      }
+
+      if (!owns()) return;
+
+      await fetchAvailableOrders(owns);
     } catch (e) {
       console.warn('Load failed:', e.message);
     } finally {
