@@ -16,8 +16,17 @@
  */
 
 import * as SecureStore from 'expo-secure-store';
+import { resolveApiAddress } from './apiAddress';
 
-export const BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:3000';
+// C2 (FI-118): a release bundle never falls back to localhost. Without a
+// usable address it uses the production one; API_ADDRESS_PROBLEM says why,
+// and app/_layout.js reports it to Sentry once Sentry is set up.
+const API_ADDRESS = resolveApiAddress({
+  value: process.env.EXPO_PUBLIC_API_BASE_URL,
+  isDev: typeof __DEV__ !== 'undefined' && __DEV__,
+});
+export const BASE_URL = API_ADDRESS.url;
+export const API_ADDRESS_PROBLEM = API_ADDRESS.problem;
 
 // ── Token helpers (SecureStore — encrypted on device) ──────────────────────
 export const getToken        = async () => SecureStore.getItemAsync('FLASH_DRIVER_TOKEN');

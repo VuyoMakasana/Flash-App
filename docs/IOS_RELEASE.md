@@ -103,7 +103,8 @@ $env:EXPO_PUBLIC_API_BASE_URL = "https://api.flashdelivery.co.za"   # REQUIRED, 
 npx eas-cli update --channel production --platform ios --message "what changed"
 Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 ```
-- **Check your local `.env` first.** `eas update` bundles on your computer, and Expo also reads the app folder's local `.env` (git-ignored, never uploaded to EAS builds).
+- **Since C2 (FI-118) the update stops by itself if the address is wrong.** Without `EXPO_PUBLIC_API_BASE_URL`, or with anything other than `https://api.flashdelivery.co.za` (localhost, a local-network address, the old Render address), `eas update` / `npx expo export` / `eas build` stop with `[Flash] Stopped: …` and the command to fix it. Nothing is published. Set the variable as above and run it again.
+- **Check your local `.env` first.** `eas update` bundles on your computer, and Expo also reads the app folder's local `.env` (git-ignored, never uploaded to EAS builds). The value set in the terminal wins over the `.env` one.
   - On 27 Nov a local bundle of the customer app came out with `https://flash-app-hplc.onrender.com` even with the variable above set, so that `.env` sets the old address.
   - Open `flash-user-app\.env` (and `flash-driver-app\.env`) and make `EXPO_PUBLIC_API_BASE_URL=https://api.flashdelivery.co.za`, or delete that line.
   - TestFlight builds are not affected: they use `eas.json`.
