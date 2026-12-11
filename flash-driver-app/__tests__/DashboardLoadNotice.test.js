@@ -23,9 +23,10 @@ jest.mock('expo-image-picker', () => ({}));
 // No token: the socket and push-token effects stay idle in this test.
 const mockSetActiveOrder = jest.fn().mockResolvedValue(undefined);
 let mockIsOnline = false;
+let mockDriver = { id: 'd1', name: 'Sipho', status: 'approved' };
 jest.mock('../context/DriverContext', () => ({
   useDriver: () => ({
-    driver: { id: 'd1', name: 'Sipho', status: 'approved' },
+    driver: mockDriver,
     token: null,
     isOnline: mockIsOnline,
     setOnline: jest.fn(),
@@ -56,6 +57,7 @@ const offline = () => Object.assign(new Error('Network request failed'), { code:
 beforeEach(() => {
   jest.clearAllMocks();
   mockIsOnline = false;
+  mockDriver = { id: 'd1', name: 'Sipho', status: 'approved' };
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   driverApi.orders.getActive.mockResolvedValue({ order: null });
   driverApi.trustedDrivers.getRequests.mockResolvedValue({ requests: [] });
@@ -124,4 +126,72 @@ test('a slow reload cannot clear an order the driver has just accepted', async (
   await act(async () => { answerLate({ order: null }); });
   await act(async () => {});
   expect(mockSetActiveOrder).toHaveBeenLastCalledWith(accepted);
+});
+
+const OFFER = {
+  id: 'o1', pickup_address: 'Store A', dropoff_address: 'Street B',
+  driver_payout: '45.00', item_count: '1', status: 'waiting_for_driver',
+};
+
+// First load: earnings fail (so the notice and its retry show), no order.
+async function renderWithNotice() {
+  driverApi.earnings.getSummary
+    .mockRejectedValueOnce(offline())
+    .mockResolvedValue({ totalEarnings: '0.00', orders: [] });
+  driverApi.orders.getAvailable.mockResolvedValue({ orders: [OFFER] });
+  const view = render(<DriverDashboard />);
+  await screen.findByTestId('dashboard-notice', undefined, WAIT);
+  mockSetActiveOrder.mockClear();
+  return view;
+}
+
+function deferActiveOrder() {
+  let answer;
+  driverApi.orders.getActive.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+  return (value) => act(async () => { answer(value); });
+}
+
+test('an older, slower reload cannot overwrite a newer one (accept with no reply)', async () => {
+  mockIsOnline = true;
+  const accepted = { ...OFFER, status: 'driver_assigned' };
+  await renderWithNotice();
+
+  // Reload A (the retry) starts; its "no order" answer will arrive last.
+  const answerA = deferActiveOrder();
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  // Accept gets no reply (it was committed); its recovery reload B finds the order.
+  driverApi.orders.accept.mockRejectedValueOnce(offline());
+  driverApi.orders.getActive.mockResolvedValueOnce({ order: accepted });
+  await act(async () => { fireEvent.press(screen.getByText('Accept Delivery')); });
+  await act(async () => {});
+  expect(mockSetActiveOrder).toHaveBeenLastCalledWith(accepted);
+
+  await answerA({ order: null });
+  await act(async () => {});
+  expect(mockSetActiveOrder).toHaveBeenLastCalledWith(accepted);
+  expect(mockSetActiveOrder).not.toHaveBeenCalledWith(null);
+});
+
+test('a reload that finishes after sign-out never writes that order in', async () => {
+  const { rerender } = await renderWithNotice();
+  const answer = deferActiveOrder();
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  // Signed out (a different, or no, driver) before the answer arrives.
+  mockDriver = null;
+  rerender(<DriverDashboard />);
+  await answer({ order: { ...OFFER, status: 'driver_assigned' } });
+  await act(async () => {});
+  expect(mockSetActiveOrder).not.toHaveBeenCalled();
+});
+
+test('a reload that finishes after the dashboard closed never writes that order in', async () => {
+  const { unmount } = await renderWithNotice();
+  const answer = deferActiveOrder();
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  unmount();
+  await answer({ order: { ...OFFER, status: 'driver_assigned' } });
+  expect(mockSetActiveOrder).not.toHaveBeenCalled();
 });

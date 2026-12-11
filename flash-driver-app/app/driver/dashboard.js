@@ -165,11 +165,22 @@ export default function DriverDashboard() {
   const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
   const insets = useSafeAreaInsets();
-  // Counts the driver's own order actions (accept, status, photo, cash). A
-  // reload only applies its active-order answer if no action happened while
-  // it was in flight, so a slow (retry) reload can't clear an order the
-  // driver has just accepted (CodeRabbit on #122).
+  // A reload's active-order answer is applied only while it is still valid
+  // (CodeRabbit on #122): it is the newest reload (an older, slower retry
+  // can't overwrite a newer answer), no order action (accept, status, photo,
+  // cash) happened while it was in flight (it can't clear an order just
+  // accepted), and the same driver is still signed in on this open screen
+  // (an answer for one driver can never be written in after sign-out and
+  // shown to the next driver on this phone).
   const orderActionGenRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const driverIdRef = useRef(driver?.id ?? null);
+  driverIdRef.current = driver?.id ?? null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const setActiveOrderFromAction = async (order) => {
     orderActionGenRef.current += 1;
     await setActiveOrder(order);
@@ -227,7 +238,18 @@ export default function DriverDashboard() {
 
   // ── Data loading ────────────────────────────────────────────────────────
   const loadAll = useCallback(async () => {
-    const actionGen = orderActionGenRef.current;
+    loadSeqRef.current += 1;
+    const started = {
+      seq: loadSeqRef.current,
+      actionGen: orderActionGenRef.current,
+      driverId: driverIdRef.current,
+    };
+    const stillValid = () =>
+      mountedRef.current
+      && started.seq === loadSeqRef.current
+      && started.actionGen === orderActionGenRef.current
+      && started.driverId !== null
+      && started.driverId === driverIdRef.current;
     try {
       // Step 1 (#102), founder decision 6: driver plans are free, so the
       // dashboard no longer loads or shows a plan.
@@ -245,7 +267,7 @@ export default function DriverDashboard() {
         });
       }
 
-      if (activeOrderRes.status === 'fulfilled' && actionGen === orderActionGenRef.current) {
+      if (activeOrderRes.status === 'fulfilled' && stillValid()) {
         await setActiveOrder(activeOrderRes.value.order || null);
       }
 
