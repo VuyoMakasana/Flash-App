@@ -11,6 +11,7 @@ import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
 import { alertActionFailed } from '../services/networkError';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ForgotEmailHelp from '../components/ForgotEmailHelp';
 // CRITICAL FIX: @react-native-google-signin/google-signin requires native
 // code compiled into the binary. Any environment without that native
 // module present (Expo Go being the most common one) throws
@@ -257,9 +258,7 @@ export default function LoginScreen({ navigation }) {
 
           {/* Static help only: the app never looks up or shows which email
               an account uses. */}
-          <Text style={styles.forgotEmailText}>
-            <Text style={styles.linkBold}>Forgot your email?</Text> Try Sign in with Apple, or email support@flashdelivery.co.za
-          </Text>
+          <ForgotEmailHelp />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -293,5 +292,4 @@ const styles = StyleSheet.create({
   link:           { alignItems: 'center' },
   linkText:       { color: '#6b7280', fontSize: 14 },
   linkBold:       { color: '#0a0a0a', fontWeight: '700' },
-  forgotEmailText: { color: '#6b7280', fontSize: 13, textAlign: 'center', lineHeight: 18 },
 });

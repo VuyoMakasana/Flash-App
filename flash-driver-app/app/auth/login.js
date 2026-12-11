@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useDriver } from '../../context/DriverContext';
 import { alertActionFailed, isConnectionError } from '../../services/networkError';
+import ForgotEmailHelp from '../../components/ForgotEmailHelp';
 // CRITICAL FIX: @react-native-google-signin/google-signin requires native
 // code compiled into the binary. Any environment without that native
 // module present (Expo Go being the most common one) throws
@@ -242,7 +243,12 @@ export default function DriverLoginScreen() {
           </View>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Password</Text>
+            <View style={styles.labelRow}>
+              <Text style={styles.label}>Password</Text>
+              <Pressable onPress={() => router.push('/auth/forgot-password')} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.forgotLink}>Forgot password?</Text>
+              </Pressable>
+            </View>
             <View style={styles.inputRow}>
               <Ionicons name="lock-closed-outline" size={18} color="#9ca3af" style={styles.icon} />
               <TextInput
@@ -264,6 +270,10 @@ export default function DriverLoginScreen() {
           <Pressable style={[styles.btn, loading && styles.btnDisabled]} onPress={handleLogin} disabled={loading}>
             {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Sign In</Text>}
           </Pressable>
+
+          {/* Static help only: the app never looks up or shows which email
+              an account uses. */}
+          <ForgotEmailHelp />
 
           <View style={styles.dividerRow}>
             <View style={styles.divider} />
@@ -300,6 +310,8 @@ const styles = StyleSheet.create({
   dividerText:      { color: '#9ca3af', fontWeight: '600', fontSize: 12, flexShrink: 1, textAlign: 'center' },
   inputGroup:       { gap: 6 },
   label:            { fontWeight: '600', color: '#374151', fontSize: 14 },
+  labelRow:         { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  forgotLink:       { color: '#0a0a0a', fontSize: 13, fontWeight: '600' },
   inputRow:         { flexDirection: 'row', alignItems: 'center', backgroundColor: '#f9fafb', borderRadius: 14, borderWidth: 1, borderColor: '#e5e7eb', paddingHorizontal: 12 },
   icon:             { marginRight: 8 },
   input:            { flex: 1, paddingVertical: 14, fontSize: 16, color: '#111827' },

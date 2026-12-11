@@ -15,8 +15,9 @@ const { validationResult } = require('express-validator');
 const { verifyAppleToken }  = require('../services/appleAuthService');
 const { verifyGoogleToken } = require('../services/googleAuthService');
 const { featureIsOn, refuseFeature } = require('../middleware/requireFeature');
-const { sendPasswordResetEmail, sendEmailVerificationEmail } = require('../services/emailService');
+const { sendPasswordResetEmail, sendDriverPasswordResetEmail, sendEmailVerificationEmail } = require('../services/emailService');
 const { verifyEmailWithToken, resetPasswordWithToken } = require('../services/emailTokenService');
+const { issueResetToken: issueDriverResetToken, resetDriverPasswordWithToken } = require('../services/driverPasswordResetService');
 
 const REFRESH_EXPIRY_DAYS = 7;
 
@@ -272,6 +273,54 @@ class AuthController {
       return res.json({ success: true, message: 'Password updated. Please log in with your new password.' });
     } catch (err) {
       console.error('[Auth] resetPassword:', err.message);
+      return res.status(500).json({ error: 'Password reset failed' });
+    }
+  }
+
+  // ── Driver forgot / reset password (G-B) ──────────────────────────────────
+  // POST /api/auth/driver/forgot-password   { email }
+  // Same contract as the customer route: always { success: true } (never
+  // reveals whether a driver account exists), the email is sent in the
+  // background, and nothing here logs the email address or the token.
+  static async forgotPasswordDriver(req, res) {
+    const { email } = req.body;
+    if (!email) return res.status(400).json({ error: 'Email required' });
+
+    try {
+      const driver = await Driver.findByEmail(email);
+      if (!driver) return res.json({ success: true });
+
+      const token = await issueDriverResetToken(driver.id);
+      sendDriverPasswordResetEmail(driver.email, token).catch((err) => {
+        console.error('[Auth] sendDriverPasswordResetEmail error:', err.message);
+      });
+
+      return res.json({ success: true });
+    } catch (err) {
+      console.error('[Auth] forgotPasswordDriver:', err.message);
+      return res.status(500).json({ error: 'Failed to send reset email' });
+    }
+  }
+
+  // POST /api/auth/driver/reset-password   { token, newPassword }
+  // Spends a driver link only (driver_password_reset_tokens); a customer link
+  // is unknown here. On success the driver is signed out on every device.
+  static async resetPasswordDriver(req, res) {
+    const { token, newPassword } = req.body;
+    if (!token)       return res.status(400).json({ error: 'Token required' });
+    if (!newPassword) return res.status(400).json({ error: 'New password required' });
+    if (typeof newPassword !== 'string' || newPassword.length < 10) {
+      return res.status(400).json({ error: 'Password must be at least 10 characters' });
+    }
+
+    try {
+      const result = await resetDriverPasswordWithToken(token, newPassword);
+      if (!result.ok) {
+        return res.status(400).json({ error: 'Invalid or expired reset link. Please request a new one.' });
+      }
+      return res.json({ success: true, message: 'Password updated. Please log in with your new password.' });
+    } catch (err) {
+      console.error('[Auth] resetPasswordDriver:', err.message);
       return res.status(500).json({ error: 'Password reset failed' });
     }
   }

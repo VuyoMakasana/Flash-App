@@ -83,6 +83,19 @@ router.post('/driver/apple',  [body('identityToken').notEmpty()], AuthController
 router.post('/driver/google', [body('idToken').notEmpty()],       AuthController.googleSignInDriver);
 router.post('/driver/accept-terms', authenticate, AuthController.acceptTermsDriver);
 
+// Driver password reset (G-B). Same validation as the customer routes above;
+// the driver link lives in its own table, so the two can never cross.
+// POST /api/auth/driver/forgot-password   { email: "..." }
+// POST /api/auth/driver/reset-password    { token: "...", newPassword: "..." }
+router.post('/driver/forgot-password',
+  [body('email').isEmail().normalizeEmail()],
+  AuthController.forgotPasswordDriver
+);
+router.post('/driver/reset-password',
+  [body('token').notEmpty(), body('newPassword').isLength({ min: 10 })],
+  AuthController.resetPasswordDriver
+);
+
 // ── Token Management ──────────────────────────────────────────────────────
 router.post('/refresh', [body('refreshToken').notEmpty()], AuthController.refreshToken);
 router.post('/logout',  AuthController.logout);

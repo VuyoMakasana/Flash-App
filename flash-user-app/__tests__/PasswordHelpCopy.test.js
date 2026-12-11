@@ -2,10 +2,11 @@
  * Email links PR: the reset email's link now opens a web page where the
  * password is set, so after "Send Reset Link" the app tells the customer to
  * use that link and come back to sign in. The paste-the-code screen is only a
- * fallback. Sign-in shows static "Forgot your email?" help and never looks up
- * or shows which email an account uses.
+ * fallback. Sign-in has a "Forgot your email?" link that opens a sheet of
+ * static help (G-B); nothing is looked up and no email is ever shown.
  */
 import React from 'react';
+import { Linking, Alert } from 'react-native';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
@@ -63,12 +64,33 @@ describe('ForgotPassword: after sending', () => {
 });
 
 describe('Login: forgot your email', () => {
-  test('shows static help with Apple sign-in and the support address', () => {
+  test('a link opens a sheet of static help; nothing is looked up', () => {
     render(<LoginScreen navigation={navigation} />);
-    expect(screen.getByText(/Forgot your email\?/)).toBeTruthy();
-    expect(screen.getByText(/Try Sign in with Apple, or email support@flashdelivery\.co\.za/)).toBeTruthy();
+    expect(screen.queryByText(/Try the email address you used when you signed up/)).toBeNull();
+    fireEvent.press(screen.getByText('Forgot your email?'));
+    expect(screen.getByText(/Try the email address you used when you signed up\. If you signed up with Apple, use Sign in with Apple instead\./)).toBeTruthy();
+    expect(screen.getByText(/Email our support team at support@flashdelivery\.co\.za\. To keep your account safe, they will confirm who you are before they help\./)).toBeTruthy();
     // Nothing is looked up to produce it.
     expect(api.auth.forgotPassword).not.toHaveBeenCalled();
     expect(mockLogin).not.toHaveBeenCalled();
+  });
+
+  test('Email support opens a mail to support; Close hides the sheet', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    render(<LoginScreen navigation={navigation} />);
+    fireEvent.press(screen.getByText('Forgot your email?'));
+    fireEvent.press(screen.getByText('Email support'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('mailto:support@flashdelivery.co.za'));
+    fireEvent.press(screen.getByText('Close'));
+    expect(screen.queryByText(/Try the email address you used when you signed up/)).toBeNull();
+  });
+
+  test('with no mail app, the address is shown in an alert instead', async () => {
+    jest.spyOn(Linking, 'openURL').mockRejectedValue(new Error('no mail app'));
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    render(<LoginScreen navigation={navigation} />);
+    fireEvent.press(screen.getByText('Forgot your email?'));
+    fireEvent.press(screen.getByText('Email support'));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('Email support', 'Write to support@flashdelivery.co.za from any email app.'));
   });
 });
