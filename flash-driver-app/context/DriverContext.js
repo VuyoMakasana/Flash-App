@@ -223,10 +223,14 @@ export const DriverProvider = ({ children }) => {
   const handleSessionExpired = useCallback(async () => {
     await stopBackgroundLocation().catch(() => {});
     await clearTokens();
+    // Like logout(): never keep this driver's active order (its addresses)
+    // for whoever signs in next on this phone (CodeRabbit on #122).
+    await AsyncStorage.removeItem(AS_KEYS.activeOrder).catch(() => {});
     await AsyncStorage.removeItem(AS_KEYS.driver).catch(() => {});
     setToken(null);
     setDriver(null);
     setIsOnlineState(false);
+    setActiveOrderState(null);
   }, []);
 
   const acceptTerms = useCallback(async () => {

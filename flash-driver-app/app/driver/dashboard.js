@@ -259,6 +259,10 @@ export default function DriverDashboard() {
         driverApi.trustedDrivers.getRequests(),
       ]);
 
+      // A newer reload has started (or the screen closed): it owns the
+      // screen's state, including the failure notice and its retry.
+      if (started.seq !== loadSeqRef.current || !mountedRef.current) return;
+
       if (earningsRes.status === 'fulfilled') {
         setEarnings({
           total:  earningsRes.value.totalEarnings || '0.00',

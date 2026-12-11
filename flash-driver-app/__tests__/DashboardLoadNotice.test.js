@@ -195,3 +195,23 @@ test('a reload that finishes after the dashboard closed never writes that order 
   await answer({ order: { ...OFFER, status: 'driver_assigned' } });
   expect(mockSetActiveOrder).not.toHaveBeenCalled();
 });
+
+test('a superseded reload does not clear the notice the newer reload set', async () => {
+  await renderWithNotice();
+
+  // Reload A starts; its answer (an order) will arrive late.
+  const answerA = deferActiveOrder();
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  // Reload B starts later and fails to get the active order.
+  driverApi.orders.getActive.mockRejectedValueOnce(offline());
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+  await act(async () => {});
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+
+  // A's answer is stale: not applied, and the notice (and its retry) stays.
+  await answerA({ order: { ...OFFER, status: 'driver_assigned' } });
+  await act(async () => {});
+  expect(mockSetActiveOrder).not.toHaveBeenCalled();
+  expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+});
