@@ -19,6 +19,10 @@ import { useDriver } from '../../context/DriverContext';
 import driverApi, { BASE_URL } from '../../services/api';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
+import { LoadErrorNotice } from '../../components/LoadError';
+import { alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
@@ -155,7 +159,12 @@ export default function DriverDashboard() {
   const [otpValue, setOtpValue]           = useState('');
   const [sosSending, setSosSending]       = useState(false);
   const [sosSent, setSosSent]             = useState(false);
+  // G1: a failed load shows a small notice (everything already on screen
+  // stays), never an alert, and is retried once on return to the screen/app.
+  const [loadFailed, setLoadFailed]           = useState(false);
+  const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
+  const insets = useSafeAreaInsets();
 
   const toNumber = (value, fallback = 0) => {
     const parsed = Number(value);
@@ -166,7 +175,10 @@ export default function DriverDashboard() {
     try {
       const data = await driverApi.orders.getAvailable();
       setAvailableOrders((data.orders || []).slice(0, 50));
-    } catch (_e) {}
+      setAvailableFailed(false);
+    } catch (e) {
+      if (e?.message !== 'SESSION_EXPIRED') setAvailableFailed(true);
+    }
   }, []);
 
   // ── Socket ──────────────────────────────────────────────────────────────
@@ -243,6 +255,10 @@ export default function DriverDashboard() {
         })));
       }
 
+      setLoadFailed([earningsRes, activeOrderRes, trustRequestsRes].some(
+        r => r.status === 'rejected' && r.reason?.message !== 'SESSION_EXPIRED',
+      ));
+
       await fetchAvailableOrders();
     } catch (e) {
       console.warn('Load failed:', e.message);
@@ -252,6 +268,7 @@ export default function DriverDashboard() {
   }, [fetchAvailableOrders]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
+  useRetryOnReturn(loadAll, loadFailed || availableFailed);
 
   // Package protection — the driver's own reference/dispute protection for
   // the photos they've already submitted on this order. Signed URLs are
@@ -294,7 +311,7 @@ export default function DriverDashboard() {
         else socketRef.current.emit('leave_driver_pool');
       }
     } catch (e) {
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't change your status");
     } finally {
       setTogglingOnline(false);
     }
@@ -314,8 +331,11 @@ export default function DriverDashboard() {
       // refresh, so a driver could tap Accept on an already-taken order
       // repeatedly and get the same accurate-but-unhelpful error each time.
       setAvailableOrders(prev => prev.filter(o => o.id !== orderId));
-      Alert.alert('Failed', e.message);
-      fetchAvailableOrders();
+      alertActionFailed(e, "Couldn't accept the order");
+      // No answer can still mean it was accepted: reload everything so an
+      // order that is now this driver's shows up as the active order.
+      if (isConnectionError(e)) loadAll();
+      else fetchAvailableOrders();
     }
   };
 
@@ -343,7 +363,7 @@ export default function DriverDashboard() {
         await setActiveOrder({ ...activeOrder, status: nextStatus });
       }
     } catch (e) {
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't update the order");
     }
   };
 
@@ -390,7 +410,7 @@ export default function DriverDashboard() {
       else analytics.dropoffConfirmed(activeOrder.id);
       await setActiveOrder({ ...activeOrder, status: data.status });
     } catch (e) {
-      Alert.alert('Upload failed', e.message || 'Could not submit the photo. Please try again.');
+      alertActionFailed(e, 'Upload failed', 'Could not submit the photo. Please try again.');
     } finally {
       setPhotoUploading(false);
     }
@@ -435,9 +455,11 @@ export default function DriverDashboard() {
       setSosSent(true);
       Alert.alert('Help is on the way', 'Flash support has been notified with your order and location.');
     } catch (e) {
+      // Always shown (never suppressed): this is the SOS button.
       Alert.alert(
         'Could not reach support',
-        'If you are in immediate danger, please call emergency services directly. ' + (e.message || ''),
+        'If you are in immediate danger, please call emergency services directly. '
+          + (isConnectionError(e) ? CONNECTION_MESSAGE : (e.message || '')),
       );
     } finally {
       setSosSending(false);
@@ -452,7 +474,7 @@ export default function DriverDashboard() {
       setOtpRequested(true);
       Alert.alert('OTP Sent', 'The customer has been sent a confirmation code.');
     } catch (e) {
-      Alert.alert('Error', e.message || 'Could not send OTP.');
+      alertActionFailed(e, "Couldn't send the code", 'Could not send OTP.');
     } finally {
       setOtpLoading(false);
     }
@@ -473,7 +495,7 @@ export default function DriverDashboard() {
       await loadAll();
       Alert.alert('Payment Confirmed!', 'Cash collected. Delivery complete.');
     } catch (e) {
-      Alert.alert('Error', e.message || 'Could not confirm cash.');
+      alertActionFailed(e, "Couldn't confirm", 'Could not confirm cash.');
     } finally {
       setOtpLoading(false);
     }
@@ -493,7 +515,7 @@ export default function DriverDashboard() {
     // startup response can't overwrite something the driver did meanwhile.
     return (
       <View style={styles.container} testID="dashboard-loading">
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
           <View>
             <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
             <Skeleton width={110} height={16} radius={6} style={{ marginTop: 2 }} />
@@ -553,9 +575,12 @@ export default function DriverDashboard() {
       style={styles.container}
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#f59e0b" />}
+      // G3: keeps the delivery-code field above the number pad.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
     >
       {/* ── HEADER ── */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
         <View>
           <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
           <Text style={styles.subGreeting}>
@@ -574,6 +599,10 @@ export default function DriverDashboard() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {loadFailed || availableFailed ? (
+        <LoadErrorNotice onRetry={onRefresh} testID="dashboard-notice" />
+      ) : null}
 
       {/* ── ONLINE TOGGLE ── */}
       <View style={[styles.card, isOnline && styles.cardOnline]}>

@@ -7,6 +7,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import api from '../services/api';
 import { useFlash } from '../context/FlashContext';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorState, LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 export default function FeedScreen({ navigation }) {
   const { user } = useFlash();
@@ -16,6 +19,13 @@ export default function FeedScreen({ navigation }) {
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // G1: a failed load never shows an alert. loadFailed: the first page (or a
+  // refresh) failed; moreFailed: the next page failed. While moreFailed is
+  // set, scrolling to the end never asks again by itself (it used to loop:
+  // every failure re-triggered onEndReached and stacked another alert);
+  // only "Try again", a pull to refresh or coming back to the screen does.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   const [commentInputs, setCommentInputs] = useState({});
   const [expandedComments, setExpandedComments] = useState({});
   const [comments, setComments] = useState({});
@@ -23,16 +33,20 @@ export default function FeedScreen({ navigation }) {
   const loadPosts = useCallback(async (pageNum = 1, append = false) => {
     try {
       const data = await api.feed.getPosts(pageNum);
+      const list = data?.posts || [];
       if (append) {
-        setPosts(prev => [...prev, ...data.posts]);
+        setPosts(prev => [...prev, ...list]);
       } else {
-        setPosts(data.posts);
+        setPosts(list);
+        setLoadFailed(false);
       }
-      setHasMore(data.hasMore);
+      setMoreFailed(false);
+      setHasMore(!!data?.hasMore);
       setPage(pageNum);
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      if (append) setMoreFailed(true);
+      else setLoadFailed(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -42,13 +56,31 @@ export default function FeedScreen({ navigation }) {
 
   useEffect(() => { loadPosts(); }, [loadPosts]);
 
-  const onRefresh = () => { setRefreshing(true); loadPosts(1, false); };
+  const reload = useCallback(() => loadPosts(1, false), [loadPosts]);
+
+  const onRefresh = () => { setRefreshing(true); reload(); };
 
   const loadMore = () => {
-    if (!hasMore || loadingMore) return;
+    if (!hasMore || loadingMore || moreFailed || loadFailed || posts.length === 0) return;
     setLoadingMore(true);
     loadPosts(page + 1, true);
   };
+
+  const retryMore = useCallback(() => {
+    setMoreFailed(false);
+    setLoadingMore(true);
+    return loadPosts(page + 1, true);
+  }, [loadPosts, page]);
+
+  const [retrying, setRetrying] = useState(false);
+  const retryFirstLoad = useCallback(async () => {
+    setRetrying(true);
+    await reload();
+    setRetrying(false);
+  }, [reload]);
+
+  // Back on the screen or the app: one quiet retry of whatever failed.
+  useRetryOnReturn(loadFailed ? reload : retryMore, loadFailed || moreFailed);
 
   const handleLike = async (postId) => {
     try {
@@ -82,8 +114,7 @@ export default function FeedScreen({ navigation }) {
       setCommentInputs(prev => ({ ...prev, [postId]: '' }));
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments_count: p.comments_count + 1 } : p));
     } catch (e) {
-      if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't post your comment");
     }
   };
 
@@ -120,7 +151,9 @@ export default function FeedScreen({ navigation }) {
                 try {
                   await api.feed.deletePost(post.id);
                   setPosts(prev => prev.filter(p => p.id !== post.id));
-                } catch (e) {}
+                } catch (e) {
+                  alertActionFailed(e, "Couldn't delete the post");
+                }
               }},
             ])}
           >
@@ -206,6 +239,30 @@ export default function FeedScreen({ navigation }) {
 
   if (loading) return <View style={styles.loading}><ActivityIndicator size="large" color="#0a0a0a" /></View>;
 
+  if (loadFailed && posts.length === 0) {
+    return (
+      <View style={styles.container}>
+        <LoadErrorState
+          title="Couldn’t load the feed"
+          onRetry={retryFirstLoad}
+          retrying={retrying}
+          testID="feed-error"
+        />
+      </View>
+    );
+  }
+
+  let footer = null;
+  if (loadingMore) {
+    footer = <ActivityIndicator style={{ padding: 16 }} color="#0a0a0a" />;
+  } else if (moreFailed) {
+    footer = (
+      <TouchableOpacity style={styles.moreFailed} onPress={retryMore} testID="feed-more-retry" accessibilityRole="button">
+        <Text style={styles.moreFailedText}>Couldn’t load more posts. Tap to try again.</Text>
+      </TouchableOpacity>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <FlatList
@@ -215,12 +272,18 @@ export default function FeedScreen({ navigation }) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         onEndReached={loadMore}
         onEndReachedThreshold={0.3}
+        // G3: the comment box sits inside the list; keep it above the keyboard.
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
-          <TouchableOpacity style={styles.createPostBtn} onPress={() => Alert.alert('Coming Soon', 'Post upload will use camera/gallery — implementation requires expo-image-picker')}>
-            <View style={styles.avatar}><Text style={styles.avatarText}>{user?.name?.[0]?.toUpperCase() || '?'}</Text></View>
-            <Text style={styles.createPostText}>Share your Flash fit...</Text>
-            <Ionicons name="image-outline" size={22} color="#9ca3af" />
-          </TouchableOpacity>
+          <>
+            {loadFailed ? <LoadErrorNotice onRetry={reload} testID="feed-notice" /> : null}
+            <TouchableOpacity style={styles.createPostBtn} onPress={() => Alert.alert('Coming Soon', 'Post upload will use camera/gallery — implementation requires expo-image-picker')}>
+              <View style={styles.avatar}><Text style={styles.avatarText}>{user?.name?.[0]?.toUpperCase() || '?'}</Text></View>
+              <Text style={styles.createPostText}>Share your Flash fit...</Text>
+              <Ionicons name="image-outline" size={22} color="#9ca3af" />
+            </TouchableOpacity>
+          </>
         }
         ListEmptyComponent={
           <View style={styles.empty}>
@@ -229,7 +292,7 @@ export default function FeedScreen({ navigation }) {
             <Text style={styles.emptySubtitle}>Be the first to share a Flash fit</Text>
           </View>
         }
-        ListFooterComponent={loadingMore ? <ActivityIndicator style={{ padding: 16 }} color="#0a0a0a" /> : null}
+        ListFooterComponent={footer}
       />
     </View>
   );
@@ -270,4 +333,6 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', padding: 40, gap: 8 },
   emptyTitle: { fontSize: 16, fontWeight: '600', color: '#374151' },
   emptySubtitle: { fontSize: 13, color: '#9ca3af' },
+  moreFailed: { padding: 20, alignItems: 'center' },
+  moreFailedText: { color: '#6b7280', fontWeight: '600', textAlign: 'center' },
 });

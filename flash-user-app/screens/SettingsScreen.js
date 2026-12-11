@@ -17,8 +17,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function SettingsScreen() {
+  const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { logout } = useFlash();
 
@@ -42,7 +45,7 @@ export default function SettingsScreen() {
               await logout();
             } catch (e) {
               if (e.message === 'SESSION_EXPIRED') return;
-              Alert.alert('Error', e.message || 'Could not delete account. Contact support@flashdelivery.co.za');
+              alertActionFailed(e, "Couldn't delete your account", 'Could not delete account. Contact support@flashdelivery.co.za');
             } finally {
               setDeleting(false);
             }
@@ -70,7 +73,7 @@ export default function SettingsScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Ionicons name="chevron-back" size={24} color="#fff" />
         </TouchableOpacity>

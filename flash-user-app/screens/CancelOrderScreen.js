@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, ScrollView, Pressable, TextInput, StyleSheet,
   Alert, ActivityIndicator, KeyboardAvoidingView, Platform,
@@ -6,6 +6,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import api from '../services/api';
+import { alertActionFailed, friendlyMessage } from '../services/networkError';
+import { LoadErrorState } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 import analytics from '../services/analytics';
 
 // A real, required confirmation step before any cancellation with a real
@@ -23,19 +26,31 @@ export default function CancelOrderScreen() {
   const [reason, setReason]         = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
+  // G1: a failed load says so in the screen (friendly text for a bad
+  // connection) with Try again, and retries once on return.
+  const [retrying, setRetrying] = useState(false);
+  const loadPreview = useCallback(async () => {
     if (!order?.id) return;
-    (async () => {
-      try {
-        const data = await api.orders.getCancellationPreview(order.id);
-        setPreview(data);
-      } catch (e) {
-        setLoadError(e.message || 'Could not load cancellation details.');
-      } finally {
-        setLoading(false);
-      }
-    })();
+    try {
+      const data = await api.orders.getCancellationPreview(order.id);
+      setPreview(data);
+      setLoadError(null);
+    } catch (e) {
+      if (e.message === 'SESSION_EXPIRED') return;
+      setLoadError(friendlyMessage(e, 'Could not load cancellation details.'));
+    } finally {
+      setLoading(false);
+    }
   }, [order?.id]);
+
+  useEffect(() => { loadPreview(); }, [loadPreview]);
+  useRetryOnReturn(loadPreview, !!loadError);
+
+  const retryPreview = useCallback(async () => {
+    setRetrying(true);
+    await loadPreview();
+    setRetrying(false);
+  }, [loadPreview]);
 
   const handleConfirm = () => {
     Alert.alert(
@@ -64,7 +79,7 @@ export default function CancelOrderScreen() {
       ]);
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Could Not Cancel Order', e.message || 'Please try again.');
+      alertActionFailed(e, 'Could Not Cancel Order', 'Please try again.');
       // Show the current terms (they may have changed) before any retry.
       try {
         const fresh = await api.orders.getCancellationPreview(order.id);
@@ -95,8 +110,13 @@ export default function CancelOrderScreen() {
   if (loadError) {
     return (
       <View style={styles.center}>
-        <Ionicons name="alert-circle-outline" size={48} color="#d1d5db" />
-        <Text style={{ color: '#9ca3af', marginTop: 12, textAlign: 'center', paddingHorizontal: 24 }}>{loadError}</Text>
+        <LoadErrorState
+          title="Couldn’t load cancellation details"
+          message={loadError}
+          onRetry={retryPreview}
+          retrying={retrying}
+          testID="cancel-preview-error"
+        />
       </View>
     );
   }

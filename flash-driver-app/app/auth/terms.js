@@ -5,10 +5,12 @@
 // earning without ever being shown or accepting any Terms & Conditions.
 
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ActivityIndicator, Linking, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ActivityIndicator, Linking, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useDriver } from '../../context/DriverContext';
+import { alertActionFailed } from '../../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const TERMS_URL = 'https://flashdelivery.co.za/terms';
 
@@ -16,6 +18,7 @@ export default function DriverTermsScreen() {
   const router = useRouter();
   const { driver, acceptTerms, logout } = useDriver();
   const [loading, setLoading] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const handleAccept = async () => {
     setLoading(true);
@@ -23,7 +26,7 @@ export default function DriverTermsScreen() {
       await acceptTerms();
       router.replace(driver?.status === 'approved' ? '/driver/dashboard' : '/auth/onboarding');
     } catch (e) {
-      Alert.alert('Error', e.message || 'Could not accept terms. Please try again.');
+      alertActionFailed(e, "Couldn't accept", 'Could not accept terms. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -35,7 +38,8 @@ export default function DriverTermsScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.content}>
+      {/* G3: scrolls with Larger Text / Display Zoom; the buttons stay put. */}
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.content, { paddingTop: insets.top + 24 }]}>
         <Text style={styles.heading}>Terms & Conditions</Text>
         <Text style={styles.intro}>
           Please read our full Terms & Conditions before continuing. It covers payouts and
@@ -53,9 +57,9 @@ export default function DriverTermsScreen() {
           By tapping &ldquo;I Accept &amp; Continue&rdquo; below, you confirm you have read and agree to these
           Terms &amp; Conditions and our Privacy Policy.
         </Text>
-      </View>
+      </ScrollView>
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: insets.bottom + 20 }]}>
         <Pressable style={[styles.btn, loading && { opacity: 0.6 }]} onPress={handleAccept} disabled={loading}>
           {loading
             ? <ActivityIndicator color="#0a0a0a" />

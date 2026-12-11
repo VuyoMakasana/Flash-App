@@ -5,7 +5,14 @@ import {
   Platform, Modal, Pressable,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
+
+// The stack header's height on iOS: 44 pt plus the status bar / notch.
+const IOS_STACK_HEADER = 44;
 
 // Measurement fields config
 const FIELDS = [
@@ -26,6 +33,10 @@ export default function SizingScreen({ navigation }) {
   const [saving, setSaving]       = useState(false);
   const [guide, setGuide]         = useState(null);
   const [guideModal, setGuideModal] = useState(null); // { key, data }
+  // G1: the form stays usable when the saved profile couldn't load, with a
+  // notice so nobody thinks their measurements were lost.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const [form, setForm] = useState({
     height_cm: '', weight_kg: '', chest_cm: '', waist_cm: '',
@@ -58,14 +69,16 @@ export default function SizingScreen({ navigation }) {
         });
       }
       if (guideRes.guide) setGuide(guideRes.guide);
+      setLoadFailed(false);
     } catch (e) {
-      console.warn('[Sizing]', e.message);
+      if (e.message !== 'SESSION_EXPIRED') setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useRetryOnReturn(load, loadFailed);
 
   const handleSave = async () => {
     const hasAny = Object.values(form).some(v => v.trim?.() !== '');
@@ -92,8 +105,7 @@ export default function SizingScreen({ navigation }) {
       setProfile(res.profile);
       Alert.alert('Saved!', 'Your measurements are saved. Flash will recommend your size on every product.');
     } catch (e) {
-      if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't save your measurements");
     } finally {
       setSaving(false);
     }
@@ -104,8 +116,15 @@ export default function SizingScreen({ navigation }) {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView style={s.container} contentContainerStyle={s.content}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + IOS_STACK_HEADER : 0}
+    >
+      {loadFailed ? (
+        <LoadErrorNotice message="Couldn’t load your saved measurements." onRetry={load} testID="sizing-notice" />
+      ) : null}
+      <ScrollView style={s.container} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
 
         {/* Banner */}
         <View style={s.banner}>

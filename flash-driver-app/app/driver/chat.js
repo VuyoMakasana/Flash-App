@@ -20,6 +20,10 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { io } from 'socket.io-client';
 import driverApi, { BASE_URL } from '../../services/api';
 import { useDriver } from '../../context/DriverContext';
+import { LoadErrorNotice } from '../../components/LoadError';
+import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function DriverChat() {
   const router          = useRouter();
@@ -33,6 +37,9 @@ export default function DriverChat() {
   const [connected, setConnected] = useState(false);
   const [closed,    setClosed]    = useState(false);
   const [blocked,   setBlocked]   = useState(false);
+  // G1: a failed history load shows a notice, not an alert.
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const insets = useSafeAreaInsets();
   const listRef   = useRef(null);
   const socketRef = useRef(null);
 
@@ -51,7 +58,7 @@ export default function DriverChat() {
           setBlocked(!!data.blocked);
         }
       } catch (_e) {
-        if (!cancelled) Alert.alert('Error', 'Could not load messages');
+        if (!cancelled) setHistoryFailed(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -124,7 +131,7 @@ export default function DriverChat() {
         setClosed(true);
         Alert.alert('Conversation Closed', e.message);
       } else {
-        Alert.alert('Failed', 'Message not sent. Please try again.');
+        alertOnce('Message not sent', isConnectionError(e) ? CONNECTION_MESSAGE : 'Please try again.');
         setInput(text);
       }
     } finally {
@@ -142,12 +149,31 @@ export default function DriverChat() {
     'Other',
   ];
 
+  // Loads the history again after a failed first load, keeping any message
+  // that already arrived over the socket.
+  const retryHistory = useCallback(async () => {
+    if (!orderId) return;
+    try {
+      const data = await driverApi.messages.getMessages(orderId);
+      const loaded = data.messages || [];
+      const ids = new Set(loaded.map(m => m.id));
+      setMessages(prev => [...loaded, ...prev.filter(m => !ids.has(m.id))]);
+      setClosed(!!data.closed);
+      setBlocked(!!data.blocked);
+      setHistoryFailed(false);
+    } catch (e) {
+      if (e?.message !== 'SESSION_EXPIRED') setHistoryFailed(true);
+    }
+  }, [orderId]);
+
+  useRetryOnReturn(retryHistory, historyFailed);
+
   const submitReport = async (reason) => {
     try {
       await driverApi.messages.reportUser(orderId, reason);
       Alert.alert('Report submitted', 'Thanks for letting us know — our team will review this.');
     } catch (e) {
-      Alert.alert('Could not submit report', e.message || 'Please try again.');
+      alertActionFailed(e, 'Could not submit report', 'Please try again.');
     }
   };
 
@@ -177,7 +203,7 @@ export default function DriverChat() {
               setBlocked(true);
               Alert.alert('Customer blocked', "Messaging with this customer has stopped, and you won't be matched with them again.");
             } catch (e) {
-              Alert.alert('Could not block customer', e.message || 'Please try again.');
+              alertActionFailed(e, 'Could not block customer', 'Please try again.');
             }
           },
         },
@@ -225,10 +251,12 @@ export default function DriverChat() {
     <KeyboardAvoidingView
       style={s.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={90}
+      // G3: the screen has no navigation header and starts at the top of the
+      // window, so no offset (90 left a gap above the keyboard).
+      keyboardVerticalOffset={0}
     >
       {/* Header */}
-      <View style={s.header}>
+      <View style={[s.header, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity onPress={() => router.back()} style={s.backBtn}>
           <Ionicons name="chevron-back" size={24} color="#fff" />
         </TouchableOpacity>
@@ -245,6 +273,10 @@ export default function DriverChat() {
           <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
         </TouchableOpacity>
       </View>
+
+      {historyFailed ? (
+        <LoadErrorNotice onRetry={retryHistory} testID="chat-history-notice" />
+      ) : null}
 
       {loading ? (
         <View style={s.center}><ActivityIndicator size="large" color="#f59e0b" /></View>
@@ -269,7 +301,7 @@ export default function DriverChat() {
       {blocked ? (
         <View style={s.closedBar}>
           <Ionicons name="ban-outline" size={16} color="#6b7280" />
-          <Text style={s.closedText}>You can't message this customer.</Text>
+          <Text style={s.closedText}>{"You can't message this customer."}</Text>
         </View>
       ) : closed ? (
         <View style={s.closedBar}>

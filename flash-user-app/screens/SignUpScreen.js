@@ -5,6 +5,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFlash } from '../context/FlashContext';
+import { alertActionFailed } from '../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // Both live legal pages (Terms & Privacy) claim a minimum age of 18 — this
 // mirrors the backend's authoritative check (authRoutes.js's
@@ -21,6 +23,8 @@ function calculateAge(day, month, year) {
 }
 
 export default function SignUpScreen({ navigation }) {
+  // G3: keeps the top of the form clear of the notch when it scrolls.
+  const insets = useSafeAreaInsets();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -67,7 +71,7 @@ export default function SignUpScreen({ navigation }) {
       // trigger immediately.
       await register(name.trim(), email.trim().toLowerCase(), password, phone.trim() || null, dateOfBirth);
     } catch (err) {
-      Alert.alert('Sign Up Failed', err.message || 'Could not create account.');
+      alertActionFailed(err, 'Sign Up Failed', 'Could not create account.');
     } finally {
       setLoading(false);
     }
@@ -79,7 +83,7 @@ export default function SignUpScreen({ navigation }) {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <ScrollView
-        contentContainerStyle={styles.container}
+        contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]}
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.logoArea}>

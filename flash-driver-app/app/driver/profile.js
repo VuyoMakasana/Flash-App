@@ -6,6 +6,10 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
 import driverApi from '../../services/api';
 import analytics from '../../services/analytics';
+import { LoadErrorNotice } from '../../components/LoadError';
+import { alertActionFailed } from '../../services/networkError';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const STATUS_INFO = {
   pending_documents: { label: 'Pending Documents', color: '#f59e0b', bg: '#fef3c7' },
@@ -27,6 +31,9 @@ export default function DriverProfileScreen() {
   const [form, setForm] = useState({ name: '', phone: '', vehicle_type: '', vehicle_plate: '' });
   const [saving, setSaving] = useState(false);
   const [documents, setDocuments] = useState([]);
+  // G1: a failed documents load used to look like "no documents".
+  const [docsFailed, setDocsFailed] = useState(false);
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (driver) {
@@ -44,8 +51,13 @@ export default function DriverProfileScreen() {
     try {
       const data = await driverApi.driver.getProfile();
       setDocuments(data.documents || []);
-    } catch (_e) {}
+      setDocsFailed(false);
+    } catch (e) {
+      if (e?.message !== 'SESSION_EXPIRED') setDocsFailed(true);
+    }
   };
+
+  useRetryOnReturn(loadDocs, docsFailed);
 
   const handleSave = async () => {
     setSaving(true);
@@ -54,7 +66,7 @@ export default function DriverProfileScreen() {
       await refreshProfile();
       Alert.alert('Saved', 'Profile updated successfully.');
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to save.');
+      alertActionFailed(err, "Couldn't save", 'Failed to save.');
     } finally {
       setSaving(false);
     }
@@ -63,8 +75,14 @@ export default function DriverProfileScreen() {
   const statusInfo = STATUS_INFO[driver?.status] || STATUS_INFO.pending_documents;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.topBar}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      // G3: keeps the field being typed in above the keyboard.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+    >
+      <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
         <Pressable onPress={() => router.back()} style={styles.back}>
           <Ionicons name="arrow-back" size={20} color="#fff" />
         </Pressable>
@@ -96,6 +114,10 @@ export default function DriverProfileScreen() {
           </View>
         </View>
       </View>
+
+      {docsFailed ? (
+        <LoadErrorNotice onRetry={loadDocs} testID="profile-notice" />
+      ) : null}
 
       {/* Edit form */}
       <View style={styles.card}>

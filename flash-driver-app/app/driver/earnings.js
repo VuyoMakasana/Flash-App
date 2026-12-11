@@ -6,6 +6,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import driverApi from '../../services/api';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // Placeholder colour for this screen's slate cards (#1e293b).
 const BONE = '#334155';
@@ -37,6 +39,7 @@ function OrderItemSkeleton() {
 
 export default function DriverEarningsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Earnings'); }, []));
 
@@ -66,8 +69,10 @@ export default function DriverEarningsScreen() {
     }
   };
 
+  useRetryOnReturn(loadEarnings, loadFailed);
+
   const topBar = (
-    <View style={styles.topBar}>
+    <View style={[styles.topBar, { paddingTop: insets.top + 12 }]}>
       <Pressable onPress={() => router.back()} style={styles.back}>
         <Ionicons name="arrow-back" size={20} color="#fff" />
       </Pressable>

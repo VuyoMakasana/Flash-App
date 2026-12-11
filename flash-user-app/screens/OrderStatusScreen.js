@@ -3,6 +3,7 @@ import { View, Text, ScrollView, Pressable, StyleSheet, Alert, ActivityIndicator
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
 import Skeleton from '../components/Skeleton';
 import { cancelledOrderText } from '../services/orderCancellation';
 
@@ -179,7 +180,7 @@ export default function OrderStatusScreen() {
       );
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Not available yet', e.message || 'Could not retrieve your code.');
+      alertActionFailed(e, 'Not available yet', 'Could not retrieve your code.');
     } finally {
       setFetchingCashOtp(false);
     }
@@ -196,7 +197,7 @@ export default function OrderStatusScreen() {
       setRatingSubmitted(true);
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message || 'Could not submit rating.');
+      alertActionFailed(e, "Couldn't send your rating", 'Could not submit rating.');
     } finally {
       setSubmittingRating(false);
     }

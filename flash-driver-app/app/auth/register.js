@@ -6,6 +6,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useDriver } from '../../context/DriverContext';
+import { alertActionFailed } from '../../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const VEHICLE_TYPES = ['E-Bike', 'Scooter', 'Motorcycle', 'Hatchback', 'Sedan', 'SUV'];
 
@@ -25,6 +27,7 @@ function calculateAge(day, month, year) {
 
 export default function DriverRegisterScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { register } = useDriver();
   const [loading, setLoading] = useState(false);
   const [form, setForm] = useState({
@@ -69,7 +72,7 @@ export default function DriverRegisterScreen() {
       await register({ ...form, date_of_birth });
       router.replace('/auth/onboarding');
     } catch (err) {
-      Alert.alert('Registration Failed', err.message || 'Could not create account.');
+      alertActionFailed(err, 'Registration Failed', 'Could not create account.');
     } finally {
       setLoading(false);
     }
@@ -77,7 +80,7 @@ export default function DriverRegisterScreen() {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 16 }]} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Pressable onPress={() => router.back()} style={styles.back}>
             <Ionicons name="arrow-back" size={20} color="#fff" />

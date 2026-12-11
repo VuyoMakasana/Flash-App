@@ -8,6 +8,8 @@ import { useRouter } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import driverApi from '../../services/api';
 import { useDriver } from '../../context/DriverContext';
+import { alertActionFailed } from '../../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const REQUIRED_DOCS = [
   {
@@ -45,6 +47,7 @@ const REQUIRED_DOCS = [
 
 export default function OnboardingScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { driver, refreshProfile, isAuthenticated, logout } = useDriver();
   const [uploadedDocs, setUploadedDocs] = useState([]);
   const [uploading, setUploading] = useState(null);
@@ -113,7 +116,7 @@ export default function OnboardingScreen() {
         Alert.alert('Uploaded!', `${REQUIRED_DOCS.find(d => d.id === docType)?.label} uploaded successfully.`);
       }
     } catch (err) {
-      Alert.alert('Upload Failed', err.message || 'Could not upload document.');
+      alertActionFailed(err, 'Upload Failed', 'Could not upload document.');
     } finally {
       setUploading(null);
     }
@@ -131,7 +134,7 @@ export default function OnboardingScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={[styles.content, { paddingTop: insets.top + 12 }]}>
       {/* Header */}
       <View style={styles.headerCard}>
         <Ionicons name="shield-checkmark" size={32} color="#fff" />

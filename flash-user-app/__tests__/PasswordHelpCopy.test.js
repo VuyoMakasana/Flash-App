@@ -9,6 +9,9 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
+// The app's root has a SafeAreaProvider (App.js); these screens are rendered
+// bare here, so use the library's own test mock (zero insets).
+jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 jest.mock('../services/api', () => ({
   __esModule: true,

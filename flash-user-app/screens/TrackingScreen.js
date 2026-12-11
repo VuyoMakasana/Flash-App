@@ -9,6 +9,7 @@ import { io } from 'socket.io-client';
 import * as Location from 'expo-location';
 import api, { BASE_URL, getToken } from '../services/api';
 import analytics from '../services/analytics';
+import { isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
 import Skeleton from '../components/Skeleton';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 
@@ -146,9 +147,11 @@ export default function TrackingScreen() {
       setSosSent(true);
       Alert.alert('Help is on the way', 'Flash support has been notified with your order and location.');
     } catch (e) {
+      // Always shown (never suppressed): this is the SOS button.
       Alert.alert(
         'Could not reach support',
-        'If you are in immediate danger, please call emergency services directly. ' + (e.message || ''),
+        'If you are in immediate danger, please call emergency services directly. '
+          + (isConnectionError(e) ? CONNECTION_MESSAGE : (e.message || '')),
       );
     } finally {
       setSosSending(false);

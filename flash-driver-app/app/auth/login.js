@@ -9,6 +9,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useDriver } from '../../context/DriverContext';
+import { alertActionFailed, isConnectionError } from '../../services/networkError';
 // CRITICAL FIX: @react-native-google-signin/google-signin requires native
 // code compiled into the binary. Any environment without that native
 // module present (Expo Go being the most common one) throws
@@ -80,6 +81,8 @@ export default function DriverLoginScreen() {
       const data = await login(email.trim().toLowerCase(), password);
       routeAfterSignIn(data);
     } catch (err) {
+      // G1: no answer from the server is not a sign-in problem.
+      if (isConnectionError(err)) { alertActionFailed(err, 'Login Failed'); return; }
       const msg = err.message || 'Login failed';
       // Prefer the structured status the backend already returns
       // (driver.status: pending_documents/under_review/suspended/rejected)
@@ -124,7 +127,7 @@ export default function DriverLoginScreen() {
         return;
       }
       if (err.code === statusCodes.IN_PROGRESS) return;
-      Alert.alert('Google Sign In Failed', err.message || 'Could not sign in with Google.');
+      alertActionFailed(err, 'Google Sign In Failed', 'Could not sign in with Google.');
     } finally {
       setGoogleLoading(false);
     }
@@ -148,6 +151,7 @@ export default function DriverLoginScreen() {
       routeAfterSignIn(result);
     } catch (err) {
       if (err.code === 'ERR_REQUEST_CANCELED') return;
+      if (isConnectionError(err)) { alertActionFailed(err, 'Apple Sign In Failed'); return; }
       const msg = err.message || '';
       if (msg.includes('documents') || msg.includes('pending')) {
         Alert.alert('Almost There', 'Please upload your verification documents.', [

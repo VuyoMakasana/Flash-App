@@ -6,6 +6,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import api from '../services/api';
+import { alertOnce, alertActionFailed, isConnectionError } from '../services/networkError';
+import { LoadErrorState } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 // Reuses the saved-card charge pattern already used for orders
 // (api.payments.chargeSavedCard / paymentController.chargeSavedCard) rather
@@ -22,6 +25,10 @@ export default function PremiumScreen() {
   const [selectedCardId, setSelectedCardId] = useState(null);
   const [purchasing, setPurchasing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  // G1: if the status can't load, say so. Showing the "subscribe" offer
+  // instead could invite a customer who already has Premium to pay again.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   const load = async () => {
     try {
@@ -34,14 +41,22 @@ export default function PremiumScreen() {
       setSavedCards(cards);
       const defaultCard = cards.find(c => c.is_default) || cards[0];
       if (defaultCard) setSelectedCardId(defaultCard.id);
+      setLoadFailed(false);
     } catch (e) {
-      console.warn('[Premium] load failed:', e.message);
+      if (e.message !== 'SESSION_EXPIRED') setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, []);
+  useRetryOnReturn(load, loadFailed);
+
+  const retry = async () => {
+    setRetrying(true);
+    await load();
+    setRetrying(false);
+  };
 
   const handlePurchase = () => {
     if (!selectedCardId) {
@@ -71,7 +86,17 @@ export default function PremiumScreen() {
               // webhook confirmation can lag slightly behind the charge call.
               setTimeout(load, 3000);
             } catch (e) {
-              Alert.alert('Payment Failed', e.message || 'Could not charge your card. Try again.');
+              if (isConnectionError(e)) {
+                // No answer is not "not charged": never invite a second try
+                // before the status has been checked again.
+                alertOnce(
+                  'Payment not confirmed yet',
+                  "We couldn't reach Flash, so we can't tell yet whether your card was charged. Wait a moment, then check this screen again before trying again.",
+                );
+                setTimeout(load, 3000);
+              } else {
+                alertActionFailed(e, 'Payment Failed', 'Could not charge your card. Try again.');
+              }
             } finally {
               setPurchasing(false);
             }
@@ -102,7 +127,7 @@ export default function PremiumScreen() {
               setPremium(data.subscription);
               Alert.alert('Premium Cancelled', `You'll keep your discount until ${expiresLabel}.`);
             } catch (e) {
-              Alert.alert('Error', e.message || 'Could not cancel. Try again.');
+              alertActionFailed(e, "Couldn't cancel Premium", 'Could not cancel. Try again.');
             } finally {
               setCancelling(false);
             }
@@ -116,6 +141,19 @@ export default function PremiumScreen() {
     return (
       <View style={s.loadingContainer}>
         <ActivityIndicator size="large" color="#f59e0b" />
+      </View>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <View style={s.loadingContainer}>
+        <LoadErrorState
+          title="Couldn’t load Flash Premium"
+          onRetry={retry}
+          retrying={retrying}
+          testID="premium-error"
+        />
       </View>
     );
   }
