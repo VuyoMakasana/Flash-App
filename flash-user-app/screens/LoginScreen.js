@@ -9,6 +9,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 // CRITICAL FIX: @react-native-google-signin/google-signin requires native
 // code compiled into the binary. Any environment without that native
 // module present (Expo Go being the most common one) throws
@@ -35,6 +37,9 @@ if (Platform.OS === 'ios') {
 }
 
 export default function LoginScreen({ navigation }) {
+  // G3: keeps the top of the form clear of the notch when it scrolls
+  // (Larger Text / small iPhones).
+  const insets = useSafeAreaInsets();
   const [email, setEmail]               = useState('');
   const [password, setPassword]         = useState('');
   const [loading, setLoading]           = useState(false);
@@ -85,7 +90,7 @@ export default function LoginScreen({ navigation }) {
                   await api.auth.resendVerification(email.trim().toLowerCase());
                   Alert.alert('Email Sent', 'Check your inbox for a new verification link.');
                 } catch (resendErr) {
-                  Alert.alert('Error', resendErr.message || 'Could not resend verification email.');
+                  alertActionFailed(resendErr, "Couldn't send the email", 'Could not resend verification email.');
                 }
               },
             },
@@ -93,7 +98,7 @@ export default function LoginScreen({ navigation }) {
           ]
         );
       } else {
-        Alert.alert('Login Failed', msg);
+        alertActionFailed(err, 'Login Failed', 'Login failed');
       }
     } finally {
       setLoading(false);
@@ -117,7 +122,7 @@ export default function LoginScreen({ navigation }) {
         return;
       }
       if (err.code === statusCodes.IN_PROGRESS) return; // already signing in
-      Alert.alert('Google Sign In Failed', err.message || 'Could not sign in with Google. Please try again.');
+      alertActionFailed(err, 'Google Sign In Failed', 'Could not sign in with Google. Please try again.');
     } finally {
       setGoogleLoading(false);
     }
@@ -136,7 +141,7 @@ export default function LoginScreen({ navigation }) {
       await loginWithApple(credential.identityToken, credential.fullName, credential.email);
     } catch (err) {
       if (err.code === 'ERR_REQUEST_CANCELED') return;
-      Alert.alert('Apple Sign In Failed', err.message || 'Could not sign in with Apple. Please try email and password.');
+      alertActionFailed(err, 'Apple Sign In Failed', 'Could not sign in with Apple. Please try email and password.');
     } finally {
       setAppleLoading(false);
     }
@@ -144,7 +149,7 @@ export default function LoginScreen({ navigation }) {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]} keyboardShouldPersistTaps="handled">
 
         <View style={styles.logoArea}>
           <View style={styles.logoCircle}>

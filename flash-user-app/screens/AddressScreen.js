@@ -17,8 +17,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorState, LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 const LABEL_OPTIONS = ['Home', 'Work', 'Other'];
 
@@ -33,6 +37,28 @@ const EMPTY_FORM = {
   is_default: false,
 };
 
+// G3: defined outside the screen. Inside it, every keystroke re-rendered the
+// screen, which made this a new component type, so each TextInput was
+// remounted and the keyboard closed after every letter.
+function Field({ label, value, onChange, placeholder, multiline, keyboardType, optional }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}{optional ? <Text style={styles.optional}> (optional)</Text> : null}</Text>
+      <TextInput
+        style={[styles.input, multiline && styles.inputMulti]}
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor="#4b5563"
+        keyboardType={keyboardType || 'default'}
+        multiline={multiline}
+        returnKeyType={multiline ? 'default' : 'next'}
+        autoCapitalize="words"
+      />
+    </View>
+  );
+}
+
 export default function AddressScreen() {
   const navigation = useNavigation();
   const [addresses,  setAddresses]  = useState([]);
@@ -42,19 +68,25 @@ export default function AddressScreen() {
   const [saving,     setSaving]     = useState(false);
   const [form,       setForm]       = useState(EMPTY_FORM);
   const [editId,     setEditId]     = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const insets = useSafeAreaInsets();
 
+  // G1: a failed load shows an in-screen state (or a notice above addresses
+  // already shown), never an alert.
   const loadAddresses = useCallback(async () => {
     try {
       const data = await api.user.getAddresses();
       setAddresses(data.addresses || []);
+      setLoadFailed(false);
     } catch (e) {
-      Alert.alert('Error', 'Could not load addresses.');
+      if (e.message !== 'SESSION_EXPIRED') setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { loadAddresses(); }, [loadAddresses]);
+  useRetryOnReturn(loadAddresses, loadFailed);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -143,8 +175,7 @@ export default function AddressScreen() {
       setShowForm(false);
       await loadAddresses();
     } catch (e) {
-      if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message || 'Could not save address.');
+      alertActionFailed(e, "Couldn't save the address", 'Could not save address.');
     } finally {
       setSaving(false);
     }
@@ -164,7 +195,7 @@ export default function AddressScreen() {
               await api.user.deleteAddress(id);
               setAddresses(prev => prev.filter(a => a.id !== id));
             } catch (e) {
-              Alert.alert('Error', 'Could not remove address.');
+              alertActionFailed(e, "Couldn't remove the address", 'Could not remove address.');
             }
           },
         },
@@ -179,26 +210,9 @@ export default function AddressScreen() {
         prev.map(a => ({ ...a, is_default: a.id === id })),
       );
     } catch (e) {
-      Alert.alert('Error', 'Could not update default address.');
+      alertActionFailed(e, "Couldn't change your default", 'Could not update default address.');
     }
   };
-
-  const Field = ({ label, value, onChange, placeholder, multiline, keyboardType, optional }) => (
-    <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}{optional ? <Text style={styles.optional}> (optional)</Text> : null}</Text>
-      <TextInput
-        style={[styles.input, multiline && styles.inputMulti]}
-        value={value}
-        onChangeText={onChange}
-        placeholder={placeholder}
-        placeholderTextColor="#4b5563"
-        keyboardType={keyboardType || 'default'}
-        multiline={multiline}
-        returnKeyType={multiline ? 'default' : 'next'}
-        autoCapitalize="words"
-      />
-    </View>
-  );
 
   if (loading) {
     return (
@@ -211,7 +225,7 @@ export default function AddressScreen() {
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Ionicons name="chevron-back" size={24} color="#fff" />
         </TouchableOpacity>
@@ -226,7 +240,18 @@ export default function AddressScreen() {
         contentContainerStyle={styles.listContent}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#f59e0b" />}
       >
-        {addresses.length === 0 ? (
+        {loadFailed && addresses.length > 0 ? (
+          <LoadErrorNotice onRetry={onRefresh} testID="addresses-notice" />
+        ) : null}
+        {loadFailed && addresses.length === 0 ? (
+          <LoadErrorState
+            dark
+            title="Couldn’t load your addresses"
+            onRetry={onRefresh}
+            retrying={refreshing}
+            testID="addresses-error"
+          />
+        ) : addresses.length === 0 ? (
           <View style={styles.emptyWrap}>
             <Ionicons name="location-outline" size={56} color="#374151" />
             <Text style={styles.emptyTitle}>No saved addresses</Text>

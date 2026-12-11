@@ -19,6 +19,10 @@ import { useDriver } from '../../context/DriverContext';
 import driverApi, { BASE_URL } from '../../services/api';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
+import { LoadErrorNotice } from '../../components/LoadError';
+import { alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
@@ -155,18 +159,52 @@ export default function DriverDashboard() {
   const [otpValue, setOtpValue]           = useState('');
   const [sosSending, setSosSending]       = useState(false);
   const [sosSent, setSosSent]             = useState(false);
+  // G1: a failed load shows a small notice (everything already on screen
+  // stays), never an alert, and is retried once on return to the screen/app.
+  const [loadFailed, setLoadFailed]           = useState(false);
+  const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
+  const insets = useSafeAreaInsets();
+  // A reload's active-order answer is applied only while it is still valid
+  // (CodeRabbit on #122): it is the newest reload (an older, slower retry
+  // can't overwrite a newer answer), no order action (accept, status, photo,
+  // cash) happened while it was in flight (it can't clear an order just
+  // accepted), and the same driver is still signed in on this open screen
+  // (an answer for one driver can never be written in after sign-out and
+  // shown to the next driver on this phone).
+  const orderActionGenRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const driverIdRef = useRef(driver?.id ?? null);
+  driverIdRef.current = driver?.id ?? null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const setActiveOrderFromAction = async (order) => {
+    orderActionGenRef.current += 1;
+    await setActiveOrder(order);
+  };
 
   const toNumber = (value, fallback = 0) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
 
-  const fetchAvailableOrders = useCallback(async () => {
+  // isCurrent (optional, from loadAll): writes only while that reload is
+  // still the newest. Other callers (socket, refresh icon, whose onPress
+  // passes an event) always write.
+  const fetchAvailableOrders = useCallback(async (isCurrent) => {
+    const current = typeof isCurrent === 'function' ? isCurrent : () => true;
     try {
       const data = await driverApi.orders.getAvailable();
+      if (!current()) return;
       setAvailableOrders((data.orders || []).slice(0, 50));
-    } catch (_e) {}
+      setAvailableFailed(false);
+    } catch (e) {
+      if (!current()) return;
+      if (e?.message !== 'SESSION_EXPIRED') setAvailableFailed(true);
+    }
   }, []);
 
   // ── Socket ──────────────────────────────────────────────────────────────
@@ -206,6 +244,18 @@ export default function DriverDashboard() {
 
   // ── Data loading ────────────────────────────────────────────────────────
   const loadAll = useCallback(async () => {
+    loadSeqRef.current += 1;
+    const started = {
+      seq: loadSeqRef.current,
+      actionGen: orderActionGenRef.current,
+      driverId: driverIdRef.current,
+    };
+    const stillValid = () =>
+      mountedRef.current
+      && started.seq === loadSeqRef.current
+      && started.actionGen === orderActionGenRef.current
+      && started.driverId !== null
+      && started.driverId === driverIdRef.current;
     try {
       // Step 1 (#102), founder decision 6: driver plans are free, so the
       // dashboard no longer loads or shows a plan.
@@ -215,16 +265,18 @@ export default function DriverDashboard() {
         driverApi.trustedDrivers.getRequests(),
       ]);
 
+      // A newer reload has started (or the screen closed): it owns the
+      // screen's state, including the failure notice and its retry. Checked
+      // again after every wait below.
+      const owns = () => started.seq === loadSeqRef.current && mountedRef.current;
+      if (!owns()) return;
+
       if (earningsRes.status === 'fulfilled') {
         setEarnings({
           total:  earningsRes.value.totalEarnings || '0.00',
           orders: earningsRes.value.orders        || [],
           wallet: earningsRes.value.wallet        || { wallet_balance: '0.00', pending_balance: '0.00' },
         });
-      }
-
-      if (activeOrderRes.status === 'fulfilled') {
-        await setActiveOrder(activeOrderRes.value.order || null);
       }
 
       // MEDIUM-fix: previously trustRequests only ever came from the live
@@ -243,7 +295,17 @@ export default function DriverDashboard() {
         })));
       }
 
-      await fetchAvailableOrders();
+      setLoadFailed([earningsRes, activeOrderRes, trustRequestsRes].some(
+        r => r.status === 'rejected' && r.reason?.message !== 'SESSION_EXPIRED',
+      ));
+
+      if (activeOrderRes.status === 'fulfilled' && stillValid()) {
+        await setActiveOrder(activeOrderRes.value.order || null);
+      }
+
+      if (!owns()) return;
+
+      await fetchAvailableOrders(owns);
     } catch (e) {
       console.warn('Load failed:', e.message);
     } finally {
@@ -252,6 +314,7 @@ export default function DriverDashboard() {
   }, [fetchAvailableOrders]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
+  useRetryOnReturn(loadAll, loadFailed || availableFailed);
 
   // Package protection — the driver's own reference/dispute protection for
   // the photos they've already submitted on this order. Signed URLs are
@@ -294,7 +357,7 @@ export default function DriverDashboard() {
         else socketRef.current.emit('leave_driver_pool');
       }
     } catch (e) {
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't change your status");
     } finally {
       setTogglingOnline(false);
     }
@@ -305,7 +368,7 @@ export default function DriverDashboard() {
     try {
       const data = await driverApi.orders.accept(orderId);
       analytics.orderAccepted(orderId);
-      await setActiveOrder(data.order);
+      await setActiveOrderFromAction(data.order);
       setAvailableOrders(prev => prev.filter(o => o.id !== orderId));
       Alert.alert('Order Accepted!', `Collect from:\n${data.order.pickup_address}`);
     } catch (e) {
@@ -314,8 +377,11 @@ export default function DriverDashboard() {
       // refresh, so a driver could tap Accept on an already-taken order
       // repeatedly and get the same accurate-but-unhelpful error each time.
       setAvailableOrders(prev => prev.filter(o => o.id !== orderId));
-      Alert.alert('Failed', e.message);
-      fetchAvailableOrders();
+      alertActionFailed(e, "Couldn't accept the order");
+      // No answer can still mean it was accepted: reload everything so an
+      // order that is now this driver's shows up as the active order.
+      if (isConnectionError(e)) loadAll();
+      else fetchAvailableOrders();
     }
   };
 
@@ -335,15 +401,15 @@ export default function DriverDashboard() {
       await driverApi.orders.updateStatus(activeOrder.id, nextStatus);
       if (nextStatus === 'completed') {
         analytics.orderCompletedByDriver(activeOrder.id);
-        await setActiveOrder(null);
+        await setActiveOrderFromAction(null);
         setSosSent(false);
         await loadAll();
         Alert.alert('Delivery Complete!', 'Great work! Ready for the next one.');
       } else {
-        await setActiveOrder({ ...activeOrder, status: nextStatus });
+        await setActiveOrderFromAction({ ...activeOrder, status: nextStatus });
       }
     } catch (e) {
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't update the order");
     }
   };
 
@@ -388,9 +454,9 @@ export default function DriverDashboard() {
       const data = await submit(activeOrder.id, formData);
       if (type === 'pickup') analytics.pickupConfirmed(activeOrder.id);
       else analytics.dropoffConfirmed(activeOrder.id);
-      await setActiveOrder({ ...activeOrder, status: data.status });
+      await setActiveOrderFromAction({ ...activeOrder, status: data.status });
     } catch (e) {
-      Alert.alert('Upload failed', e.message || 'Could not submit the photo. Please try again.');
+      alertActionFailed(e, 'Upload failed', 'Could not submit the photo. Please try again.');
     } finally {
       setPhotoUploading(false);
     }
@@ -435,9 +501,11 @@ export default function DriverDashboard() {
       setSosSent(true);
       Alert.alert('Help is on the way', 'Flash support has been notified with your order and location.');
     } catch (e) {
+      // Always shown (never suppressed): this is the SOS button.
       Alert.alert(
         'Could not reach support',
-        'If you are in immediate danger, please call emergency services directly. ' + (e.message || ''),
+        'If you are in immediate danger, please call emergency services directly. '
+          + (isConnectionError(e) ? CONNECTION_MESSAGE : (e.message || '')),
       );
     } finally {
       setSosSending(false);
@@ -452,7 +520,7 @@ export default function DriverDashboard() {
       setOtpRequested(true);
       Alert.alert('OTP Sent', 'The customer has been sent a confirmation code.');
     } catch (e) {
-      Alert.alert('Error', e.message || 'Could not send OTP.');
+      alertActionFailed(e, "Couldn't send the code", 'Could not send OTP.');
     } finally {
       setOtpLoading(false);
     }
@@ -466,14 +534,14 @@ export default function DriverDashboard() {
     setOtpLoading(true);
     try {
       await driverApi.payments.confirmCash(activeOrder.id, otpValue.trim());
-      await setActiveOrder(null);
+      await setActiveOrderFromAction(null);
       setOtpRequested(false);
       setOtpValue('');
       setSosSent(false);
       await loadAll();
       Alert.alert('Payment Confirmed!', 'Cash collected. Delivery complete.');
     } catch (e) {
-      Alert.alert('Error', e.message || 'Could not confirm cash.');
+      alertActionFailed(e, "Couldn't confirm", 'Could not confirm cash.');
     } finally {
       setOtpLoading(false);
     }
@@ -493,7 +561,7 @@ export default function DriverDashboard() {
     // startup response can't overwrite something the driver did meanwhile.
     return (
       <View style={styles.container} testID="dashboard-loading">
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
           <View>
             <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
             <Skeleton width={110} height={16} radius={6} style={{ marginTop: 2 }} />
@@ -553,9 +621,12 @@ export default function DriverDashboard() {
       style={styles.container}
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#f59e0b" />}
+      // G3: keeps the delivery-code field above the number pad.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
     >
       {/* ── HEADER ── */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
         <View>
           <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
           <Text style={styles.subGreeting}>
@@ -574,6 +645,10 @@ export default function DriverDashboard() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {loadFailed || availableFailed ? (
+        <LoadErrorNotice onRetry={onRefresh} testID="dashboard-notice" />
+      ) : null}
 
       {/* ── ONLINE TOGGLE ── */}
       <View style={[styles.card, isOnline && styles.cardOnline]}>

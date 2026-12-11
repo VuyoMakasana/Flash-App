@@ -17,6 +17,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useDriver } from '../../context/DriverContext';
 import driverApi from '../../services/api';
+import { alertActionFailed } from '../../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function DriverSettings() {
   const { logout } = useDriver();
@@ -26,6 +28,7 @@ export default function DriverSettings() {
   const [pushEarnings,  setPushEarnings]  = useState(true);
   const [pushAlerts,    setPushAlerts]    = useState(true);
   const [deleting,      setDeleting]      = useState(false);
+  const insets = useSafeAreaInsets();
 
   const handleDeleteAccount = () => {
     Alert.alert(
@@ -42,7 +45,7 @@ export default function DriverSettings() {
               await driverApi.driver.deleteAccount();
               await logout();
             } catch (e) {
-              Alert.alert('Error', e.message || 'Could not delete account. Contact support@flashdelivery.co.za');
+              alertActionFailed(e, "Couldn't delete account", 'Could not delete account. Contact support@flashdelivery.co.za');
             } finally {
               setDeleting(false);
             }
@@ -70,7 +73,7 @@ export default function DriverSettings() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="chevron-back" size={24} color="#fff" />
         </TouchableOpacity>

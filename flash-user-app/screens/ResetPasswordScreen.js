@@ -7,8 +7,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function ResetPasswordScreen({ navigation, route }) {
+  // G3: keeps the top of the form clear of the notch when it scrolls
+  // (Larger Text / small iPhones).
+  const insets = useSafeAreaInsets();
   // Token comes from deep link query param or manual paste
   const [token, setToken]           = useState(route?.params?.token || '');
   const [newPassword, setNewPassword] = useState('');
@@ -35,7 +40,7 @@ export default function ResetPasswordScreen({ navigation, route }) {
       await api.auth.resetPassword(token.trim(), newPassword);
       setDone(true);
     } catch (err) {
-      Alert.alert('Reset Failed', err.message || 'Invalid or expired link. Request a new one.');
+      alertActionFailed(err, 'Reset Failed', 'Invalid or expired link. Request a new one.');
     } finally {
       setLoading(false);
     }
@@ -60,7 +65,7 @@ export default function ResetPasswordScreen({ navigation, route }) {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]} keyboardShouldPersistTaps="handled">
         <View style={styles.card}>
           <View style={styles.iconCircle}>
             <Ionicons name="lock-closed-outline" size={36} color="#fff" />

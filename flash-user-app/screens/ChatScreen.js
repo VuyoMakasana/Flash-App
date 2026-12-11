@@ -6,10 +6,26 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRoute } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { io } from 'socket.io-client';
 import { BASE_URL, getToken } from '../services/api';
 import api from '../services/api';
 import { useFlash } from '../context/FlashContext';
+import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
+import { LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
+
+// The stack header's height on iOS: 44 pt plus the status bar / notch.
+const IOS_STACK_HEADER = 44;
+
+// Keeps messages that arrived live (socket) while a history load was in
+// flight, without duplicates, oldest first.
+function mergeMessages(current, fromServer) {
+  const byId = new Map();
+  [...fromServer, ...current.filter(m => !m.pending)].forEach(m => { if (m && m.id) byId.set(m.id, m); });
+  const merged = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  return [...merged, ...current.filter(m => m.pending)];
+}
 
 export default function ChatScreen() {
   const route          = useRoute();
@@ -23,8 +39,27 @@ export default function ChatScreen() {
   const [connected, setConnected] = useState(false);
   const [closed,    setClosed]    = useState(false);
   const [blocked,   setBlocked]   = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const listRef                   = useRef(null);
   const socketRef                 = useRef(null);
+  const insets                    = useSafeAreaInsets();
+
+  // G1: a failed history load keeps the chat usable (live messages still
+  // arrive) and shows a small notice with Try again, never an alert.
+  const loadHistory = useCallback(async () => {
+    if (!orderId) return;
+    try {
+      const data = await api.messages.getMessages(orderId);
+      setMessages(prev => mergeMessages(prev, data.messages || []));
+      setClosed(!!data.closed);
+      setBlocked(!!data.blocked);
+      setHistoryFailed(false);
+    } catch (e) {
+      if (e.message !== 'SESSION_EXPIRED') setHistoryFailed(true);
+    }
+  }, [orderId]);
+
+  useRetryOnReturn(loadHistory, historyFailed);
 
   // ── Load history + connect socket ─────────────────────────────────────────
   useEffect(() => {
@@ -32,16 +67,8 @@ export default function ChatScreen() {
 
     const init = async () => {
       // 1. Load message history
-      try {
-        const data = await api.messages.getMessages(orderId);
-        setMessages(data.messages || []);
-        setClosed(!!data.closed);
-        setBlocked(!!data.blocked);
-      } catch (e) {
-        Alert.alert('Error', 'Could not load messages');
-      } finally {
-        setLoading(false);
-      }
+      await loadHistory();
+      setLoading(false);
 
       // 2. Connect Socket.io for real-time messages
       const token = await getToken();
@@ -77,7 +104,7 @@ export default function ChatScreen() {
         socketRef.current.disconnect();
       }
     };
-  }, [orderId]);
+  }, [orderId, loadHistory]);
 
   // ── Auto-scroll to latest ──────────────────────────────────────────────────
   useEffect(() => {
@@ -117,9 +144,11 @@ export default function ChatScreen() {
         setBlocked(true);
       } else if (e.message?.includes('conversation has closed')) {
         setClosed(true);
-        Alert.alert('Conversation Closed', e.message);
+        alertOnce('Conversation Closed', e.message);
       } else {
-        Alert.alert('Failed', 'Message not sent. Please try again.');
+        if (e.message !== 'SESSION_EXPIRED') {
+          alertOnce('Message not sent', isConnectionError(e) ? CONNECTION_MESSAGE : 'Please try again.');
+        }
         setInput(text); // restore input
       }
     } finally {
@@ -142,7 +171,7 @@ export default function ChatScreen() {
       await api.messages.reportUser(orderId, reason);
       Alert.alert('Report submitted', 'Thanks for letting us know — our team will review this.');
     } catch (e) {
-      Alert.alert('Could not submit report', e.message || 'Please try again.');
+      alertActionFailed(e, 'Could not submit report', 'Please try again.');
     }
   };
 
@@ -172,7 +201,7 @@ export default function ChatScreen() {
               setBlocked(true);
               Alert.alert('Driver blocked', "Messaging with this driver has stopped, and you won't be matched with them again.");
             } catch (e) {
-              Alert.alert('Could not block driver', e.message || 'Please try again.');
+              alertActionFailed(e, 'Could not block driver', 'Please try again.');
             }
           },
         },
@@ -224,7 +253,7 @@ export default function ChatScreen() {
     <KeyboardAvoidingView
       style={s.container}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={90}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + IOS_STACK_HEADER : 90}
     >
       {/* Header info */}
       <View style={s.header}>
@@ -236,6 +265,14 @@ export default function ChatScreen() {
           <Ionicons name="ellipsis-horizontal" size={18} color="#6b7280" />
         </Pressable>
       </View>
+
+      {historyFailed ? (
+        <LoadErrorNotice
+          message="Couldn’t load earlier messages."
+          onRetry={loadHistory}
+          testID="chat-history-notice"
+        />
+      ) : null}
 
       {/* Messages list */}
       {messages.length === 0 ? (

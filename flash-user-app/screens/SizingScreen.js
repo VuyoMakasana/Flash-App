@@ -1,11 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   TextInput, Alert, ActivityIndicator, KeyboardAvoidingView,
   Platform, Modal, Pressable,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
+
+// The stack header's height on iOS: 44 pt plus the status bar / notch.
+const IOS_STACK_HEADER = 44;
 
 // Measurement fields config
 const FIELDS = [
@@ -26,6 +33,10 @@ export default function SizingScreen({ navigation }) {
   const [saving, setSaving]       = useState(false);
   const [guide, setGuide]         = useState(null);
   const [guideModal, setGuideModal] = useState(null); // { key, data }
+  // G1: the form stays usable when the saved profile couldn't load, with a
+  // notice so nobody thinks their measurements were lost.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const [form, setForm] = useState({
     height_cm: '', weight_kg: '', chest_cm: '', waist_cm: '',
@@ -33,6 +44,14 @@ export default function SizingScreen({ navigation }) {
     reference_brand_1: '', reference_size_1: '',
     reference_brand_2: '', reference_size_2: '',
   });
+
+  // Fields the customer has typed in. A (re)load fills only the others, so a
+  // retry after a failed load never replaces what they entered.
+  const editedRef = useRef(new Set());
+  const editField = (key, value) => {
+    editedRef.current.add(key);
+    setForm(prev => ({ ...prev, [key]: value }));
+  };
 
   const load = useCallback(async () => {
     try {
@@ -43,7 +62,7 @@ export default function SizingScreen({ navigation }) {
       if (profileRes.profile) {
         const p = profileRes.profile;
         setProfile(p);
-        setForm({
+        const saved = {
           height_cm:       p.height_cm   ? String(p.height_cm)   : '',
           weight_kg:       p.weight_kg   ? String(p.weight_kg)   : '',
           chest_cm:        p.chest_cm    ? String(p.chest_cm)    : '',
@@ -55,17 +74,24 @@ export default function SizingScreen({ navigation }) {
           reference_size_1:  p.reference_size_1  || '',
           reference_brand_2: p.reference_brand_2 || '',
           reference_size_2:  p.reference_size_2  || '',
+        };
+        setForm(prev => {
+          const next = { ...saved };
+          editedRef.current.forEach(key => { next[key] = prev[key]; });
+          return next;
         });
       }
       if (guideRes.guide) setGuide(guideRes.guide);
+      setLoadFailed(false);
     } catch (e) {
-      console.warn('[Sizing]', e.message);
+      if (e.message !== 'SESSION_EXPIRED') setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useRetryOnReturn(load, loadFailed);
 
   const handleSave = async () => {
     const hasAny = Object.values(form).some(v => v.trim?.() !== '');
@@ -92,8 +118,7 @@ export default function SizingScreen({ navigation }) {
       setProfile(res.profile);
       Alert.alert('Saved!', 'Your measurements are saved. Flash will recommend your size on every product.');
     } catch (e) {
-      if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      alertActionFailed(e, "Couldn't save your measurements");
     } finally {
       setSaving(false);
     }
@@ -104,8 +129,15 @@ export default function SizingScreen({ navigation }) {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView style={s.container} contentContainerStyle={s.content}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + IOS_STACK_HEADER : 0}
+    >
+      {loadFailed ? (
+        <LoadErrorNotice message="Couldn’t load your saved measurements." onRetry={load} testID="sizing-notice" />
+      ) : null}
+      <ScrollView style={s.container} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
 
         {/* Banner */}
         <View style={s.banner}>
@@ -143,7 +175,7 @@ export default function SizingScreen({ navigation }) {
                 placeholder={f.placeholder}
                 placeholderTextColor="#9ca3af"
                 value={form[f.key]}
-                onChangeText={t => setForm(p => ({ ...p, [f.key]: t }))}
+                onChangeText={t => editField(f.key, t)}
                 keyboardType="decimal-pad"
               />
             </View>
@@ -176,13 +208,13 @@ export default function SizingScreen({ navigation }) {
             <Text style={s.fieldLabel}>Brand 1</Text>
             <TextInput style={s.input} placeholder="e.g. Nike" placeholderTextColor="#9ca3af"
               value={form.reference_brand_1}
-              onChangeText={t => setForm(p => ({ ...p, reference_brand_1: t }))} />
+              onChangeText={t => editField('reference_brand_1', t)} />
           </View>
           <View style={[s.fieldWrap, { flex: 1 }]}>
             <Text style={s.fieldLabel}>Size</Text>
             <TextInput style={s.input} placeholder="e.g. M" placeholderTextColor="#9ca3af"
               value={form.reference_size_1} autoCapitalize="characters"
-              onChangeText={t => setForm(p => ({ ...p, reference_size_1: t }))} />
+              onChangeText={t => editField('reference_size_1', t)} />
           </View>
         </View>
         <View style={s.row}>
@@ -190,13 +222,13 @@ export default function SizingScreen({ navigation }) {
             <Text style={s.fieldLabel}>Brand 2</Text>
             <TextInput style={s.input} placeholder="e.g. Zara" placeholderTextColor="#9ca3af"
               value={form.reference_brand_2}
-              onChangeText={t => setForm(p => ({ ...p, reference_brand_2: t }))} />
+              onChangeText={t => editField('reference_brand_2', t)} />
           </View>
           <View style={[s.fieldWrap, { flex: 1 }]}>
             <Text style={s.fieldLabel}>Size</Text>
             <TextInput style={s.input} placeholder="e.g. L" placeholderTextColor="#9ca3af"
               value={form.reference_size_2} autoCapitalize="characters"
-              onChangeText={t => setForm(p => ({ ...p, reference_size_2: t }))} />
+              onChangeText={t => editField('reference_size_2', t)} />
           </View>
         </View>
 

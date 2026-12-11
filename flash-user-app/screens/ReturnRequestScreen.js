@@ -8,6 +8,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
+import { alertActionFailed, friendlyMessage } from '../services/networkError';
 import {
   RETURN_TYPE_LABELS, RESOLUTION_LABELS, selectedSubtotal, quoteReturn,
 } from '../services/returnQuote';
@@ -64,7 +65,7 @@ export default function ReturnRequestScreen() {
       setOptions(await api.returns.getOptions(order.id));
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      setLoadError(e.message || 'Could not load the return options.');
+      setLoadError(friendlyMessage(e, 'Could not load the return options.'));
     }
   }, [order?.id]);
   useEffect(() => { load(); }, [load]);
@@ -131,7 +132,7 @@ export default function ReturnRequestScreen() {
       const picked = result.assets.slice(0, remaining).map((a) => ({ uri: a.uri, mimeType: a.mimeType, file: a.file }));
       setPhotos((prev) => [...prev, ...picked].slice(0, maxPhotos));
     } catch (e) {
-      Alert.alert('Could not add the photo', e.message || 'Please try again.');
+      alertActionFailed(e, 'Could not add the photo', 'Please try again.');
     }
   };
   const removePhoto = (uri) => setPhotos((prev) => prev.filter((p) => p.uri !== uri));
@@ -189,7 +190,7 @@ export default function ReturnRequestScreen() {
       );
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Could not request the return', e.message || 'Please try again.');
+      alertActionFailed(e, 'Could not request the return', 'Please try again.');
     } finally {
       setSubmitting(false);
     }

@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
+import { alertActionFailed } from '../services/networkError';
 
 export default function ProfileScreen() {
   const navigation = useNavigation();
@@ -25,7 +26,7 @@ export default function ProfileScreen() {
       setEditing(false);
       Alert.alert('Saved', 'Profile updated successfully.');
     } catch (e) {
-      Alert.alert('Error', 'Could not save profile.');
+      alertActionFailed(e, "Couldn't save your profile", 'Could not save profile.');
     } finally {
       setSaving(false);
     }
@@ -39,7 +40,13 @@ export default function ProfileScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      // G3: keeps the field being edited above the keyboard.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+    >
       {/* Avatar */}
       <View style={styles.avatarSection}>
         <View style={styles.avatar}>

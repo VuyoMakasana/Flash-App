@@ -14,7 +14,7 @@ import api, { setSessionExpiredHandler } from './services/api';
 // guard directly below) — analytics.js's own client-null guard means this
 // is a safe no-op until EXPO_PUBLIC_POSTHOG_API_KEY has a real value.
 import './services/analytics';
-import { View, ActivityIndicator, AppState } from 'react-native';
+import { View, ActivityIndicator, AppState, StyleSheet } from 'react-native';
 import RatingGateModal from './components/RatingGateModal';
 
 import * as Sentry from '@sentry/react-native';
@@ -187,7 +187,9 @@ function ProfileStack() {
 function AuthStack() {
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="Splash"   component={SplashScreen} />
+      {/* G7: the animated splash is no longer a route here. It runs once on
+          every cold start for everyone (<StartupSplash> below), so a
+          signed-out customer would otherwise see it twice. */}
       <Stack.Screen name="Login"    component={LoginScreen} />
       <Stack.Screen name="SignUp"   component={SignUpScreen} />
       {/* Password reset — accessible from Login screen */}
@@ -328,6 +330,22 @@ function AppNavigator() {
   );
 }
 
+// G7: the animated FLASH splash on every cold start, for everyone. It sits
+// above the app while FlashContext restores the session behind it, and
+// cross-fades away once its intro has played AND the session is ready (or
+// after 5 s at most, see SplashScreen.MAX_SPLASH_MS). Mounted once per app
+// launch, never again until the next cold start.
+export function StartupSplash() {
+  const { loading } = useFlash();
+  const [done, setDone] = React.useState(false);
+  if (done) return null;
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <SplashScreen ready={!loading} onFinish={() => setDone(true)} />
+    </View>
+  );
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -335,6 +353,7 @@ export default function App() {
         <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }} edges={['bottom']}>
           <AppNavigator />
         </SafeAreaView>
+        <StartupSplash />
       </FlashProvider>
     </SafeAreaProvider>
   );

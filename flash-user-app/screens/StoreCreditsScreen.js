@@ -3,41 +3,67 @@
 // Previously there was no screen to view the credit balance — users who missed
 // the socket notification had no way to find out they had credits.
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import api from '../services/api';
+import { LoadErrorState } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 export default function StoreCreditsScreen() {
   const navigation = useNavigation();
   const [credits, setCredits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
+  // G1: a failed load used to look like "R0.00, no store credits yet".
+  // It now says it couldn't load, with Try again.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const data = await api.returns.getCredits();
-        const list = data.credits || [];
-        setCredits(list);
-        const available = list
-          .filter(c => !c.expires_at || new Date(c.expires_at) > new Date())
-          .reduce((sum, c) => sum + parseFloat(c.balance || 0), 0);
-        setTotal(available);
-      } catch (e) {
-        // silently fail — show empty state
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
+  const load = useCallback(async () => {
+    try {
+      const data = await api.returns.getCredits();
+      const list = data.credits || [];
+      setCredits(list);
+      const available = list
+        .filter(c => !c.expires_at || new Date(c.expires_at) > new Date())
+        .reduce((sum, c) => sum + parseFloat(c.balance || 0), 0);
+      setTotal(available);
+      setLoadFailed(false);
+    } catch (e) {
+      if (e.message !== 'SESSION_EXPIRED') setLoadFailed(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => { load(); }, [load]);
+  useRetryOnReturn(load, loadFailed);
+
+  const retry = useCallback(async () => {
+    setRetrying(true);
+    await load();
+    setRetrying(false);
+  }, [load]);
 
   if (loading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#0a0a0a" />
+      </View>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <View style={styles.container}>
+        <LoadErrorState
+          title="Couldn’t load your store credit"
+          onRetry={retry}
+          retrying={retrying}
+          testID="credits-error"
+        />
       </View>
     );
   }

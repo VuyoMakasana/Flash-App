@@ -58,9 +58,15 @@ async function fetchWithTimeout(url, options = {}) {
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
+    // G1: `code` is additive (messages unchanged), same as the customer
+    // app: 'TIMEOUT' or 'NETWORK' means the request never got an answer, so
+    // screens can show a calm "Couldn't connect" instead of the raw text.
     if (err.name === 'AbortError') {
-      throw new Error('Request timed out. Check your connection and try again.');
+      const timeoutErr = new Error('Request timed out. Check your connection and try again.');
+      timeoutErr.code = 'TIMEOUT';
+      throw timeoutErr;
     }
+    if (err && typeof err === 'object' && !err.code) err.code = 'NETWORK';
     throw err;
   } finally {
     clearTimeout(timer);

@@ -9,6 +9,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
 import analytics from '../services/analytics';
 import { isStockError, issuesFromError, issueSummary } from '../services/stockIssues';
 
@@ -236,7 +237,7 @@ export default function CheckoutScreen() {
         );
         return;
       }
-      Alert.alert('Order Failed', err.message || 'Could not place order. Check your connection.');
+      alertActionFailed(err, 'Order Failed', 'Could not place order. Check your connection.');
     } finally {
       setLoading(false);
     }
@@ -256,7 +257,13 @@ export default function CheckoutScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      // G3: keeps the address and note fields above the keyboard.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+    >
 
       {/* ── Delivery Mode Toggle ──────────────────────────────────────────── */}
       <View style={styles.card}>

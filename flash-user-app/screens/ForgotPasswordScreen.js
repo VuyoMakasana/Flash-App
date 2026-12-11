@@ -8,8 +8,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function ForgotPasswordScreen({ navigation }) {
+  // G3: keeps the top of the form clear of the notch when it scrolls
+  // (Larger Text / small iPhones).
+  const insets = useSafeAreaInsets();
   const [email, setEmail]   = useState('');
   const [loading, setLoading] = useState(false);
   const [sent, setSent]     = useState(false);
@@ -24,7 +29,7 @@ export default function ForgotPasswordScreen({ navigation }) {
       await api.auth.forgotPassword(email.trim().toLowerCase());
       setSent(true);
     } catch (err) {
-      Alert.alert('Error', err.message || 'Could not send reset email. Please try again.');
+      alertActionFailed(err, "Couldn't send the email", 'Could not send reset email. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -59,7 +64,7 @@ export default function ForgotPasswordScreen({ navigation }) {
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.container, { paddingTop: insets.top + 24 }]} keyboardShouldPersistTaps="handled">
         <View style={styles.card}>
           <View style={styles.iconCircle}>
             <Ionicons name="lock-open-outline" size={36} color="#fff" />

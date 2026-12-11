@@ -5,6 +5,9 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorState, LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SAVED CARDS — Paystack handles card saving automatically.
@@ -25,23 +28,27 @@ export default function SavedCardsScreen() {
   const [loading,    setLoading]    = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd,    setShowAdd]    = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
+  // G1: a failed load shows an in-screen state, never an alert.
   const loadCards = useCallback(async () => {
     try {
       const data = await api.payments.getSavedCards();
       setCards(data.cards || []);
+      setLoadFailed(false);
     } catch (e) {
       // H-8 FIX: session expiry is now handled centrally (see services/api.js
       // setSessionExpiredHandler) - showing the raw internal string here is
       // redundant and confusing on top of the redirect that already fires.
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { loadCards(); }, [loadCards]);
+  useRetryOnReturn(loadCards, loadFailed);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -58,7 +65,7 @@ export default function SavedCardsScreen() {
           try {
             await api.payments.removeCard(cardId);
             setCards(prev => prev.filter(c => c.id !== cardId));
-          } catch (e) { if (e.message !== 'SESSION_EXPIRED') Alert.alert('Error', e.message); }
+          } catch (e) { alertActionFailed(e, "Couldn't remove the card"); }
         },
       },
     ]);
@@ -68,10 +75,18 @@ export default function SavedCardsScreen() {
     try {
       await api.payments.setDefaultCard(cardId);
       setCards(prev => prev.map(c => ({ ...c, is_default: c.id === cardId })));
-    } catch (e) { if (e.message !== 'SESSION_EXPIRED') Alert.alert('Error', e.message); }
+    } catch (e) { alertActionFailed(e, "Couldn't change your default card"); }
   };
 
   if (loading) return <View style={s.center}><ActivityIndicator size="large" color="#0a0a0a" /></View>;
+
+  if (loadFailed && cards.length === 0) {
+    return (
+      <View style={s.container}>
+        <LoadErrorState title="Couldn’t load your cards" onRetry={onRefresh} retrying={refreshing} testID="cards-error" />
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -79,6 +94,7 @@ export default function SavedCardsScreen() {
       contentContainerStyle={s.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
     >
+      {loadFailed ? <LoadErrorNotice onRetry={onRefresh} testID="cards-notice" /> : null}
       {cards.length === 0 && !showAdd && (
         <View style={s.empty}>
           <Ionicons name="card-outline" size={44} color="#d1d5db" />

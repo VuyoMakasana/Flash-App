@@ -9,6 +9,9 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import { View, ActivityIndicator, Text, ScrollView } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
+import { MAX_SPLASH_MS } from '../components/AnimatedSplash';
+import StartupSplash from '../components/StartupSplash';
 import { DriverProvider, useDriver } from '../context/DriverContext';
 import { setSessionExpiredHandler } from '../services/api';
 // Its own module-scope init (mirrors the Sentry.init() guard below) runs
@@ -27,6 +30,16 @@ import '../tasks/backgroundLocationTask';
 // ────────────────────────────────────────────────────────────────────────────
 
 import * as Sentry from '@sentry/react-native';
+
+// G7: hold the native splash until the animated one (<StartupSplash> below)
+// is on screen, so the hand-over has no blank frame. expo-splash-screen
+// ~31.0.13 is in the 1.0.1 binary (it has been a dependency since the first
+// build). Safety net: hide it anyway shortly after the animated splash's own
+// maximum, in case that view never lays out (expo-router also hides it on an
+// uncaught error, and ErrorBoundary below hides it too).
+SplashScreen.preventAutoHideAsync().catch(() => {});
+const hideNativeSplash = () => { SplashScreen.hideAsync().catch(() => {}); };
+setTimeout(hideNativeSplash, MAX_SPLASH_MS + 1000);
 // CRITICAL FIX: Sentry.init() ran unguarded at module top-level — before any
 // component ever renders. Same risk class as the Google Sign-In crash found
 // earlier this engagement (a native module not present under Expo Go's
@@ -81,6 +94,8 @@ if (process.env.EXPO_PUBLIC_SENTRY_DSN) {
 // reinstalling/reopening the app. This makes any future crash of that class
 // visible and reportable instead of invisible.
 export function ErrorBoundary({ error, retry }) {
+  // G7: never leave the held native splash over this screen.
+  hideNativeSplash();
   if (process.env.EXPO_PUBLIC_SENTRY_DSN) {
     try { Sentry.captureException(error); } catch (_) {}
   }
@@ -214,10 +229,19 @@ function RootLayoutNav() {
   );
 }
 
+// G7: the animated splash on every cold start, above the app while the
+// session restores; it fades out once its intro has played AND loading is
+// done (or after MAX_SPLASH_MS), then unmounts for the rest of the session.
+function StartupSplashGate() {
+  const { loading } = useDriver();
+  return <StartupSplash ready={!loading} onFirstLayout={hideNativeSplash} />;
+}
+
 export default function RootLayout() {
   return (
     <DriverProvider>
       <RootLayoutNav />
+      <StartupSplashGate />
     </DriverProvider>
   );
 }

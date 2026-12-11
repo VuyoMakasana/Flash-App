@@ -11,6 +11,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import driverApi from '../../services/api';
+import { LoadErrorNotice } from '../../components/LoadError';
+import { alertActionFailed } from '../../services/networkError';
+import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function BankAccountScreen() {
   const router = useRouter();
@@ -26,6 +30,9 @@ export default function BankAccountScreen() {
   const [step, setStep] = useState('form'); // 'form' | 'verified' | 'done'
   const [bankSearch, setBankSearch] = useState('');
   const [showBankList, setShowBankList] = useState(false);
+  // G1: a failed load used to look like "no payout account yet".
+  const [loadFailed, setLoadFailed] = useState(false);
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     loadData();
@@ -41,12 +48,17 @@ export default function BankAccountScreen() {
       if (accountRes.status === 'fulfilled' && accountRes.value.account) {
         setExistingAccount(accountRes.value.account);
       }
-    } catch (e) {
-      Alert.alert('Error', 'Could not load bank data. Check your connection.');
+      setLoadFailed([bankRes, accountRes].some(
+        r => r.status === 'rejected' && r.reason?.message !== 'SESSION_EXPIRED',
+      ));
+    } catch (_e) {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   };
+
+  useRetryOnReturn(loadData, loadFailed);
 
   const handleVerify = async () => {
     if (!selectedBank) { Alert.alert('Select Bank', 'Please select your bank first.'); return; }
@@ -61,7 +73,7 @@ export default function BankAccountScreen() {
         Alert.alert('Not Found', 'Could not verify this account. Check the number and bank.');
       }
     } catch (e) {
-      Alert.alert('Verification Failed', e.message || 'Could not verify account.');
+      alertActionFailed(e, 'Verification Failed', 'Could not verify account.');
     } finally {
       setVerifying(false);
     }
@@ -77,7 +89,7 @@ export default function BankAccountScreen() {
       setExistingAccount({ account_name: verifiedName, bank_name: selectedBank.name, account_number: accountNumber });
       Alert.alert('Bank Account Saved', 'Your earnings will be paid to this account automatically.');
     } catch (e) {
-      Alert.alert('Save Failed', e.message || 'Could not save bank account.');
+      alertActionFailed(e, 'Save Failed', 'Could not save bank account.');
     } finally {
       setSaving(false);
     }
@@ -96,14 +108,24 @@ export default function BankAccountScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.header}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      // G3: keeps the account number and password fields above the keyboard.
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+    >
+      <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.back}>
           <Ionicons name="arrow-back" size={22} color="#fff" />
         </TouchableOpacity>
         <Text style={styles.title}>Payout Account</Text>
         <View style={{ width: 36 }} />
       </View>
+
+      {loadFailed ? (
+        <LoadErrorNotice onRetry={loadData} testID="bank-notice" />
+      ) : null}
 
       {existingAccount && (
         <View style={styles.existingCard}>

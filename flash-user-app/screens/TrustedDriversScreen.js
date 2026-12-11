@@ -5,25 +5,32 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../services/api';
+import { alertActionFailed } from '../services/networkError';
+import { LoadErrorState, LoadErrorNotice } from '../components/LoadError';
+import useRetryOnReturn from '../hooks/useRetryOnReturn';
 
 export default function TrustedDriversScreen({ navigation }) {
   const [trusted, setTrusted]     = useState([]);
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
+  // G1: a failed load shows an in-screen state, never an alert.
   const load = useCallback(async () => {
     try {
       const data = await api.trustedDrivers.getAll();
       setTrusted(data.trustedDrivers || []);
+      setLoadFailed(false);
     } catch (e) {
       if (e.message === 'SESSION_EXPIRED') return;
-      Alert.alert('Error', e.message);
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useRetryOnReturn(load, loadFailed);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -43,7 +50,7 @@ export default function TrustedDriversScreen({ navigation }) {
             try {
               await api.trustedDrivers.remove(driverId);
               setTrusted(prev => prev.filter(d => d.driver_id !== driverId));
-            } catch (e) { if (e.message !== 'SESSION_EXPIRED') Alert.alert('Error', e.message); }
+            } catch (e) { alertActionFailed(e, "Couldn't remove the driver"); }
           },
         },
       ]
@@ -64,7 +71,7 @@ export default function TrustedDriversScreen({ navigation }) {
 
       <View style={{ flex: 1 }}>
         <View style={s.nameRow}>
-          <Text style={s.name}>{d.name}</Text>
+          <Text style={s.name} numberOfLines={1}>{d.name}</Text>
           {d.driver_verification_status === 'approved' && (
             <View style={s.verifiedBadge}>
               <Ionicons name="checkmark-circle" size={12} color="#10b981" />
@@ -107,6 +114,17 @@ export default function TrustedDriversScreen({ navigation }) {
     return <View style={s.center}><ActivityIndicator size="large" color="#0a0a0a" /></View>;
   }
 
+  if (loadFailed && trusted.length === 0) {
+    return (
+      <LoadErrorState
+        title="Couldn’t load your trusted drivers"
+        onRetry={onRefresh}
+        retrying={refreshing}
+        testID="trusted-error"
+      />
+    );
+  }
+
   return (
     <FlatList
       data={trusted}
@@ -116,6 +134,7 @@ export default function TrustedDriversScreen({ navigation }) {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       ListHeaderComponent={
         <View style={s.header}>
+          {loadFailed ? <LoadErrorNotice onRetry={onRefresh} testID="trusted-notice" /> : null}
           <Text style={s.headerTitle}>My Trusted Drivers</Text>
           <Text style={s.headerSub}>
             These drivers have accepted your trust request. You can request them specifically at checkout.
@@ -147,7 +166,7 @@ const s = StyleSheet.create({
   avatarFallback: { width: 52, height: 52, borderRadius: 16, backgroundColor: '#f3f4f6', alignItems: 'center', justifyContent: 'center' },
   onlineDot:  { position: 'absolute', bottom: 2, right: 2, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: '#fff' },
   nameRow:  { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  name:     { fontWeight: '800', color: '#111827', fontSize: 15 },
+  name:     { fontWeight: '800', color: '#111827', fontSize: 15, flexShrink: 1 },
   verifiedBadge: { flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: '#ecfdf5', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 },
   verifiedBadgeText: { color: '#10b981', fontSize: 10, fontWeight: '700' },
   metaRow:  { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
