@@ -94,6 +94,15 @@ ALTER TABLE ONLY public.driver_locations
 ALTER TABLE ONLY public.driver_locations
     ADD CONSTRAINT driver_locations_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.driver_password_reset_tokens
+    ADD CONSTRAINT driver_password_reset_tokens_driver_id_fkey FOREIGN KEY (driver_id) REFERENCES public.drivers(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.driver_password_reset_tokens
+    ADD CONSTRAINT driver_password_reset_tokens_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.driver_password_reset_tokens
+    ADD CONSTRAINT driver_password_reset_tokens_token_hash_key UNIQUE (token_hash);
+
 ALTER TABLE ONLY public.driver_payout_requests
     ADD CONSTRAINT driver_payout_requests_driver_id_fkey FOREIGN KEY (driver_id) REFERENCES public.drivers(id) ON DELETE CASCADE;
 
@@ -580,6 +589,8 @@ ALTER TABLE public.driver_documents ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.driver_locations ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.driver_password_reset_tokens ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.driver_payout_requests ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.driver_payouts ENABLE ROW LEVEL SECURITY;
@@ -695,6 +706,8 @@ ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.webhook_events ENABLE ROW LEVEL SECURITY;
 
 COMMENT ON SCHEMA public IS 'standard public schema';
+
+CREATE INDEX driver_password_reset_tokens_driver_id_idx ON public.driver_password_reset_tokens USING btree (driver_id);
 
 CREATE INDEX idx_addresses_user ON public.addresses USING btree (user_id);
 
@@ -1085,6 +1098,16 @@ CREATE TABLE public.driver_locations (
     lat numeric(10,8) NOT NULL,
     lng numeric(11,8) NOT NULL,
     recorded_at timestamp without time zone DEFAULT now()
+);
+
+CREATE TABLE public.driver_password_reset_tokens (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    driver_id uuid NOT NULL,
+    token_hash text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT driver_password_reset_tokens_token_hash_check CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))
 );
 
 CREATE TABLE public.driver_payout_requests (

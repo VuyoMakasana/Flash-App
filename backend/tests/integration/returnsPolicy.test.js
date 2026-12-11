@@ -48,6 +48,7 @@ const V46 = 'v46_returns_policy.sql';
 // after v46 in order. A new migration adds one line here.
 const LATER = [
   { version: 'v47', file: 'v47_product_photos.sql' },
+  { version: 'v48', file: 'v48_driver_password_reset_tokens.sql' },
 ];
 const rollbackFile = (file) => path.join(__dirname, '..', '..', 'src', 'db', 'migrations', 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 // Store and a customer about 1 km apart: the collection fee is R90 (5 km rule).
