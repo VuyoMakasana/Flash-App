@@ -18,7 +18,7 @@ jest.setTimeout(30000);
 // The native animation driver is a stub under jest and never reports an
 // animation as finished, so each animation here "finishes" after its own
 // duration on the fake clock, and the intro sequence after INTRO_MS.
-const INTRO_MS = 2500;
+const INTRO_MS = 1250; // 400 + 300 + 250 + 300 ms
 const fakeAnimation = (ms) => ({
   start: (cb) => { setTimeout(() => cb && cb({ finished: true }), ms); },
   stop: jest.fn(),
@@ -54,7 +54,9 @@ test('not ready: the intro alone does not hide it; ready then hides it once', as
   expect(onFinish).not.toHaveBeenCalled();
 
   rerender(<AnimatedSplash ready onFinish={onFinish} />);
-  await advance(400);
+  await advance(299);
+  expect(onFinish).not.toHaveBeenCalled(); // mid cross-fade
+  await advance(1);
   expect(onFinish).toHaveBeenCalledTimes(1);
 
   await advance(10000);
@@ -70,7 +72,7 @@ test('ready at once: it still waits for the intro to finish', async () => {
   await advance(INTRO_MS - 500);
   expect(onFinish).not.toHaveBeenCalled();
 
-  await advance(500 + 400);
+  await advance(500 + 300); // intro end, then the 300 ms fade
   expect(onFinish).toHaveBeenCalledTimes(1);
 });
 
@@ -83,7 +85,7 @@ test('never ready: the hard maximum hides it, once', async () => {
   await advance(MAX_SPLASH_MS - 100);
   expect(onFinish).not.toHaveBeenCalled();
 
-  await advance(100 + 400);
+  await advance(100 + 300); // the maximum, then the 300 ms fade
   expect(onFinish).toHaveBeenCalledTimes(1);
 
   await advance(10000);
@@ -102,6 +104,25 @@ test('Reduce Motion: a still logo for a moment, then a short fade', async () => 
 
   await advance(400);
   expect(onFinish).toHaveBeenCalledTimes(1);
+});
+
+
+test('the intro is short: 400 ms logo, 300 ms bar, 250 ms tagline, 300 ms hold, no pulse; 300 ms fade', async () => {
+  reduceMotion(false);
+  const spring = jest.spyOn(Animated, 'spring');
+  const delay = jest.spyOn(Animated, 'delay');
+  render(<AnimatedSplash ready onFinish={jest.fn()} />);
+  await settle();
+
+  const introDurations = Animated.timing.mock.calls.map(([, config]) => config.duration);
+  expect(introDurations).toEqual([400, 400, 300, 250]);
+  expect(delay.mock.calls.map(([ms]) => ms)).toEqual([300]);
+  expect(spring).not.toHaveBeenCalled();
+
+  await advance(INTRO_MS);
+  const fade = Animated.timing.mock.calls[Animated.timing.mock.calls.length - 1][1];
+  expect(fade.toValue).toBe(0);
+  expect(fade.duration).toBe(300);
 });
 
 test('the native splash is released on the first layout only', async () => {
@@ -123,7 +144,7 @@ test('<StartupSplash> is gone after the fade and stays gone', async () => {
   expect(screen.getByTestId('startup-splash')).toBeTruthy();
 
   rerender(<StartupSplash ready />);
-  await advance(INTRO_MS + 400 + 100);
+  await advance(INTRO_MS + 300 + 100);
   expect(screen.queryByTestId('startup-splash')).toBeNull();
 
   rerender(<StartupSplash ready />);

@@ -6,7 +6,9 @@
  *   - "FLASH" wordmark fades in and scales up
  *   - Amber underline bar slides in
  *   - Tagline fades in below
- *   - Pulses once, then fades out — calls onFinish prop
+ *   - Short hold, then fades out — calls onFinish prop
+ *   - Launch-readiness: shortened to ~1.25 s before the fade (400 ms logo,
+ *     300 ms bar, 250 ms tagline, 300 ms hold; 300 ms fade), no pulse
  *   - Uses only React Native's built-in Animated API (no third-party deps)
  *
  * G7 (launch readiness): shown on EVERY cold start, for everyone, as an
@@ -17,7 +19,7 @@
  *     `ready` is true (the session has been restored), cross-fading into
  *     whatever is underneath (Home, the Terms gate or Login).
  *   - Hard maximum MAX_SPLASH_MS from mount: nobody can be stuck on the logo.
- *   - Reduce Motion: no scaling, sliding or pulsing; the finished logo is
+ *   - Reduce Motion: no scaling or sliding; the finished logo is
  *     shown still for a moment, then a short fade.
  *   - onFinish is called exactly once, after the fade.
  */
@@ -72,20 +74,14 @@ export default function SplashScreen({ ready = true, onFinish }) {
       intro = Animated.sequence([
         // 1. Logo fades in + scales up
         Animated.parallel([
-          Animated.timing(logoOpacity, { toValue: 1, duration: 500, useNativeDriver: true }),
-          Animated.spring(logoScale, { toValue: 1, tension: 120, friction: 8, useNativeDriver: true }),
+          Animated.timing(logoOpacity, { toValue: 1, duration: 400, useNativeDriver: true }),
+          Animated.timing(logoScale, { toValue: 1, duration: 400, useNativeDriver: true }),
         ]),
         // 2. Amber underline bar slides in from left
-        Animated.timing(barWidth, { toValue: 1, duration: 400, useNativeDriver: false }),
+        Animated.timing(barWidth, { toValue: 1, duration: 300, useNativeDriver: false }),
         // 3. Tagline fades in
-        Animated.timing(taglineOpacity, { toValue: 1, duration: 350, useNativeDriver: true }),
-        // 4. Hold
-        Animated.delay(600),
-        // 5. Pulse — scale up slightly
-        Animated.spring(logoScale, { toValue: 1.05, tension: 180, friction: 6, useNativeDriver: true }),
-        // 6. Pulse — scale back
-        Animated.spring(logoScale, { toValue: 1, tension: 180, friction: 6, useNativeDriver: true }),
-        // 7. Hold
+        Animated.timing(taglineOpacity, { toValue: 1, duration: 250, useNativeDriver: true }),
+        // 4. Short hold (about 1.25 s in all, then the fade)
         Animated.delay(300),
       ]);
       intro.start(() => { if (alive) setIntroDone(true); });
@@ -118,7 +114,7 @@ export default function SplashScreen({ ready = true, onFinish }) {
     exitingRef.current = true;
     Animated.timing(containerOpacity, {
       toValue: 0,
-      duration: reduceMotionRef.current ? 200 : 400,
+      duration: reduceMotionRef.current ? 200 : 300,
       useNativeDriver: true,
     }).start(() => {
       if (finishedRef.current) return;

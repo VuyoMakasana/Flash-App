@@ -19,7 +19,7 @@ jest.setTimeout(30000);
 // animation as finished. Like Skeleton.test.js, Animated is replaced here:
 // each animation "finishes" after its own duration on the fake clock, and
 // the intro sequence after INTRO_MS (about the real intro's length).
-const INTRO_MS = 2500;
+const INTRO_MS = 1250; // 400 + 300 + 250 + 300 ms
 const fakeAnimation = (ms) => ({
   start: (cb) => { setTimeout(() => cb && cb({ finished: true }), ms); },
   stop: jest.fn(),
@@ -63,7 +63,7 @@ test('not ready: the intro finishing alone does not hide it; ready then hides it
 
   rerender(<SplashScreen ready onFinish={onFinish} />);
   await settle();
-  await advance(399);
+  await advance(299);
   expect(onFinish).not.toHaveBeenCalled(); // mid cross-fade
   await advance(1);
   expect(onFinish).toHaveBeenCalledTimes(1);
@@ -81,7 +81,7 @@ test('ready at once: it still waits for the intro to finish', async () => {
   await advance(INTRO_MS - 500); // mid-intro
   expect(onFinish).not.toHaveBeenCalled();
 
-  await advance(500 + 400); // intro end, then the 400 ms fade
+  await advance(500 + 300); // intro end, then the 300 ms fade
   expect(onFinish).toHaveBeenCalledTimes(1);
 });
 
@@ -94,7 +94,7 @@ test('never ready: the hard maximum hides it, once', async () => {
   await advance(MAX_SPLASH_MS - 100);
   expect(onFinish).not.toHaveBeenCalled();
 
-  await advance(100 + 400); // the maximum, then the 400 ms fade
+  await advance(100 + 300); // the maximum, then the 300 ms fade
   expect(onFinish).toHaveBeenCalledTimes(1);
 
   await advance(10000);
@@ -113,6 +113,25 @@ test('Reduce Motion: a still logo for a moment, then a short fade', async () => 
 
   await advance(400); // past the 800 ms hold + 200 ms fade
   expect(onFinish).toHaveBeenCalledTimes(1);
+});
+
+
+test('the intro is short: 400 ms logo, 300 ms bar, 250 ms tagline, 300 ms hold, no pulse; 300 ms fade', async () => {
+  reduceMotion(false);
+  const spring = jest.spyOn(Animated, 'spring');
+  const delay = jest.spyOn(Animated, 'delay');
+  render(<SplashScreen ready onFinish={jest.fn()} />);
+  await settle();
+
+  const introDurations = Animated.timing.mock.calls.map(([, config]) => config.duration);
+  expect(introDurations).toEqual([400, 400, 300, 250]);
+  expect(delay.mock.calls.map(([ms]) => ms)).toEqual([300]);
+  expect(spring).not.toHaveBeenCalled();
+
+  await advance(INTRO_MS);
+  const fade = Animated.timing.mock.calls[Animated.timing.mock.calls.length - 1][1];
+  expect(fade.toValue).toBe(0);
+  expect(fade.duration).toBe(300);
 });
 
 test('signed-out customers see it once: it is not a route in AuthStack', () => {
