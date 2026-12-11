@@ -22,6 +22,7 @@ import Skeleton from '../../components/Skeleton';
 import { LoadErrorNotice } from '../../components/LoadError';
 import { alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
 import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import useLargeText from '../../hooks/useLargeText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
@@ -165,6 +166,8 @@ export default function DriverDashboard() {
   const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
   const insets = useSafeAreaInsets();
+  // G-A2: with very large text, rows that would squeeze wrap or stack.
+  const largeText = useLargeText();
   // A reload's active-order answer is applied only while it is still valid
   // (CodeRabbit on #122): it is the newest reload (an older, slower retry
   // can't overwrite a newer answer), no order action (accept, status, photo,
@@ -562,7 +565,7 @@ export default function DriverDashboard() {
     return (
       <View style={styles.container} testID="dashboard-loading">
         <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
-          <View>
+          <View style={styles.headerText}>
             <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
             <Skeleton width={110} height={16} radius={6} style={{ marginTop: 2 }} />
           </View>
@@ -627,7 +630,7 @@ export default function DriverDashboard() {
     >
       {/* ── HEADER ── */}
       <View style={[styles.header, { paddingTop: insets.top + 16 }]}>
-        <View>
+        <View style={styles.headerText}>
           <Text style={styles.greeting}>Hey, {driver?.name?.split(' ')[0]}</Text>
           <Text style={styles.subGreeting}>
             {isOnline ? 'You are online' : 'You are offline'}
@@ -720,7 +723,7 @@ export default function DriverDashboard() {
             </TouchableOpacity>
           </View>
           <View style={[styles.orderCard, styles.activeOrderCard]}>
-            <View style={styles.row}>
+            <View style={[styles.row, styles.rowWrap]}>
               <View style={[styles.statusBadge, { backgroundColor: STATUS_COLORS[activeOrder.status] || '#374151' }]}>
                 <Text style={styles.statusText}>{STATUS_LABELS[activeOrder.status] || activeOrder.status}</Text>
               </View>
@@ -756,8 +759,8 @@ export default function DriverDashboard() {
               <Text style={styles.addressText} numberOfLines={2}>{activeOrder.dropoff_address}</Text>
             </View>
 
-            <View style={styles.row}>
-              <Text style={styles.payoutText}>Earn: R{parseFloat(activeOrder.driver_payout || 0).toFixed(2)}</Text>
+            <View style={[styles.row, largeText && styles.rowWrap]}>
+              <Text style={[styles.payoutText, largeText && styles.fullLine]}>Earn: R{parseFloat(activeOrder.driver_payout || 0).toFixed(2)}</Text>
               {activeOrder.is_cash_delivery && (
                 <Text style={styles.cashNote}>Collect cash from customer</Text>
               )}
@@ -904,12 +907,12 @@ export default function DriverDashboard() {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Trust Requests</Text>
           {trustRequests.map((req, i) => (
-            <View key={i} style={[styles.alertCard, { borderColor: '#10b981' }]}>
+            <View key={i} style={[styles.alertCard, { borderColor: '#10b981' }, largeText && styles.rowWrap]}>
               <Ionicons name="person-add-outline" size={16} color="#10b981" />
               <Text style={[styles.alertText, { color: '#10b981', flex: 1 }]}>
                 A customer wants to add you as a trusted driver
               </Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={[styles.trustActions, largeText && styles.trustActionsLine]}>
                 <TouchableOpacity
                   style={{ backgroundColor: '#10b981', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }}
                   onPress={async () => {
@@ -963,8 +966,8 @@ export default function DriverDashboard() {
         ) : (
           availableOrders.map(order => (
             <View key={order.id} style={styles.orderCard}>
-              <View style={styles.row}>
-                <Text style={styles.orderNum}>{order.order_number}</Text>
+              <View style={[styles.row, largeText && styles.rowWrap]}>
+                <Text style={[styles.orderNum, largeText && styles.fullLine]}>{order.order_number}</Text>
                 {order.is_return_order && (
                   <View style={styles.returnBadge}>
                     <Ionicons name="return-down-back-outline" size={12} color="#fff" />
@@ -990,8 +993,8 @@ export default function DriverDashboard() {
                 <Ionicons name="location-outline" size={14} color="#f59e0b" />
                 <Text style={styles.addressText} numberOfLines={1}>{order.dropoff_address}</Text>
               </View>
-              <View style={styles.row}>
-                <Text style={styles.payoutText}>
+              <View style={[styles.row, largeText && styles.rowWrap]}>
+                <Text style={[styles.payoutText, largeText && styles.fullLine]}>
                   Earn R{toNumber(order.driver_payout, 0).toFixed(2)}
                 </Text>
                 <Text style={styles.itemCount}>
@@ -1036,23 +1039,28 @@ const styles = StyleSheet.create({
   container:          { flex: 1, backgroundColor: '#0a0a0a' },
   content:            { paddingBottom: 40 },
   header:             { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, paddingTop: 60 },
+  headerText:         { flex: 1, minWidth: 0, marginRight: 12 },
   greeting:           { color: '#fff', fontSize: 22, fontWeight: '700' },
   subGreeting:        { color: '#9ca3af', fontSize: 13, marginTop: 2 },
-  headerActions:      { flexDirection: 'row', gap: 8 },
+  headerActions:      { flexDirection: 'row', gap: 8, flexShrink: 0 },
   iconBtn:            { padding: 6 },
   card:               { margin: 16, marginTop: 0, backgroundColor: '#1a1a1a', borderRadius: 16, padding: 18 },
   cardOnline:         { borderColor: '#f59e0b', borderWidth: 1 },
   cardTitle:          { color: '#fff', fontSize: 16, fontWeight: '700' },
   cardSub:            { color: '#9ca3af', fontSize: 12, marginTop: 4 },
   row:                { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  // G-A2: badges wrap to a new line instead of running off the card; with
+  // very large text the order number / payout takes a whole line.
+  rowWrap:            { flexWrap: 'wrap' },
+  fullLine:           { flexGrow: 0, flexBasis: '100%' },
   statsRow:           { flexDirection: 'row', marginHorizontal: 16, gap: 10, marginBottom: 16 },
   statCard:           { flex: 1, backgroundColor: '#1a1a1a', borderRadius: 14, padding: 14, alignItems: 'center' },
   statAmount:         { color: '#f59e0b', fontSize: 18, fontWeight: '800' },
   statLabel:          { color: '#9ca3af', fontSize: 11, marginTop: 4 },
   section:            { marginHorizontal: 16, marginBottom: 16 },
   sectionHeader:      { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  sectionTitle:       { color: '#fff', fontSize: 16, fontWeight: '700' },
-  sosBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#dc2626', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20 },
+  sectionTitle:       { color: '#fff', fontSize: 16, fontWeight: '700', flexShrink: 1, marginRight: 12 },
+  sosBtn: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#dc2626', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20 },
   sosBtnSent: { backgroundColor: '#16a34a' },
   sosBtnText: { color: '#fff', fontWeight: '800', fontSize: 12 },
   orderCard:          { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 16, marginBottom: 12, gap: 10 },
@@ -1061,7 +1069,7 @@ const styles = StyleSheet.create({
   addressRow:         { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   addressText:        { color: '#9ca3af', fontSize: 13, flex: 1 },
   payoutText:         { color: '#f59e0b', fontWeight: '700', fontSize: 15, flex: 1 },
-  cashNote:           { color: '#6b7280', fontSize: 11 },
+  cashNote:           { color: '#6b7280', fontSize: 11, flexShrink: 1 },
   itemCount:          { color: '#6b7280', fontSize: 12 },
   statusBadge:        { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
   statusText:         { color: '#fff', fontSize: 12, fontWeight: '600' },
@@ -1073,7 +1081,7 @@ const styles = StyleSheet.create({
   actionRow:          { flexDirection: 'row', gap: 8, marginTop: 4 },
   navBtn:             { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#f59e0b', borderRadius: 12, padding: 14 },
   navBtnFlex:         { flex: 1 },
-  navBtnText:         { color: '#0a0a0a', fontWeight: '800', fontSize: 15 },
+  navBtnText:         { color: '#0a0a0a', fontWeight: '800', fontSize: 15, flexShrink: 1, textAlign: 'center' },
   messageBtn:         { width: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1a1a1a', borderRadius: 12, borderWidth: 1, borderColor: '#f59e0b' },
   acceptBtn:          { backgroundColor: '#f59e0b', borderRadius: 12, padding: 14, alignItems: 'center' },
   acceptBtnText:      { color: '#0a0a0a', fontWeight: '800', fontSize: 15 },
@@ -1082,6 +1090,9 @@ const styles = StyleSheet.create({
   busyText:           { color: '#6b7280', fontSize: 12, textAlign: 'center', paddingVertical: 8 },
   alertCard:          { backgroundColor: '#1c1a0a', borderRadius: 12, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8, borderColor: '#f59e0b', borderWidth: 1 },
   alertText:          { flex: 1, color: '#fcd34d', fontSize: 13 },
+  trustActions:       { flexDirection: 'row', gap: 8 },
+  // Under the message, lined up with it (icon 16 + gap 10).
+  trustActionsLine:   { flexBasis: '100%', paddingLeft: 26 },
   emptyCard:          { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 32, alignItems: 'center', gap: 10 },
   emptyText:          { color: '#9ca3af', fontSize: 14, fontWeight: '500' },
   emptySubText:       { color: '#4b5563', fontSize: 12 },

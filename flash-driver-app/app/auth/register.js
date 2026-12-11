@@ -205,7 +205,7 @@ const styles = StyleSheet.create({
   container: { flexGrow: 1, backgroundColor: '#0a0a0a', padding: 20, paddingTop: 60 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 24 },
   back: { padding: 4 },
-  headerTitle: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  headerTitle: { color: '#fff', fontSize: 18, fontWeight: '800', flexShrink: 1 },
   card: { backgroundColor: '#fff', borderRadius: 24, padding: 24, gap: 16, marginBottom: 32 },
   title: { fontSize: 20, fontWeight: '800', color: '#111827' },
   subtitle: { color: '#6b7280', marginTop: -8 },

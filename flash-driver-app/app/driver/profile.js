@@ -9,6 +9,7 @@ import analytics from '../../services/analytics';
 import { LoadErrorNotice } from '../../components/LoadError';
 import { alertActionFailed } from '../../services/networkError';
 import useRetryOnReturn from '../../hooks/useRetryOnReturn';
+import useLargeText from '../../hooks/useLargeText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const STATUS_INFO = {
@@ -34,6 +35,8 @@ export default function DriverProfileScreen() {
   // G1: a failed documents load used to look like "no documents".
   const [docsFailed, setDocsFailed] = useState(false);
   const insets = useSafeAreaInsets();
+  // G-A2: with very large text a document's status goes under its name.
+  const largeText = useLargeText();
 
   useEffect(() => {
     if (driver) {
@@ -168,14 +171,14 @@ export default function DriverProfileScreen() {
         {documents.length === 0
           ? <Text style={styles.noDocsText}>No documents uploaded yet</Text>
           : documents.map(doc => (
-            <View key={doc.document_type} style={styles.docRow}>
+            <View key={doc.document_type} style={[styles.docRow, largeText && styles.docRowWrap]}>
               <Ionicons
                 name={doc.verified ? 'checkmark-circle' : 'time-outline'}
                 size={16}
                 color={doc.verified ? '#16a34a' : '#f59e0b'}
               />
               <Text style={styles.docName}>{doc.document_type.replace(/_/g, ' ')}</Text>
-              <Text style={[styles.docStatus, { color: doc.verified ? '#16a34a' : '#f59e0b' }]}>
+              <Text style={[styles.docStatus, { color: doc.verified ? '#16a34a' : '#f59e0b' }, largeText && styles.docStatusLine]}>
                 {doc.verified ? 'Verified' : 'Pending'}
               </Text>
             </View>
@@ -191,7 +194,7 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 40 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 56, paddingBottom: 16 },
   back: { padding: 4 },
-  title: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  title: { color: '#fff', fontSize: 18, fontWeight: '800', flexShrink: 1, textAlign: 'center', marginHorizontal: 8 },
   logoutBtn: { padding: 4 },
   profileCard: { backgroundColor: '#1e293b', margin: 16, borderRadius: 20, padding: 20, alignItems: 'center', gap: 8 },
   avatar: { width: 72, height: 72, borderRadius: 24, backgroundColor: '#334155', alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
@@ -199,7 +202,7 @@ const styles = StyleSheet.create({
   driverEmail: { color: '#64748b' },
   statusBadge: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20, marginTop: 4 },
   statusText: { fontWeight: '700' },
-  statsRow: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 8 },
+  statsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 24, marginTop: 8 },
   stat: { alignItems: 'center' },
   statValue: { color: '#fff', fontSize: 20, fontWeight: '900' },
   statLabel: { color: '#64748b', fontSize: 12, fontWeight: '600' },
@@ -219,5 +222,8 @@ const styles = StyleSheet.create({
   docRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   docName: { flex: 1, color: '#cbd5e1', fontWeight: '600', textTransform: 'capitalize' },
   docStatus: { fontWeight: '700', fontSize: 12 },
+  docRowWrap: { flexWrap: 'wrap' },
+  // Under the name, lined up with it (icon 16 + gap 10).
+  docStatusLine: { flexBasis: '100%', paddingLeft: 26 },
   noDocsText: { color: '#64748b' },
 });

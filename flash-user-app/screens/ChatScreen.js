@@ -359,7 +359,7 @@ const s = StyleSheet.create({
   emptyText: { fontSize: 13, color: '#9ca3af' },
   inputBar:  { flexDirection: 'row', alignItems: 'flex-end', gap: 10, padding: 12, paddingHorizontal: 16, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#f3f4f6' },
   closedBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 16, backgroundColor: '#f9fafb', borderTopWidth: 1, borderTopColor: '#f3f4f6' },
-  closedText:{ fontSize: 13, color: '#9ca3af', fontWeight: '500' },
+  closedText:{ fontSize: 13, color: '#9ca3af', fontWeight: '500', flexShrink: 1, textAlign: 'center' },
   textInput: { flex: 1, maxHeight: 100, borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 22, paddingHorizontal: 16, paddingVertical: 10, fontSize: 15, color: '#111827', backgroundColor: '#f9fafb' },
   sendBtn:   { width: 44, height: 44, borderRadius: 22, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center' },
   sendBtnDisabled: { backgroundColor: '#d1d5db' },

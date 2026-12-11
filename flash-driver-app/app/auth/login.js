@@ -297,7 +297,7 @@ const styles = StyleSheet.create({
   appleBtn:         { width: '100%', height: 52, borderRadius: 14, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000' },
   dividerRow:       { flexDirection: 'row', alignItems: 'center', gap: 12 },
   divider:          { flex: 1, height: 1, backgroundColor: '#e5e7eb' },
-  dividerText:      { color: '#9ca3af', fontWeight: '600', fontSize: 12 },
+  dividerText:      { color: '#9ca3af', fontWeight: '600', fontSize: 12, flexShrink: 1, textAlign: 'center' },
   inputGroup:       { gap: 6 },
   label:            { fontWeight: '600', color: '#374151', fontSize: 14 },
   inputRow:         { flexDirection: 'row', alignItems: 'center', backgroundColor: '#f9fafb', borderRadius: 14, borderWidth: 1, borderColor: '#e5e7eb', paddingHorizontal: 12 },

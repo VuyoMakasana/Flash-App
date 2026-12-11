@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
   userEmail: { color: '#9ca3af' },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, gap: 14, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 8, elevation: 2 },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  cardTitle: { fontWeight: '800', fontSize: 16, color: '#111827', marginBottom: 2 },
+  cardTitle: { fontWeight: '800', fontSize: 16, color: '#111827', marginBottom: 2, flexShrink: 1, marginRight: 12 },
   fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   fieldContent: { flex: 1 },
   fieldLabel: { color: '#9ca3af', fontSize: 12, fontWeight: '600' },

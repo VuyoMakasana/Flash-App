@@ -345,7 +345,7 @@ export default function CheckoutScreen() {
              not renamed here; see backend/src/services/autoMatchService.js) ── */}
         {deliveryMode === 'fleet' && (
           <View style={styles.fleetCard}>
-            <View>
+            <View style={styles.fleetText}>
               <Text style={styles.fleetTitle}>Any Available Driver</Text>
               <Text style={styles.fleetCopy}>Auto-assigns the nearest available driver.</Text>
             </View>
@@ -535,12 +535,13 @@ const styles = StyleSheet.create({
   toggleText:       { fontWeight: '700', color: '#111827' },
   toggleTextActive: { color: '#fff' },
   fleetCard:        { backgroundColor: '#0a0a0a', padding: 16, borderRadius: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  fleetText:        { flex: 1, minWidth: 0, marginRight: 12 },
   fleetTitle:       { color: '#fff', fontWeight: '800', fontSize: 16 },
   fleetCopy:        { color: '#d1d5db', marginTop: 4, fontSize: 12 },
-  badge:            { backgroundColor: '#111827', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: '#374151' },
+  badge:            { backgroundColor: '#111827', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: '#374151', flexShrink: 0 },
   badgeText:        { color: '#fff', fontWeight: '700' },
   driverLoading:    { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 16 },
-  driverLoadingText:{ color: '#9ca3af', fontWeight: '600' },
+  driverLoadingText:{ color: '#9ca3af', fontWeight: '600', flexShrink: 1 },
   noDrivers:        { alignItems: 'center', gap: 8, paddingVertical: 20 },
   noDriversText:    { color: '#9ca3af', textAlign: 'center' },
   driverCard:       { width: 150, backgroundColor: '#f9fafb', borderRadius: 16, padding: 12, borderWidth: 1.5, borderColor: '#e5e7eb', gap: 4, position: 'relative' },
@@ -549,7 +550,7 @@ const styles = StyleSheet.create({
   driverImg:        { width: 48, height: 48, borderRadius: 12, backgroundColor: '#e5e7eb', marginBottom: 4 },
   driverImgPlaceholder: { alignItems: 'center', justifyContent: 'center' },
   driverNameRow:    { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  driverName:       { fontWeight: '800', color: '#111827', fontSize: 13 },
+  driverName:       { fontWeight: '800', color: '#111827', fontSize: 13, flexShrink: 1 },
   driverNameActive: { color: '#fff' },
   driverMeta:       { color: '#6b7280', fontSize: 11 },
   driverMetaActive: { color: '#d1d5db' },
@@ -572,8 +573,8 @@ const styles = StyleSheet.create({
   orderPrice:       { fontWeight: '800', color: '#111827' },
   divider:          { height: 1, backgroundColor: '#e5e7eb', marginVertical: 8 },
   summaryRow:       { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  summaryLabel:     { color: '#6b7280', fontWeight: '600' },
-  summaryValue:     { color: '#111827', fontWeight: '700' },
+  summaryLabel:     { color: '#6b7280', fontWeight: '600', flexShrink: 1, marginRight: 12 },
+  summaryValue:     { color: '#111827', fontWeight: '700', flexShrink: 0 },
   totalLabel:       { fontSize: 16, color: '#111827', fontWeight: '800' },
   cta:              { backgroundColor: '#0a0a0a', paddingVertical: 16, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   ctaText:          { color: '#fff', fontWeight: '800', fontSize: 16 },

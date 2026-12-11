@@ -12,6 +12,7 @@
 import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import useLargeText from '../hooks/useLargeText';
 
 export function LoadErrorState({
   title = 'Couldn’t load this',
@@ -48,12 +49,15 @@ export function LoadErrorNotice({
   onRetry,
   testID = 'load-error-notice',
 }) {
+  // G-A2: with very large text "Try again" goes on its own line under the
+  // message, so the message is not squeezed to a sliver.
+  const largeText = useLargeText();
   return (
-    <View style={styles.notice} testID={testID} accessibilityLiveRegion="polite">
+    <View style={[styles.notice, largeText && styles.noticeWrap]} testID={testID} accessibilityLiveRegion="polite">
       <Ionicons name="cloud-offline-outline" size={16} color="#92400e" />
       <Text style={styles.noticeText}>{message}</Text>
       {onRetry ? (
-        <Pressable onPress={onRetry} accessibilityRole="button" hitSlop={8} testID={`${testID}-retry`}>
+        <Pressable onPress={onRetry} accessibilityRole="button" hitSlop={8} testID={`${testID}-retry`} style={largeText ? styles.noticeRetryLine : null}>
           <Text style={styles.noticeRetry}>Try again</Text>
         </Pressable>
       ) : null}
@@ -75,6 +79,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: '#fef3c7', paddingHorizontal: 14, paddingVertical: 10,
   },
+  noticeWrap: { flexWrap: 'wrap' },
+  // Under the message, lined up with it (icon 16 + gap 8).
+  noticeRetryLine: { flexBasis: '100%', paddingLeft: 24 },
   noticeText: { flex: 1, color: '#92400e', fontWeight: '600', fontSize: 13 },
   noticeRetry: { color: '#92400e', fontWeight: '800', fontSize: 13, textDecorationLine: 'underline' },
 });

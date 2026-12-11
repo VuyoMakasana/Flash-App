@@ -174,14 +174,16 @@ const styles = StyleSheet.create({
   content:      { paddingBottom: 60 },
   header:       { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20, paddingTop: 60 },
   backBtn:      { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  title:        { color: '#fff', fontSize: 18, fontWeight: '700' },
+  title:        { color: '#fff', fontSize: 18, fontWeight: '700', flexShrink: 1, textAlign: 'center', marginHorizontal: 8 },
   sectionLabel: { color: '#6b7280', fontSize: 11, fontWeight: '700', letterSpacing: 1, marginHorizontal: 20, marginTop: 24, marginBottom: 8 },
   card:         { marginHorizontal: 16, backgroundColor: '#1a1a1a', borderRadius: 16, overflow: 'hidden' },
   row:          { flexDirection: 'row', alignItems: 'center', padding: 16, gap: 14, minHeight: 56 },
   iconWrap:     { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   rowLabel:     { flex: 1, color: '#fff', fontSize: 15 },
-  rowRight:     { flexDirection: 'row', alignItems: 'center' },
+  // G-A2: the right side (a pill or a switch) never takes more than about
+  // half the row, so the label always keeps room.
+  rowRight:     { flexDirection: 'row', alignItems: 'center', flexShrink: 1, maxWidth: '45%' },
   divider:      { height: 1, backgroundColor: '#272727', marginLeft: 66 },
-  valuePill:    { color: '#9ca3af', fontSize: 13, backgroundColor: '#272727', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  valuePill:    { color: '#9ca3af', fontSize: 13, backgroundColor: '#272727', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, flexShrink: 1 },
   version:      { color: '#4b5563', fontSize: 12, textAlign: 'center', marginTop: 40 },
 });

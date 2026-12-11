@@ -145,7 +145,7 @@ export default function HomeScreen() {
 
       {/* Header */}
       <View style={styles.header}>
-        <View>
+        <View style={styles.headerText}>
           <Text style={styles.greeting}>Hey {user?.name?.split(' ')[0] || 'there'}</Text>
           <Text style={styles.sub}>What are we wearing today?</Text>
         </View>
@@ -228,6 +228,7 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f7f7f7' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 },
+  headerText: { flex: 1, minWidth: 0, marginRight: 12 },
   greeting: { fontSize: 22, fontWeight: '800', color: '#0a0a0a' },
   sub: { color: '#6b7280', marginTop: 2 },
   cartBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 8, elevation: 2 },

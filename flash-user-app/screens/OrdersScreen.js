@@ -5,6 +5,8 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
 import Skeleton from '../components/Skeleton';
+import useLargeText from '../hooks/useLargeText';
+import { orderStatusLabel } from '../services/orderStatusLabel';
 
 const STATUS_COLOR = {
   created: '#f59e0b',
@@ -52,6 +54,9 @@ export default function OrdersScreen() {
   // fetchOrders() resolves false when the request failed. Without this a
   // failed load looked exactly like "No orders yet".
   const [loadFailed, setLoadFailed] = useState(false);
+  // G-A2: with very large text the badge and the total go under the order
+  // number instead of beside it, so they are never pushed off the card.
+  const largeText = useLargeText();
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Orders'); }, []));
 
@@ -111,17 +116,17 @@ export default function OrdersScreen() {
         const color = STATUS_COLOR[item.status] || '#6b7280';
         return (
           <Pressable style={styles.card} onPress={() => navigation.navigate('OrderStatus', { order: item })}>
-            <View style={styles.row}>
-              <View>
+            <View style={[styles.row, largeText && styles.rowStacked]} testID={`order-card-header-${item.id}`}>
+              <View style={[styles.headerText, largeText && styles.headerTextStacked]}>
                 <Text style={styles.orderNum}>Order #{item.order_number || item.id?.slice(0, 8)}</Text>
                 <Text style={styles.date}>{item.created_at ? new Date(item.created_at).toLocaleDateString() : 'Recent'}</Text>
               </View>
-              <View style={[styles.statusBadge, { backgroundColor: color + '20' }]}>
-                <Text style={[styles.statusText, { color }]}>{item.status?.replace(/_/g, ' ').toUpperCase()}</Text>
+              <View style={[styles.statusBadge, { backgroundColor: color + '20' }]} testID={`order-status-${item.id}`}>
+                <Text style={[styles.statusText, { color }]}>{orderStatusLabel(item.status)}</Text>
               </View>
             </View>
             <View style={styles.divider} />
-            <View style={styles.row}>
+            <View style={[styles.row, largeText && styles.rowStacked]} testID={`order-card-total-${item.id}`}>
               <Text style={styles.items}>{item.items?.length || 0} item(s)</Text>
               <Text style={styles.total}>R{item.total}</Text>
             </View>
@@ -142,13 +147,18 @@ const styles = StyleSheet.create({
   list: { padding: 16, gap: 12, paddingBottom: 32 },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, gap: 12, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 8, elevation: 2 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  // G-A2: the order number takes the room left beside the badge and wraps;
+  // the badge and the total keep their full size.
+  headerText: { flex: 1, minWidth: 0, marginRight: 12 },
+  rowStacked: { flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'flex-start', gap: 8 },
+  headerTextStacked: { flex: 0, marginRight: 0 },
   orderNum: { fontWeight: '800', color: '#111827', fontSize: 15 },
   date: { color: '#9ca3af', fontSize: 12, marginTop: 2 },
-  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, flexShrink: 0, alignSelf: 'flex-start' },
   statusText: { fontSize: 11, fontWeight: '700' },
   divider: { height: 1, backgroundColor: '#f3f4f6' },
-  items: { color: '#6b7280', fontWeight: '600' },
-  total: { fontWeight: '900', fontSize: 17, color: '#0a0a0a' },
+  items: { color: '#6b7280', fontWeight: '600', flexShrink: 1, marginRight: 12 },
+  total: { fontWeight: '900', fontSize: 17, color: '#0a0a0a', flexShrink: 0 },
   trackBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0a0a0a', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, alignSelf: 'flex-start' },
   trackText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 },
