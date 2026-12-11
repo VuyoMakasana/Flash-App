@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   TextInput, Alert, ActivityIndicator, KeyboardAvoidingView,
@@ -45,6 +45,14 @@ export default function SizingScreen({ navigation }) {
     reference_brand_2: '', reference_size_2: '',
   });
 
+  // Fields the customer has typed in. A (re)load fills only the others, so a
+  // retry after a failed load never replaces what they entered.
+  const editedRef = useRef(new Set());
+  const editField = (key, value) => {
+    editedRef.current.add(key);
+    setForm(prev => ({ ...prev, [key]: value }));
+  };
+
   const load = useCallback(async () => {
     try {
       const [profileRes, guideRes] = await Promise.all([
@@ -54,7 +62,7 @@ export default function SizingScreen({ navigation }) {
       if (profileRes.profile) {
         const p = profileRes.profile;
         setProfile(p);
-        setForm({
+        const saved = {
           height_cm:       p.height_cm   ? String(p.height_cm)   : '',
           weight_kg:       p.weight_kg   ? String(p.weight_kg)   : '',
           chest_cm:        p.chest_cm    ? String(p.chest_cm)    : '',
@@ -66,6 +74,11 @@ export default function SizingScreen({ navigation }) {
           reference_size_1:  p.reference_size_1  || '',
           reference_brand_2: p.reference_brand_2 || '',
           reference_size_2:  p.reference_size_2  || '',
+        };
+        setForm(prev => {
+          const next = { ...saved };
+          editedRef.current.forEach(key => { next[key] = prev[key]; });
+          return next;
         });
       }
       if (guideRes.guide) setGuide(guideRes.guide);
@@ -162,7 +175,7 @@ export default function SizingScreen({ navigation }) {
                 placeholder={f.placeholder}
                 placeholderTextColor="#9ca3af"
                 value={form[f.key]}
-                onChangeText={t => setForm(p => ({ ...p, [f.key]: t }))}
+                onChangeText={t => editField(f.key, t)}
                 keyboardType="decimal-pad"
               />
             </View>
@@ -195,13 +208,13 @@ export default function SizingScreen({ navigation }) {
             <Text style={s.fieldLabel}>Brand 1</Text>
             <TextInput style={s.input} placeholder="e.g. Nike" placeholderTextColor="#9ca3af"
               value={form.reference_brand_1}
-              onChangeText={t => setForm(p => ({ ...p, reference_brand_1: t }))} />
+              onChangeText={t => editField('reference_brand_1', t)} />
           </View>
           <View style={[s.fieldWrap, { flex: 1 }]}>
             <Text style={s.fieldLabel}>Size</Text>
             <TextInput style={s.input} placeholder="e.g. M" placeholderTextColor="#9ca3af"
               value={form.reference_size_1} autoCapitalize="characters"
-              onChangeText={t => setForm(p => ({ ...p, reference_size_1: t }))} />
+              onChangeText={t => editField('reference_size_1', t)} />
           </View>
         </View>
         <View style={s.row}>
@@ -209,13 +222,13 @@ export default function SizingScreen({ navigation }) {
             <Text style={s.fieldLabel}>Brand 2</Text>
             <TextInput style={s.input} placeholder="e.g. Zara" placeholderTextColor="#9ca3af"
               value={form.reference_brand_2}
-              onChangeText={t => setForm(p => ({ ...p, reference_brand_2: t }))} />
+              onChangeText={t => editField('reference_brand_2', t)} />
           </View>
           <View style={[s.fieldWrap, { flex: 1 }]}>
             <Text style={s.fieldLabel}>Size</Text>
             <TextInput style={s.input} placeholder="e.g. L" placeholderTextColor="#9ca3af"
               value={form.reference_size_2} autoCapitalize="characters"
-              onChangeText={t => setForm(p => ({ ...p, reference_size_2: t }))} />
+              onChangeText={t => editField('reference_size_2', t)} />
           </View>
         </View>
 

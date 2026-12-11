@@ -11,7 +11,7 @@ jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }) }));
 jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn() }));
-jest.mock('../services/analytics', () => ({ __esModule: true, default: { screenViewed: jest.fn(), track: jest.fn() } }));
+jest.mock('../services/analytics', () => ({ __esModule: true, default: { screenViewed: jest.fn(), track: jest.fn(), orderAccepted: jest.fn() } }));
 jest.mock('socket.io-client', () => ({ io: jest.fn(() => ({ on: jest.fn(), emit: jest.fn(), disconnect: jest.fn() })) }));
 jest.mock('expo-notifications', () => ({
   requestPermissionsAsync: jest.fn().mockResolvedValue({ status: 'denied' }),
@@ -21,15 +21,17 @@ jest.mock('expo-location', () => ({}));
 jest.mock('expo-image-picker', () => ({}));
 
 // No token: the socket and push-token effects stay idle in this test.
+const mockSetActiveOrder = jest.fn().mockResolvedValue(undefined);
+let mockIsOnline = false;
 jest.mock('../context/DriverContext', () => ({
   useDriver: () => ({
     driver: { id: 'd1', name: 'Sipho', status: 'approved' },
     token: null,
-    isOnline: false,
+    isOnline: mockIsOnline,
     setOnline: jest.fn(),
     logout: jest.fn(),
     activeOrder: null,
-    setActiveOrder: jest.fn().mockResolvedValue(undefined),
+    setActiveOrder: mockSetActiveOrder,
   }),
 }));
 
@@ -38,7 +40,7 @@ jest.mock('../services/api', () => ({
   BASE_URL: 'http://test',
   default: {
     earnings: { getSummary: jest.fn() },
-    orders: { getActive: jest.fn(), getAvailable: jest.fn(), getPhotos: jest.fn() },
+    orders: { getActive: jest.fn(), getAvailable: jest.fn(), getPhotos: jest.fn(), accept: jest.fn() },
     trustedDrivers: { getRequests: jest.fn() },
     driver: { savePushToken: jest.fn() },
   },
@@ -53,6 +55,7 @@ const offline = () => Object.assign(new Error('Network request failed'), { code:
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockIsOnline = false;
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   driverApi.orders.getActive.mockResolvedValue({ order: null });
   driverApi.trustedDrivers.getRequests.mockResolvedValue({ requests: [] });
@@ -89,4 +92,36 @@ test('a session that expired is not shown as a connection notice', async () => {
   // Loading finishes (the online switch appears) without a notice.
   await screen.findByText('You are offline', undefined, WAIT);
   expect(screen.queryByTestId('dashboard-notice')).toBeNull();
+});
+
+test('a slow reload cannot clear an order the driver has just accepted', async () => {
+  mockIsOnline = true;
+  const offer = {
+    id: 'o1', pickup_address: 'Store A', dropoff_address: 'Street B',
+    driver_payout: '45.00', item_count: '1', status: 'waiting_for_driver',
+  };
+  const accepted = { ...offer, status: 'driver_assigned' };
+  driverApi.earnings.getSummary
+    .mockRejectedValueOnce(offline())
+    .mockResolvedValue({ totalEarnings: '0.00', orders: [] });
+  driverApi.orders.getAvailable.mockResolvedValue({ orders: [offer] });
+  driverApi.orders.accept.mockResolvedValue({ order: accepted });
+
+  render(<DriverDashboard />);
+  await screen.findByTestId('dashboard-notice', undefined, WAIT);
+  expect(mockSetActiveOrder).toHaveBeenLastCalledWith(null); // first load: no order
+
+  // A reload starts; its active-order answer ("none") arrives late.
+  let answerLate;
+  driverApi.orders.getActive.mockReturnValueOnce(new Promise((r) => { answerLate = r; }));
+  await act(async () => { fireEvent.press(screen.getByTestId('dashboard-notice-retry')); });
+
+  // Meanwhile the driver accepts the order.
+  await act(async () => { fireEvent.press(screen.getByText('Accept Delivery')); });
+  expect(mockSetActiveOrder).toHaveBeenLastCalledWith(accepted);
+
+  // The stale "no active order" answer must not replace it.
+  await act(async () => { answerLate({ order: null }); });
+  await act(async () => {});
+  expect(mockSetActiveOrder).toHaveBeenLastCalledWith(accepted);
 });

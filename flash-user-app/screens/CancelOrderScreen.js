@@ -99,7 +99,9 @@ export default function CancelOrderScreen() {
     );
   }
 
-  if (loading) {
+  // No preview and no error (an expired session, which is never shown while
+  // the app signs out): keep the spinner rather than read an empty preview.
+  if (loading || (!preview && !loadError)) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#0a0a0a" />

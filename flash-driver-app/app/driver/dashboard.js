@@ -165,6 +165,15 @@ export default function DriverDashboard() {
   const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
   const insets = useSafeAreaInsets();
+  // Counts the driver's own order actions (accept, status, photo, cash). A
+  // reload only applies its active-order answer if no action happened while
+  // it was in flight, so a slow (retry) reload can't clear an order the
+  // driver has just accepted (CodeRabbit on #122).
+  const orderActionGenRef = useRef(0);
+  const setActiveOrderFromAction = async (order) => {
+    orderActionGenRef.current += 1;
+    await setActiveOrder(order);
+  };
 
   const toNumber = (value, fallback = 0) => {
     const parsed = Number(value);
@@ -218,6 +227,7 @@ export default function DriverDashboard() {
 
   // ── Data loading ────────────────────────────────────────────────────────
   const loadAll = useCallback(async () => {
+    const actionGen = orderActionGenRef.current;
     try {
       // Step 1 (#102), founder decision 6: driver plans are free, so the
       // dashboard no longer loads or shows a plan.
@@ -235,7 +245,7 @@ export default function DriverDashboard() {
         });
       }
 
-      if (activeOrderRes.status === 'fulfilled') {
+      if (activeOrderRes.status === 'fulfilled' && actionGen === orderActionGenRef.current) {
         await setActiveOrder(activeOrderRes.value.order || null);
       }
 
@@ -322,7 +332,7 @@ export default function DriverDashboard() {
     try {
       const data = await driverApi.orders.accept(orderId);
       analytics.orderAccepted(orderId);
-      await setActiveOrder(data.order);
+      await setActiveOrderFromAction(data.order);
       setAvailableOrders(prev => prev.filter(o => o.id !== orderId));
       Alert.alert('Order Accepted!', `Collect from:\n${data.order.pickup_address}`);
     } catch (e) {
@@ -355,12 +365,12 @@ export default function DriverDashboard() {
       await driverApi.orders.updateStatus(activeOrder.id, nextStatus);
       if (nextStatus === 'completed') {
         analytics.orderCompletedByDriver(activeOrder.id);
-        await setActiveOrder(null);
+        await setActiveOrderFromAction(null);
         setSosSent(false);
         await loadAll();
         Alert.alert('Delivery Complete!', 'Great work! Ready for the next one.');
       } else {
-        await setActiveOrder({ ...activeOrder, status: nextStatus });
+        await setActiveOrderFromAction({ ...activeOrder, status: nextStatus });
       }
     } catch (e) {
       alertActionFailed(e, "Couldn't update the order");
@@ -408,7 +418,7 @@ export default function DriverDashboard() {
       const data = await submit(activeOrder.id, formData);
       if (type === 'pickup') analytics.pickupConfirmed(activeOrder.id);
       else analytics.dropoffConfirmed(activeOrder.id);
-      await setActiveOrder({ ...activeOrder, status: data.status });
+      await setActiveOrderFromAction({ ...activeOrder, status: data.status });
     } catch (e) {
       alertActionFailed(e, 'Upload failed', 'Could not submit the photo. Please try again.');
     } finally {
@@ -488,7 +498,7 @@ export default function DriverDashboard() {
     setOtpLoading(true);
     try {
       await driverApi.payments.confirmCash(activeOrder.id, otpValue.trim());
-      await setActiveOrder(null);
+      await setActiveOrderFromAction(null);
       setOtpRequested(false);
       setOtpValue('');
       setSosSent(false);
