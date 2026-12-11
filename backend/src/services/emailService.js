@@ -182,6 +182,45 @@ async function sendPasswordResetEmail(toEmail, resetToken) {
   });
 }
 
+// ─── Driver Password Reset (G-B) ───────────────────────────────────────────
+
+async function sendDriverPasswordResetEmail(toEmail, resetToken) {
+  // Opens the backend's own driver reset page (src/routes/emailLinkPages.js),
+  // which works in any browser. Link only: the driver app has no
+  // paste-the-code screen, so a code in the email would have nowhere to go.
+  const resetLink = `${APP_URL}/driver/reset-password?token=${encodeURIComponent(resetToken)}`;
+
+  return sendEmail({
+    to:      toEmail,
+    subject: 'Reset your Flash Driver password',
+    text:    `You asked to reset the password for your Flash Driver account.\n\nOpen this link to set a new password:\n${resetLink}\n\nThen open the Flash Driver app and sign in.\n\nThis link expires in 1 hour and works once. If you did not ask for this, ignore this email.`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:sans-serif;background:#f5f5f5;padding:20px;margin:0">
+  <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:32px">
+    <div style="text-align:center;margin-bottom:24px">
+      <div style="display:inline-block;background:#0a0a0a;border-radius:16px;padding:16px">
+        <span style="color:#fff;font-size:28px;font-weight:900;letter-spacing:4px">FLASH</span>
+      </div>
+    </div>
+    <h2 style="color:#111827;margin-top:0">Reset your driver password</h2>
+    <p style="color:#6b7280">You requested a password reset for your Flash Driver account. Tap the button below to set a new password.</p>
+    <div style="text-align:center;margin:24px 0">
+      <a href="${resetLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 32px;border-radius:12px;font-weight:700;font-size:16px">Reset Password</a>
+    </div>
+    <p style="color:#9ca3af;font-size:13px">This link expires in <strong>1 hour</strong> and works once. If you did not request this, ignore this email — your account is safe.</p>
+    <p style="color:#9ca3af;font-size:12px;border-top:1px solid #f3f4f6;padding-top:16px;margin-bottom:0">
+      Can't tap the button? Copy this link:<br>
+      <span style="color:#6b7280;word-break:break-all">${resetLink}</span>
+    </p>
+  </div>
+</body>
+</html>`,
+  });
+}
+
 // ─── Email Verification ────────────────────────────────────────────────────
 
 async function sendEmailVerificationEmail(toEmail, verifyToken) {
@@ -734,7 +773,7 @@ your password -- someone else may have access to your account.`,
 module.exports = {
   EMAIL_SUBJECTS,
   TRACKED_EMAIL_KINDS,
-  sendPasswordResetEmail, sendEmailVerificationEmail, sendReturnAwaitingReviewEmail,
+  sendPasswordResetEmail, sendDriverPasswordResetEmail, sendEmailVerificationEmail, sendReturnAwaitingReviewEmail,
   sendSosAlertEmail, sendOrderEscalationEmail, sendOrderMissedEmail, sendMarketingLeadEmail,
   sendPaymentAlertEmail, sendAdminAlertEmail,
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,

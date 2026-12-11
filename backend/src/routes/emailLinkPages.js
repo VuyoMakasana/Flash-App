@@ -6,6 +6,12 @@
 //   POST /verify-email            confirms the email, shows the result
 //   GET  /reset-password?token=…  new password + confirm form
 //   POST /reset-password          changes the password, shows the result
+//   GET  /driver/reset-password?token=…  the same form for a DRIVER account
+//   POST /driver/reset-password          changes the driver's password
+//
+// Driver links live in their own table (services/driverPasswordResetService,
+// v48), so a customer link is unknown on the driver pages and the other way
+// round.
 //
 // Why pages and not deep links: the user app has no URL scheme, and email
 // apps such as Gmail drop flash:// links, so the email buttons did nothing
@@ -36,6 +42,13 @@ const {
   resetPasswordWithToken,
   newPasswordProblem,
 } = require('../services/emailTokenService');
+const {
+  getTokenState: getDriverTokenState,
+  resetDriverPasswordWithToken,
+} = require('../services/driverPasswordResetService');
+
+// Page wording key for driver links (not an email_tokens type).
+const DRIVER_PASSWORD_RESET = 'driver_password_reset';
 
 const SUPPORT_EMAIL = 'support@flashdelivery.co.za';
 
@@ -110,6 +123,8 @@ const HOW_TO_GET_A_NEW_LINK = {
     'To get a new link, open Flash and sign in with your email and password. When it asks you to confirm your email, tap Resend Email.',
   [TOKEN_TYPES.PASSWORD_RESET]:
     'To get a new link, open Flash, tap Forgot password? on the sign-in screen, and enter your email.',
+  [DRIVER_PASSWORD_RESET]:
+    'To get a new link, open the Flash Driver app, tap Forgot password? on the sign-in screen, and enter your email.',
 };
 
 const STATE_PAGES = {
@@ -119,6 +134,7 @@ const STATE_PAGES = {
     text: {
       [TOKEN_TYPES.EMAIL_VERIFICATION]: 'Email confirmation links work for 24 hours.',
       [TOKEN_TYPES.PASSWORD_RESET]: 'Password reset links work for 1 hour.',
+      [DRIVER_PASSWORD_RESET]: 'Password reset links work for 1 hour.',
     },
   },
   [TOKEN_STATES.USED]: {
@@ -127,6 +143,7 @@ const STATE_PAGES = {
     text: {
       [TOKEN_TYPES.EMAIL_VERIFICATION]: 'Each link works once. If you already confirmed your email, open Flash and sign in.',
       [TOKEN_TYPES.PASSWORD_RESET]: 'Each link works once. If you already changed your password, open Flash and sign in with it.',
+      [DRIVER_PASSWORD_RESET]: 'Each link works once. If you already changed your password, open the Flash Driver app and sign in with it.',
     },
   },
   [TOKEN_STATES.INVALID]: {
@@ -135,6 +152,7 @@ const STATE_PAGES = {
     text: {
       [TOKEN_TYPES.EMAIL_VERIFICATION]: "It may be incomplete, or a newer email from Flash may have replaced it. Use the link in the most recent email.",
       [TOKEN_TYPES.PASSWORD_RESET]: "It may be incomplete, or a newer email from Flash may have replaced it. Use the link in the most recent email.",
+      [DRIVER_PASSWORD_RESET]: "It may be incomplete, or a newer email from Flash may have replaced it. Use the link in the most recent email.",
     },
   },
 };
@@ -199,11 +217,11 @@ function verifiedPage() {
     <p>Open Flash and sign in.</p>`);
 }
 
-function resetFormPage(token, problem) {
+function resetFormPage(token, problem, action = '/reset-password') {
   return layout('Set a new password', `
     <h1>Set a new password</h1>
     ${problem ? `<p class="error" role="alert">${escapeHtml(problem)}</p>` : ''}
-    <form method="post" action="/reset-password">
+    <form method="post" action="${action}">
       <input type="hidden" name="token" value="${escapeHtml(token)}">
       <label for="password">New password</label>
       <input id="password" name="password" type="password" autocomplete="new-password" minlength="${MIN_PASSWORD_LENGTH}" required>
@@ -214,11 +232,11 @@ function resetFormPage(token, problem) {
     </form>`);
 }
 
-function passwordChangedPage() {
+function passwordChangedPage(appName = 'Flash') {
   return layout('Password changed', `
     <div class="ok">Done</div>
     <h1>Password changed</h1>
-    <p>Open Flash and sign in with your new password.</p>`);
+    <p>Open ${escapeHtml(appName)} and sign in with your new password.</p>`);
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -285,6 +303,43 @@ async function submitReset(req, res) {
   }
 }
 
+// Driver pages: the same flow over the driver table. The driver link is only
+// checked and spent by driverPasswordResetService, never by emailTokenService.
+const DRIVER_RESET_ACTION = '/driver/reset-password';
+
+async function showDriverResetForm(req, res) {
+  const token = req.query.token;
+  try {
+    const state = await getDriverTokenState(token);
+    if (state !== TOKEN_STATES.VALID) return statePage(res, state, DRIVER_PASSWORD_RESET);
+    return sendPage(res, 200, resetFormPage(token, '', DRIVER_RESET_ACTION));
+  } catch (err) {
+    logFailure(req, 'driver reset-password GET', err);
+    return serverErrorPage(res);
+  }
+}
+
+async function submitDriverReset(req, res) {
+  const body = req.body || {};
+  const token = body.token;
+  try {
+    // A dead link is reported before any complaint about the password.
+    const state = await getDriverTokenState(token);
+    if (state !== TOKEN_STATES.VALID) return statePage(res, state, DRIVER_PASSWORD_RESET);
+
+    const confirm = typeof body.confirm === 'string' ? body.confirm : '';
+    const problem = newPasswordProblem(body.password, confirm);
+    if (problem) return sendPage(res, 400, resetFormPage(token, problem, DRIVER_RESET_ACTION));
+
+    const result = await resetDriverPasswordWithToken(token, body.password);
+    if (!result.ok) return statePage(res, result.state, DRIVER_PASSWORD_RESET);
+    return sendPage(res, 200, passwordChangedPage('the Flash Driver app'));
+  } catch (err) {
+    logFailure(req, 'driver reset-password POST', err);
+    return serverErrorPage(res);
+  }
+}
+
 // POSTs: authLimiter (10 per 15 minutes per IP, the /api/auth counter).
 // GETs: the general API limiter (100 per 15 minutes per IP, the /api/
 // counter), so page loads can't drive unbounded token lookups.
@@ -298,6 +353,8 @@ function createEmailLinkPagesRouter({ authLimiter, generalLimiter }) {
   router.post('/verify-email', limitedPost, submitVerify);
   router.get('/reset-password', limitedGet, showResetForm);
   router.post('/reset-password', limitedPost, submitReset);
+  router.get(DRIVER_RESET_ACTION, limitedGet, showDriverResetForm);
+  router.post(DRIVER_RESET_ACTION, limitedPost, submitDriverReset);
   return router;
 }
 

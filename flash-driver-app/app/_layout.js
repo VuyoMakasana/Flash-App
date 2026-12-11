@@ -215,6 +215,7 @@ function RootLayoutNav() {
         <Stack.Screen name="index" />
         <Stack.Screen name="auth/login" />
         <Stack.Screen name="auth/register" />
+        <Stack.Screen name="auth/forgot-password" />
         <Stack.Screen name="auth/terms" />
         <Stack.Screen name="auth/onboarding" />
         <Stack.Screen name="driver/dashboard" />

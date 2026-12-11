@@ -190,6 +190,13 @@ const auth = {
   },
 
   acceptTerms: () => request('/auth/driver/accept-terms', { method: 'POST' }),
+
+  // G-B: always answers { success: true } whatever the email (the server
+  // never says whether a driver account exists). No tokens are involved.
+  forgotPassword: (email) => request('/auth/driver/forgot-password', {
+    method: 'POST',
+    body:   JSON.stringify({ email }),
+  }),
 };
 
 // ── Orders ────────────────────────────────────────────────────────────────
