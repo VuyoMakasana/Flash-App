@@ -255,9 +255,9 @@ describe('POST /verify-email', () => {
     expect(mockDb.users.get(USER_ID).email_verified).toBe(false);
   });
 
-  test('the POST uses the auth rate limit (10 per 15 minutes) and refuses with a page', async () => {
+  test('the POST uses the email-action limit (20 per 15 minutes) and refuses with a page showing the minutes left', async () => {
     const ip = freshIp();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 20; i++) {
       const r = await postForm('/verify-email', { token: 'unknown' }, ip);
       expect(r.status).toBe(400);
     }
@@ -265,18 +265,19 @@ describe('POST /verify-email', () => {
     expect(blocked.status).toBe(429);
     expectPageHeaders(blocked);
     expect(blocked.text).toContain('Too many attempts');
+    expect(blocked.text).toContain('Try again in 15 minutes, then open the link from your email again.');
   });
 
-  test('the page POSTs and /api/auth share the one auth counter', async () => {
+  test('the page POSTs and /api/auth/user/verify-email share the one email-action counter', async () => {
     const ip = freshIp();
     const a = await postForm('/verify-email', { token: 'unknown' }, ip);
     const b = await request(app).post('/api/auth/user/verify-email').set('CF-Connecting-IP', ip).send({ token: 'unknown' });
     expect(Number(b.headers['ratelimit-remaining'])).toBe(Number(a.headers['ratelimit-remaining']) - 1);
   });
 
-  test('GET is not limited by the auth limiter (10), only by the general one', async () => {
+  test('GET is not limited by the email-action limiter (20), only by the general one', async () => {
     const ip = freshIp();
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 22; i++) {
       const r = await request(app).get('/verify-email?token=unknown').set('CF-Connecting-IP', ip);
       expect(r.status).toBe(400);
     }

@@ -200,8 +200,14 @@ afterAll(() => { if (savedRender === undefined) delete process.env.RENDER; else 
 let ipSeq = 0;
 const freshIp = () => `198.51.100.${(ipSeq += 1)}`;
 
+// C1: forgot-password allows 5 per email per 15 minutes. These tests reuse
+// the same two addresses many times, as if each test were its own 15 minutes.
+const { userEmailActionAccountLimiter, driverEmailActionAccountLimiter } = require('../../src/middleware/rateLimiter');
+
 let consoleSpies = [];
 beforeEach(() => {
+  driverEmailActionAccountLimiter.resetKey(`driver:${DRIVER_EMAIL}`);
+  userEmailActionAccountLimiter.resetKey(`user:${USER_EMAIL}`);
   mockDb.drivers.clear();
   mockDb.drivers.set(DRIVER_ID, { email: DRIVER_EMAIL, password_hash: 'old-driver-hash' });
   mockDb.users.clear();
@@ -338,11 +344,16 @@ describe('POST /api/auth/driver/forgot-password', () => {
     expect(mockSentDriverEmails).toHaveLength(0);
   });
 
-  test('the auth rate limit (10 per 15 minutes) applies', async () => {
+  test('C1 limits: 5 per email, then 20 per IP shared with the reset endpoint', async () => {
     const ip = freshIp();
-    for (let i = 0; i < 10; i++) expect((await forgot('nobody@example.com', ip)).status).toBe(200);
-    expect((await forgot('nobody@example.com', ip)).status).toBe(429);
-    // Same counter as the reset endpoint.
+    for (let i = 0; i < 5; i++) expect((await forgot('nobody@example.com', ip)).status).toBe(200);
+    const perEmail = await forgot('nobody@example.com', freshIp());
+    expect(perEmail.status).toBe(429);
+    expect(perEmail.body.error).toMatch(/^Too many attempts\. Try again in \d+ minutes?\.$/);
+    // Per IP: 20 email-sending requests in all (the 5 above count too).
+    for (let i = 0; i < 15; i++) expect((await forgot(`nobody${i}@example.com`, ip)).status).toBe(200);
+    expect((await forgot('someone-else@example.com', ip)).status).toBe(429);
+    // Same IP counter as the reset endpoint.
     expect((await reset('a'.repeat(96), NEW_PW, ip)).status).toBe(429);
   });
 });
@@ -520,9 +531,9 @@ describe('/driver/reset-password pages', () => {
     expect(done.text).toContain('Open Flash and sign in with your new password.');
   });
 
-  test('the page POST shares the auth limiter', async () => {
+  test('the page POST shares the email-action limiter (20 per 15 minutes per IP)', async () => {
     const ip = freshIp();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 20; i++) {
       const r = await request(app).post('/driver/reset-password').set('CF-Connecting-IP', ip).type('form').send({ token: 'x' });
       expect(r.status).toBe(400);
     }

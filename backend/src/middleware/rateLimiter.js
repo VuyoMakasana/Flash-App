@@ -50,15 +50,118 @@ const limiter = rateLimit({
   ...storeOption,
 });
 
-// Auth endpoints — 10 per 15 minutes
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many attempts, please try again later.' },
-  ...storeOption,
-});
+// ── Customer and driver auth limits (C1, founder decision E2) ─────────────
+// Before C1 one counter covered every /api/auth/* route: 10 requests per 15
+// minutes per IP, including /refresh and /logout. Every signed-in phone
+// refreshes about every 15 minutes, so people sharing one IP (a Wi-Fi, or a
+// mobile network that puts many customers behind one address) used up each
+// other's budget and were locked out.
+//
+// Now (applied per route in authRoutes.js, and to the emailed-link page
+// POSTs):
+//   Sign-in (email login, Apple, Google)
+//     - per account: 5 wrong passwords per 15 minutes (email login only;
+//       Apple/Google carry no email to key on);
+//     - per IP: 50 failed sign-ins per 15 minutes.
+//     Only a 401 (wrong credentials) counts. A sign-in that succeeds, or a
+//     correct password that is refused for another reason (email not
+//     verified, driver suspended), never counts, so people sharing an IP
+//     don't block each other.
+//   Email-sending and account creation (register, forgot/reset password,
+//   verify, resend, and the emailed reset-page POSTs)
+//     - per IP: 20 requests per 15 minutes, all counted;
+//     - per email: 5 per 15 minutes for forgot-password and resend.
+//   Session (/refresh, /logout, accept-terms): no auth limit. They still
+//   count toward the general 100 per 15 minutes per IP above.
+//
+// The lock is never permanent: a window starts at the first counted request
+// for that key and clears completely 15 minutes later. A request refused
+// with 429 doesn't count, so it doesn't extend the lock. "Forgot password?"
+// is never blocked by a sign-in lock (different counters).
+// The per-account key is the role plus the email after the route's own
+// normalizeEmail() (see normalizedEmailKey), so case or Gmail-dot variants of
+// one address share one counter.
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+
+// "Too many attempts. Try again in X minutes." with the real time left on
+// this key's window (Retry-After is also set by express-rate-limit).
+function minutesLeft(req, windowMs) {
+  const resetTime = req.rateLimit && req.rateLimit.resetTime;
+  const ms = resetTime instanceof Date ? resetTime.getTime() - Date.now() : windowMs;
+  return Math.max(1, Math.ceil(ms / 60000));
+}
+
+function tooManyAttempts(req, res, _next, options) {
+  const minutes = minutesLeft(req, options.windowMs);
+  const resetTime = req.rateLimit && req.rateLimit.resetTime;
+  const retryAfterSeconds = resetTime instanceof Date
+    ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000))
+    : Math.ceil(options.windowMs / 1000);
+  // send() with an object (not json()), like express-rate-limit's own
+  // handler: the emailed-link pages (emailLinkPages.withHtmlLimitPage) swap
+  // an object 429 body for a page.
+  res.status(429).send({
+    error: `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+    code: 'RATE_LIMITED',
+    retryAfterSeconds,
+  });
+}
+
+// Only a wrong-credentials answer counts as a failed sign-in.
+const onlyWrongCredentialsCount = (_req, res) => res.statusCode !== 401;
+
+// authRoutes.js runs each route's body('email').normalizeEmail() BEFORE these
+// limiters, so req.body.email is already the normalised address the
+// controller looks up (case and Gmail-dot variants share one key).
+function normalizedEmailKey(req) {
+  const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+  return email || 'no-email';
+}
+
+function authLimiterOptions(extra) {
+  return {
+    windowMs: AUTH_WINDOW_MS,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: tooManyAttempts,
+    ...extra,
+    ...storeOption,
+  };
+}
+
+// Sign-in, per IP: 50 failed sign-ins per 15 minutes.
+const signInIpLimiter = rateLimit(authLimiterOptions({
+  max: 50,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: onlyWrongCredentialsCount,
+}));
+
+// Sign-in, per account: 5 wrong passwords per 15 minutes. One instance per
+// role, so a customer and a driver with the same email never share a lock.
+function createSignInAccountLimiter(role) {
+  return rateLimit(authLimiterOptions({
+    max: 5,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: onlyWrongCredentialsCount,
+    keyGenerator: (req) => `${role}:${normalizedEmailKey(req)}`,
+  }));
+}
+const userSignInAccountLimiter = createSignInAccountLimiter('user');
+const driverSignInAccountLimiter = createSignInAccountLimiter('driver');
+
+// Email-sending and account creation, per IP: 20 requests per 15 minutes.
+const emailActionIpLimiter = rateLimit(authLimiterOptions({ max: 20 }));
+
+// Forgot-password and resend, per email: 5 per 15 minutes. Keyed whatever
+// the email, so the answer never shows whether an account exists.
+function createEmailActionAccountLimiter(role) {
+  return rateLimit(authLimiterOptions({
+    max: 5,
+    keyGenerator: (req) => `${role}:${normalizedEmailKey(req)}`,
+  }));
+}
+const userEmailActionAccountLimiter = createEmailActionAccountLimiter('user');
+const driverEmailActionAccountLimiter = createEmailActionAccountLimiter('driver');
 
 // Admin login — 5 per 15 minutes (brute-force protection for privileged endpoint)
 const adminLimiter = rateLimit({
@@ -85,10 +188,8 @@ function normalizeAdminEmailKey(req) {
 // normalizeAdminEmailKey above (a
 // forgot-password request always carries an email in its body, same shape),
 // so a burst of reset requests against one specific account is capped
-// per-account, not just per-IP — same reasoning as the user/driver
-// forgot-password flow's shared authLimiter, but this is a privileged
-// surface so the cap is tighter and per-account rather than relying on the
-// generic router-wide limiter alone.
+// per-account, not just per-IP — same idea as the user/driver
+// forgot-password per-email limit above (C1).
 const adminPasswordResetLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
@@ -257,7 +358,14 @@ const storeWriteLimiter = rateLimit({
 
 module.exports = {
   limiter,
-  authLimiter,
+  AUTH_WINDOW_MS,
+  tooManyAttempts,
+  signInIpLimiter,
+  userSignInAccountLimiter,
+  driverSignInAccountLimiter,
+  emailActionIpLimiter,
+  userEmailActionAccountLimiter,
+  driverEmailActionAccountLimiter,
   adminLimiter,
   adminPasswordResetLimiter,
   storeAuthLimiter,

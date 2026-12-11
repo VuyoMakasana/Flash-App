@@ -86,7 +86,9 @@ describe('every limiter keys on the real client (the real app, production header
   // limiter used 2 until FI-087 was fixed in #89; it was mounted twice.)
   test.each([
     ['global /api limiter', 'get', '/api/status/hours', undefined, 1],
-    ['auth limiter', 'post', '/api/auth/user/login', { email: 'x@example.com', password: 'x' }, 1],
+    // C1: the email-action limiter is keyed by IP only. (The sign-in route's
+    // RateLimit header comes from its per-account limiter, keyed by email.)
+    ['email-action limiter (C1)', 'post', '/api/auth/user/verify-email', { token: 'x' }, 1],
     ['admin login limiter', 'post', '/api/admin/login', { email: 'x@example.com', password: 'x' }, 1],
     ['order limiter', 'post', '/api/orders', {}, 1],
   ])('%s: two clients behind the same proxy get separate counters', async (_name, method, path, body, step) => {

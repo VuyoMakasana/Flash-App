@@ -25,6 +25,7 @@
 
 import * as SecureStore from 'expo-secure-store';
 import { resolveApiAddress } from './apiAddress';
+import { rateLimitedError } from './networkError';
 
 // C2 (FI-118): a release bundle never falls back to localhost. Without a
 // usable address it uses the production one; API_ADDRESS_PROBLEM says why,
@@ -97,6 +98,12 @@ async function fetchWithTimeout(url, options = {}) {
 // An Error carrying the server's answer: `message` from `error`, plus
 // `status`, and `code` / `items` when present (checkout's stock answers).
 function serverError(res, body) {
+  // C1: a 429 says how many minutes are left (code 'RATE_LIMITED').
+  if (res.status === 429) {
+    const limited = rateLimitedError(body, retryAfterHeader(res));
+    limited.status = 429;
+    return limited;
+  }
   const error = new Error(body.error || 'Request failed');
   error.status = res.status;
   if (body.code) error.code = body.code;
@@ -106,13 +113,18 @@ function serverError(res, body) {
   return error;
 }
 
+function retryAfterHeader(res) {
+  return res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
+}
+
 // ── Session refresh (E4) ───────────────────────────────────────────────────
 // The server rotates refresh tokens and treats a reused one as a replay (it
 // then revokes every session of the user). So when several requests get a
 // 401 together, only ONE refresh may run; the rest wait for it and reuse its
 // new token. The user is logged out only when /auth/refresh itself answers
-// 401 or 403 (session really gone). A dropped connection, a timeout, a 429
-// or a 5xx keeps the tokens and throws a "couldn't connect" error instead.
+// 401 or 403 (session really gone). A dropped connection, a timeout or a
+// 5xx keeps the tokens and throws a "couldn't connect" error instead; a 429
+// keeps them too and throws the "Try again in X minutes" error (C1).
 let refreshInFlight = null;
 
 function connectionError() {
@@ -137,6 +149,10 @@ async function runRefresh() {
     throw connectionError();
   }
   if (refreshRes.status === 401 || refreshRes.status === 403) return false;
+  if (refreshRes.status === 429) {
+    const body = await refreshRes.json().catch(() => ({}));
+    throw serverError(refreshRes, body || {});
+  }
   if (!refreshRes.ok) throw connectionError();
   const data = await refreshRes.json().catch(() => null);
   if (!data || !data.token) throw connectionError();
@@ -157,6 +173,12 @@ async function expireSession() {
   throw new Error('SESSION_EXPIRED');
 }
 
+// C1: a 401 from a sign-in call is the server's "Invalid email or password",
+// not an expired session. Before C1 it went down the refresh/logout path, so
+// a wrong password showed nothing (customer app) or "SESSION_EXPIRED" (driver
+// app), and people only learned something was wrong at the 5-try lock.
+const SIGN_IN_PATH = /^\/auth\/(user|driver)\/(login|apple|google)$/;
+
 async function request(path, options = {}) {
   const token = await getToken();
   // PR G2 (#108): a FormData body (return photos) needs fetch to set its own
@@ -173,7 +195,7 @@ async function request(path, options = {}) {
 
   // Token expired — refresh once (shared by every request that hit 401 at
   // the same time), then retry with the new token.
-  if (res.status === 401) {
+  if (res.status === 401 && !SIGN_IN_PATH.test(path)) {
     let current;
     if (refreshInFlight) {
       // Another request is already refreshing: share ITS outcome and never

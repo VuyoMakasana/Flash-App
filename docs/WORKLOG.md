@@ -4,6 +4,40 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-12 — Login limits per account and per IP (`launch/c1-login-limits`, PR C1, founder decision E2 + addition 3)
+- **Why:** one counter covered every `/api/auth/*` route: 10 requests per 15 minutes per IP, including `/refresh` and `/logout`. Every signed-in phone refreshes about every 15 minutes, so people sharing an IP used up each other's budget. Meanwhile a single account had no limit of its own.
+- **Backend (`rateLimiter.js`, `authRoutes.js`, `server.js`, `emailLinkPages.js`):** the `/api/auth/` limiter is gone. Each route now has its own limits.
+  - Sign-in: 5 wrong passwords per account (role + normalised email) plus 50 failed sign-ins per IP, per 15 minutes. Only a 401 counts; successes and correct-password refusals (403) don't.
+  - Apple/Google: per IP only.
+  - Register, verify, reset, the emailed-link page POSTs, forgot and resend: 20 per IP per 15 minutes. Forgot and resend also get 5 per email (keyed whatever the email, so nothing shows whether an account exists).
+  - `/refresh`, `/logout` and accept-terms: no auth limit (the general 100 per 15 minutes still applies).
+  - A 429 says "Too many attempts. Try again in X minutes." with the real time left, plus `code: 'RATE_LIMITED'`, `retryAfterSeconds` and Retry-After. The emailed-link page shows the minutes.
+- **Lockout (addition 3):** the per-account lock is a fixed 15-minute window from the first counted wrong password. It is never permanent, and refused attempts don't extend it (a 429 isn't counted). "Forgot password?" uses separate counters, so it works while sign-in is locked. Tested. Caveat recorded as FI-251: someone who knows the email can re-lock it every 15 minutes.
+- **Apps:**
+  - `services/api.js` (both) turns a 429 into code `RATE_LIMITED` with the minutes left. Minutes come from the server text, else `retryAfterSeconds`, else the Retry-After header.
+  - Customer: a 429 on `/auth/refresh` keeps the tokens and says "Try again in X minutes" instead of "Couldn't connect".
+  - FI-252 fixed (found during C1): a wrong password on login/Apple/Google went down the refresh/logout path. The customer app showed nothing, the driver app showed "SESSION_EXPIRED". It now shows "Invalid email or password".
+  - Not changed here: the driver app's refresh still logs out on any failure (FI-209, G-C D3).
+- **Docs:** `IOS_RELEASE.md`:
+  - every `eas update` has `--environment production` (loads the `EXPO_PUBLIC_POSTHOG_*` EAS variables);
+  - §4 sets `EXPO_PUBLIC_API_BASE_URL` before `eas submit` (FI-248), and §3 before `eas build`;
+  - a note that any eas command that reads the app config may need it.
+
+  `TESTING.md` mentions the flag too.
+- **Tests:** backend `npm test` 104/104 suites, 1,656/1,656 tests (unit and integration on the local test DB). `authLimiterOnce.test.js` was rewritten for C1. It covers:
+  - 5 then locked, from any IP, with the real minutes;
+  - never permanent, and refused attempts don't extend the lock;
+  - forgot works while sign-in is locked;
+  - case and Gmail-dot variants share a key, and roles are separate;
+  - successes and 403s don't count, and 50 per IP;
+  - refresh, logout and accept-terms are never limited;
+  - 5 per email and 20 per IP on email routes.
+  `driverPasswordReset`, `emailLinkPages` and `clientIp` were updated to the new numbers.
+  Customer app 27/27 suites, 227/227. Driver app 9/9, 71/71 (new `apiSignInAnswers.test.js`). Driver lint: 0 errors, 3 old warnings.
+- **Not verified:** a real lock on a real phone against the deployed backend.
+- **Ships as:** backend deploy on Render, then an OTA for both apps (customer runtime 1.1.0, driver runtime 1.0.1). No migration.
+- **Recorded:** FI-250 (general 100/15 min per-IP limit, shared IPs), FI-251 (re-locking; options), FI-252 (fixed), FI-253 (counters in memory: a restart clears them; with FI-030).
+
 ## 2026-12-11 — Server address guard for both apps (`launch/c2-api-address-guard`, PR C2, founder decisions E3/E5)
 - **Why:** a driver-app OTA was published without `EXPO_PUBLIC_API_BASE_URL`. `eas update` doesn't read `eas.json` build profiles, so `services/api.js` fell back to `http://localhost:3000` and every driver login failed (FI-118).
 - **Publish guard:** new `services/apiAddress.js` (both apps; plain CommonJS so Node and the bundle share it). `app.config.js` calls `assertPublishableApiAddress(process.env)`: unless `NODE_ENV` is `development` (`expo start`) or `test` (jest), it stops with `[Flash] Stopped: …` and the exact command to fix it when the address is missing, not https, local (localhost, 127.x, 10.x, 172.16–31.x, 192.168.x, .local) or not `https://api.flashdelivery.co.za` (another https server needs `FLASH_ALLOW_NON_PRODUCTION_API=true`). Works for `eas update` because `expo export` sets `NODE_ENV=production` before reading the config (`@expo/cli/build/src/export/exportApp.js:117-121`); `eas build` passes from the `eas.json` profile env. `runtimeVersion` (policy `appVersion`) and `version` are unchanged.

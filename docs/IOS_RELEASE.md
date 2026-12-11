@@ -59,6 +59,7 @@
 From the app's folder:
 ```powershell
 cd flash-driver-app
+$env:EXPO_PUBLIC_API_BASE_URL = "https://api.flashdelivery.co.za"   # eas-cli reads app.config.js on your computer first (C2 guard; see the note in step 4)
 npx eas-cli build --platform ios --profile production
 ```
 What happens, and what to answer:
@@ -80,8 +81,11 @@ It reuses the certificate. It asks for a new provisioning profile for `co.za.fla
 ## 4. Send each build to TestFlight
 From the app's folder, after its build finished:
 ```powershell
+$env:EXPO_PUBLIC_API_BASE_URL = "https://api.flashdelivery.co.za"   # REQUIRED since C2 (FI-248): eas submit reads app.config.js too
 npx eas-cli submit --platform ios --latest
+Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 ```
+- **Any `eas` command that reads the app config may need the variable set** (`eas submit`, `eas build`, `eas update`, and others such as `eas credentials` or `eas config`). Since C2 (FI-118) `app.config.js` stops with `[Flash] Stopped: …` when `EXPO_PUBLIC_API_BASE_URL` is missing or isn't `https://api.flashdelivery.co.za`. The message says what to set; set it as above in the same window and run the command again. Nothing is built, sent or published when it stops.
 - It uses the `submit.production.ios` values from step 1. Log in to Apple again if it asks.
 - If it offers to create the App Store Connect app, accept and give the store name from step 2.
 - **App Store Connect → your app → TestFlight:** the build appears with status **Processing**, then **Ready to Submit** / testable. This usually takes 5–30 minutes. Apple emails you when it's done.
@@ -100,9 +104,10 @@ A fix that only changes JavaScript (no new native module, no `app.config.js` per
 ```powershell
 cd flash-driver-app          # or flash-user-app
 $env:EXPO_PUBLIC_API_BASE_URL = "https://api.flashdelivery.co.za"   # REQUIRED, or the update points at localhost (FI-118)
-npx eas-cli update --channel production --platform ios --message "what changed"
+npx eas-cli update --channel production --environment production --platform ios --message "what changed"
 Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 ```
+- **Every `eas update` needs `--environment production`.** It loads the app's EAS environment variables for production (the `EXPO_PUBLIC_POSTHOG_*` analytics keys). Without it the update is bundled without them.
 - **Since C2 (FI-118) the update stops by itself if the address is wrong.** Without `EXPO_PUBLIC_API_BASE_URL`, or with anything other than `https://api.flashdelivery.co.za` (localhost, a local-network address, the old Render address), `eas update` / `npx expo export` / `eas build` stop with `[Flash] Stopped: …` and the command to fix it. Nothing is published. Set the variable as above and run it again.
 - **Check your local `.env` first.** `eas update` bundles on your computer, and Expo also reads the app folder's local `.env` (git-ignored, never uploaded to EAS builds). The value set in the terminal wins over the `.env` one.
   - On 27 Nov a local bundle of the customer app came out with `https://flash-app-hplc.onrender.com` even with the variable above set, so that `.env` sets the old address.

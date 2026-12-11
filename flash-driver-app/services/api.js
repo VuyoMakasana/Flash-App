@@ -17,6 +17,7 @@
 
 import * as SecureStore from 'expo-secure-store';
 import { resolveApiAddress } from './apiAddress';
+import { rateLimitedError } from './networkError';
 
 // C2 (FI-118): a release bundle never falls back to localhost. Without a
 // usable address it uses the production one; API_ADDRESS_PROBLEM says why,
@@ -93,6 +94,12 @@ function buildHeaders(token, isFormData, extra) {
   };
 }
 
+// C1: a 401 from a sign-in call is the server's "Invalid email or password",
+// not an expired session. Before C1 it went down the refresh/logout path, so
+// a wrong password showed nothing (customer app) or "SESSION_EXPIRED" (driver
+// app), and people only learned something was wrong at the 5-try lock.
+const SIGN_IN_PATH = /^\/auth\/(user|driver)\/(login|apple|google)$/;
+
 async function request(path, options = {}) {
   const token = await getToken();
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
@@ -101,7 +108,7 @@ async function request(path, options = {}) {
   const res = await fetchWithTimeout(`${BASE_URL}/api${path}`, { ...options, headers });
 
   // Token expired — try to refresh once
-  if (res.status === 401) {
+  if (res.status === 401 && !SIGN_IN_PATH.test(path)) {
     const refreshToken = await getRefreshToken();
     if (refreshToken) {
       try {
@@ -138,6 +145,11 @@ async function request(path, options = {}) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Request failed' }));
+    // C1: a 429 says how many minutes are left (code 'RATE_LIMITED').
+    if (res.status === 429) {
+      const retryAfter = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
+      throw rateLimitedError(err, retryAfter);
+    }
     const thrown = new Error(err.error || 'Request failed');
     // Some endpoints (e.g. driver login) return a structured `status` field
     // alongside the message (driver.status: pending_documents/suspended/etc).
