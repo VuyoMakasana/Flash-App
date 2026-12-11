@@ -6,6 +6,7 @@ import api from '../services/api';
 import { alertActionFailed } from '../services/networkError';
 import Skeleton from '../components/Skeleton';
 import { cancelledOrderText } from '../services/orderCancellation';
+import useLargeText from '../hooks/useLargeText';
 
 // FIX 4: Align status steps with backend state machine values
 const STEPS = [
@@ -60,6 +61,8 @@ export default function OrderStatusScreen() {
   const [fetchingCashOtp, setFetchingCashOtp]   = useState(false);
   const [photos, setPhotos] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  // G-A2: with very large text an item's name gets its own line.
+  const largeText = useLargeText();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
 
@@ -384,8 +387,8 @@ export default function OrderStatusScreen() {
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Items</Text>
         {(order.items || []).map((item, i) => (
-          <View key={i} style={styles.itemRow}>
-            <Text style={styles.itemName}>{item.name || item.product_name}</Text>
+          <View key={i} style={[styles.itemRow, largeText && styles.itemRowWrap]}>
+            <Text style={[styles.itemName, largeText && styles.itemNameFull]}>{item.name || item.product_name}</Text>
             <Text style={styles.itemMeta}>Size {item.size} × {item.quantity}</Text>
             <Text style={styles.itemPrice}>R{item.total_price || item.price * item.quantity}</Text>
           </View>
@@ -495,7 +498,7 @@ const styles = StyleSheet.create({
   orderNum: { fontWeight: '700', color: '#6b7280' },
   total: { fontSize: 28, fontWeight: '900', color: '#0a0a0a' },
   pendingBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  pendingBannerText: { color: '#92400e', fontWeight: '700', fontSize: 12 },
+  pendingBannerText: { color: '#92400e', fontWeight: '700', fontSize: 12, flexShrink: 1 },
   cancelledBanner: { flexDirection: 'row', gap: 10, backgroundColor: '#fef2f2', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#fecaca' },
   cancelledTitle: { color: '#991b1b', fontWeight: '700', fontSize: 13, marginBottom: 3 },
   cancelledBody: { color: '#7f1d1d', fontSize: 12, lineHeight: 18 },
@@ -513,23 +516,25 @@ const styles = StyleSheet.create({
   stepDotActive: { backgroundColor: '#3b82f6' },
   stepLine: { width: 2, height: 28, backgroundColor: '#e5e7eb', marginVertical: 2 },
   stepLineDone: { backgroundColor: '#0a0a0a' },
-  stepLabel: { color: '#9ca3af', fontWeight: '600', paddingTop: 6 },
+  stepLabel: { color: '#9ca3af', fontWeight: '600', paddingTop: 6, flexShrink: 1 },
   stepLabelDone: { color: '#111827', fontWeight: '700' },
   trackBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#0a0a0a', paddingVertical: 16, borderRadius: 14 },
-  trackText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  trackText: { color: '#fff', fontWeight: '800', fontSize: 16, flexShrink: 1, textAlign: 'center' },
   cashCodeBtn: { backgroundColor: '#10b981', marginTop: 12 },
   sectionTitle: { fontWeight: '800', fontSize: 16, color: '#111827' },
   itemRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  itemRowWrap: { flexWrap: 'wrap' },
+  itemNameFull: { flexBasis: '100%' },
   itemName: { flex: 1, fontWeight: '700', color: '#111827' },
-  itemMeta: { color: '#9ca3af', fontSize: 12 },
-  itemPrice: { fontWeight: '800', color: '#0a0a0a' },
+  itemMeta: { color: '#9ca3af', fontSize: 12, flexShrink: 1 },
+  itemPrice: { fontWeight: '800', color: '#0a0a0a', flexShrink: 0 },
   returnBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderColor: '#ef4444', paddingVertical: 14, borderRadius: 14 },
-  returnText: { color: '#ef4444', fontWeight: '700' },
+  returnText: { color: '#ef4444', fontWeight: '700', flexShrink: 1, textAlign: 'center' },
   returnBtnDisabled: { borderColor: '#e5e7eb' },
   returnTextDisabled: { color: '#9ca3af' },
   returnHint: { textAlign: 'center', color: '#9ca3af', fontSize: 12, marginTop: 8 },
   cancelOrderBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderColor: '#fecaca', paddingVertical: 14, borderRadius: 14, marginTop: 8 },
-  cancelOrderText: { color: '#dc2626', fontWeight: '700' },
+  cancelOrderText: { color: '#dc2626', fontWeight: '700', flexShrink: 1, textAlign: 'center' },
   photosCard: { backgroundColor: '#fff', borderRadius: 16, padding: 14, gap: 10, marginTop: 8, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 8, elevation: 2 },
   photosTitle: { fontWeight: '700', color: '#111827', fontSize: 13 },
   photosRow: { flexDirection: 'row', gap: 12 },
@@ -540,7 +545,7 @@ const styles = StyleSheet.create({
   submitRatingBtn: { backgroundColor: '#0a0a0a', borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   submitRatingText: { color: '#fff', fontWeight: '700' },
   ratingThanksBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#ecfdf5', borderRadius: 12, padding: 14 },
-  ratingThanksText: { color: '#10b981', fontWeight: '600', fontSize: 13 },
+  ratingThanksText: { color: '#10b981', fontWeight: '600', fontSize: 13, flexShrink: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   notFoundTitle: { color: '#6b7280', marginTop: 12, fontWeight: '700' },
   notFoundBody: { color: '#9ca3af', marginTop: 6, textAlign: 'center', paddingHorizontal: 32 },

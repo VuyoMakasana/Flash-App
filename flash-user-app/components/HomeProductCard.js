@@ -173,9 +173,11 @@ const styles = StyleSheet.create({
   photoArea: { backgroundColor: '#fff' },
   page: { backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   placeholder: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', backgroundColor: '#f3f4f6' },
-  badgeTag: { position: 'absolute', top: 14, left: 14, backgroundColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  // G-A2: each corner tag keeps to its own half, so with very large text
+  // they wrap instead of overlapping.
+  badgeTag: { position: 'absolute', top: 14, left: 14, maxWidth: '45%', backgroundColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
   badgeTagText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
-  soldOutTag: { position: 'absolute', top: 14, right: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  soldOutTag: { position: 'absolute', top: 14, right: 14, maxWidth: '45%', backgroundColor: '#fff', borderWidth: 1, borderColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
   soldOutTagText: { color: '#0a0a0a', fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
   dots: { position: 'absolute', bottom: 12, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 6 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#d1d5db' },

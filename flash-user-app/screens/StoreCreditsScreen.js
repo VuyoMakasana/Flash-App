@@ -10,6 +10,7 @@ import { useNavigation } from '@react-navigation/native';
 import api from '../services/api';
 import { LoadErrorState } from '../components/LoadError';
 import useRetryOnReturn from '../hooks/useRetryOnReturn';
+import useLargeText from '../hooks/useLargeText';
 
 export default function StoreCreditsScreen() {
   const navigation = useNavigation();
@@ -20,6 +21,7 @@ export default function StoreCreditsScreen() {
   // It now says it couldn't load, with Try again.
   const [loadFailed, setLoadFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const largeText = useLargeText();
 
   const load = useCallback(async () => {
     try {
@@ -91,7 +93,7 @@ export default function StoreCreditsScreen() {
             const expired = item.expires_at && new Date(item.expires_at) < new Date();
             return (
               <View style={[styles.creditCard, expired && styles.creditCardExpired]}>
-                <View style={styles.creditRow}>
+                <View style={[styles.creditRow, largeText && styles.creditRowStacked]}>
                   <Text style={styles.creditAmount}>R{parseFloat(item.balance || 0).toFixed(2)}</Text>
                   <View style={[styles.badge, expired ? styles.badgeExpired : styles.badgeActive]}>
                     <Text style={styles.badgeText}>{expired ? 'Expired' : 'Active'}</Text>
@@ -123,8 +125,10 @@ const styles = StyleSheet.create({
   creditCard: { backgroundColor: '#fff', borderRadius: 14, padding: 16, gap: 6, shadowColor: '#000', shadowOpacity: 0.05, shadowRadius: 8, elevation: 2 },
   creditCardExpired: { opacity: 0.5 },
   creditRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  creditAmount: { fontSize: 22, fontWeight: '800', color: '#0a0a0a' },
-  badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 },
+  // G-A2: with very large text the badge goes under the amount.
+  creditRowStacked: { flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'flex-start', gap: 6 },
+  creditAmount: { fontSize: 22, fontWeight: '800', color: '#0a0a0a', flexShrink: 1, marginRight: 12 },
+  badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, flexShrink: 0 },
   badgeActive: { backgroundColor: '#dcfce7' },
   badgeExpired: { backgroundColor: '#f3f4f6' },
   badgeText: { fontSize: 11, fontWeight: '700', color: '#374151' },

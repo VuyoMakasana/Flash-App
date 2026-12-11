@@ -136,7 +136,7 @@ export default function FeedScreen({ navigation }) {
         <View style={styles.avatar}>
           <Text style={styles.avatarText}>{post.user_name?.[0]?.toUpperCase() || '?'}</Text>
         </View>
-        <View>
+        <View style={styles.authorInfo}>
           <Text style={styles.authorName}>{post.user_name}</Text>
           <Text style={styles.postTime}>
             {new Date(post.created_at).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short' })}
@@ -310,6 +310,7 @@ const styles = StyleSheet.create({
   postHeader: { flexDirection: 'row', alignItems: 'center', padding: 14, gap: 10 },
   avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#0a0a0a', alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  authorInfo: { flexShrink: 1 },
   authorName: { color: '#111827', fontWeight: '700', fontSize: 14 },
   postTime: { color: '#9ca3af', fontSize: 11 },
   deleteBtn: { marginLeft: 'auto', padding: 4 },

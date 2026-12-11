@@ -129,7 +129,7 @@ const styles = StyleSheet.create({
   container:    { flex: 1, backgroundColor: '#0a0a0a' },
   header:       { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20, paddingTop: 60 },
   backBtn:      { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  title:        { color: '#fff', fontSize: 18, fontWeight: '700' },
+  title:        { color: '#fff', fontSize: 18, fontWeight: '700', flexShrink: 1, textAlign: 'center', marginHorizontal: 8 },
   centered:     { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
   errorText:    { color: '#9ca3af', fontSize: 14, textAlign: 'center' },
   retryBtn:     { backgroundColor: '#f59e0b', paddingHorizontal: 24, paddingVertical: 12, borderRadius: 12 },

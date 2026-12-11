@@ -8,6 +8,7 @@ import api from '../services/api';
 import { alertActionFailed } from '../services/networkError';
 import { LoadErrorState, LoadErrorNotice } from '../components/LoadError';
 import useRetryOnReturn from '../hooks/useRetryOnReturn';
+import useLargeText from '../hooks/useLargeText';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SAVED CARDS — Paystack handles card saving automatically.
@@ -29,6 +30,7 @@ export default function SavedCardsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd,    setShowAdd]    = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const largeText = useLargeText();
 
   // G1: a failed load shows an in-screen state, never an alert.
   const loadCards = useCallback(async () => {
@@ -107,14 +109,14 @@ export default function SavedCardsScreen() {
       {cards.map(card => {
         const brandColor = (BRAND_ICONS[card.brand?.toLowerCase()] || {}).color || '#9ca3af';
         return (
-          <View key={card.id} style={[s.cardRow, card.is_default && s.cardRowDefault]}>
+          <View key={card.id} style={[s.cardRow, card.is_default && s.cardRowDefault, largeText && s.cardRowWrap]}>
             <View style={[s.brandDot, { backgroundColor: brandColor }]} />
             <View style={{ flex: 1 }}>
               <Text style={s.cardNum}>{card.brand?.toUpperCase() || 'CARD'}  ••••  {card.last4}</Text>
               {card.nickname && <Text style={s.cardNick}>{card.nickname}</Text>}
               <Text style={s.cardExp}>Expires {card.exp_month}/{card.exp_year}</Text>
             </View>
-            <View style={s.cardActions}>
+            <View style={[s.cardActions, largeText && s.cardActionsFull]}>
               {card.is_default
                 ? <View style={s.defaultBadge}><Text style={s.defaultText}>Default</Text></View>
                 : <TouchableOpacity style={s.setBtn} onPress={() => handleSetDefault(card.id)}>
@@ -175,6 +177,9 @@ const s = StyleSheet.create({
   cardNick:     { fontSize: 12, color: '#9ca3af', marginTop: 2 },
   cardExp:      { fontSize: 12, color: '#9ca3af', marginTop: 2 },
   cardActions:  { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  // G-A2: with very large text "Set Default" and remove go on their own line.
+  cardRowWrap:  { flexWrap: 'wrap' },
+  cardActionsFull: { flexBasis: '100%', justifyContent: 'flex-end' },
   defaultBadge: { backgroundColor: '#111827', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
   defaultText:  { color: '#fff', fontSize: 11, fontWeight: '700' },
   setBtn:       { borderColor: '#d1d5db', borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },

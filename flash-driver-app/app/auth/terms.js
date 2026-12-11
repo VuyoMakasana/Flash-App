@@ -87,6 +87,6 @@ const styles = StyleSheet.create({
   footnote: { color: '#6b7280', fontSize: 12, lineHeight: 18 },
   footer: { padding: 20, gap: 12, borderTopWidth: 1, borderTopColor: '#1a1a1a' },
   btn: { backgroundColor: '#f59e0b', paddingVertical: 16, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  btnText: { color: '#0a0a0a', fontWeight: '800', fontSize: 16 },
+  btnText: { color: '#0a0a0a', fontWeight: '800', fontSize: 16, flexShrink: 1, textAlign: 'center' },
   decline: { textAlign: 'center', color: '#6b7280', fontWeight: '600' },
 });

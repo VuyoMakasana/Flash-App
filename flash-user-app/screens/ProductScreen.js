@@ -6,6 +6,7 @@ import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
 import ProductGallery from '../components/ProductGallery';
 import { isOneSizeLabel, sizeStock } from '../services/products';
+import useLargeText from '../hooks/useLargeText';
 
 export const SOLD_OUT_TEXT = 'Sold out — wait for the next drop';
 
@@ -20,6 +21,7 @@ export default function ProductScreen() {
   const singleSize = sizes.length === 1 ? sizes[0] : null;
   const [selectedSize, setSelectedSize] = useState(singleSize);
   const [quantity, setQuantity] = useState(1);
+  const largeText = useLargeText();
   const images = product.images?.length ? product.images : [product.image];
 
   // Stock as the product list last said (up to a minute old); checkout's
@@ -133,14 +135,14 @@ export default function ProductScreen() {
         </View>
       </ScrollView>
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, largeText && styles.footerStacked]}>
         <View>
           <Text style={styles.totalLabel}>Total</Text>
           <Text style={styles.total}>R{product.price * quantity}</Text>
         </View>
         {soldOut ? (
           <Pressable
-            style={[styles.addBtn, styles.soldOutBtn]}
+            style={[styles.addBtn, styles.soldOutBtn, largeText && styles.soldOutBtnStacked]}
             disabled
             accessibilityRole="button"
             accessibilityState={{ disabled: true }}
@@ -187,10 +189,13 @@ const styles = StyleSheet.create({
   qtyBtn: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#f3f4f6', alignItems: 'center', justifyContent: 'center' },
   qty: { fontSize: 20, fontWeight: '800', color: '#0a0a0a', minWidth: 30, textAlign: 'center' },
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20, borderTopWidth: 1, borderTopColor: '#f3f4f6' },
+  // G-A2: with very large text the button goes under the total, full width.
+  footerStacked: { flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start', gap: 12 },
   totalLabel: { color: '#9ca3af', fontWeight: '600' },
   total: { fontSize: 22, fontWeight: '900', color: '#0a0a0a' },
-  addBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#0a0a0a', paddingHorizontal: 28, paddingVertical: 16, borderRadius: 14 },
-  addText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  addBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#0a0a0a', paddingHorizontal: 28, paddingVertical: 16, borderRadius: 14 },
+  addText: { color: '#fff', fontWeight: '800', fontSize: 16, flexShrink: 1, textAlign: 'center' },
   soldOutBtn: { flex: 1, marginLeft: 16, justifyContent: 'center', backgroundColor: '#e5e7eb', paddingHorizontal: 16 },
+  soldOutBtnStacked: { flex: 0, marginLeft: 0 },
   soldOutText: { color: '#374151', fontSize: 14, textAlign: 'center' },
 });
