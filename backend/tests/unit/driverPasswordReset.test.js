@@ -599,3 +599,48 @@ describe('sendDriverPasswordResetEmail', () => {
     }
   });
 });
+
+// ── No email transport configured (CodeRabbit on #124, founder 2026-12-11) ──
+
+describe('sendEmail with no transport configured', () => {
+  const ENV_KEYS = ['NODE_ENV', 'RESEND_API_KEY', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'APP_URL'];
+  let saved;
+  beforeEach(() => {
+    saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+    for (const k of ['RESEND_API_KEY', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS']) delete process.env[k];
+    process.env.APP_URL = 'https://api.flashdelivery.co.za';
+  });
+  afterEach(() => {
+    for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+  function loadFresh() {
+    let svc;
+    jest.isolateModules(() => { svc = jest.requireActual('../../src/services/emailService'); });
+    return svc;
+  }
+  const token = 'e'.repeat(96);
+
+  test.each([
+    ['sendDriverPasswordResetEmail', 'driver.person@example.com'],
+    ['sendPasswordResetEmail', 'customer.person@example.com'],
+  ])('production: %s fails, and prints neither the recipient nor the body', async (fn, to) => {
+    process.env.NODE_ENV = 'production';
+    const svc = loadFresh();
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    await expect(svc[fn](to, token)).rejects.toThrow('Email not sent: no email transport is configured');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const printed = allLogText();
+    expect(printed).not.toContain(to);
+    expect(printed).not.toContain(token);
+    expect(printed).not.toContain('reset-password?token=');
+  });
+
+  test('development: still prints the email to the console and resolves', async () => {
+    process.env.NODE_ENV = 'development';
+    const svc = loadFresh();
+    await expect(svc.sendDriverPasswordResetEmail('dev@example.com', token)).resolves.toEqual({ messageId: 'dev-mode-no-send' });
+    const printed = allLogText();
+    expect(printed).toContain('DEV MODE');
+    expect(printed).toContain(`/driver/reset-password?token=${token}`);
+  });
+});

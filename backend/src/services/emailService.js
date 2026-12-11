@@ -120,7 +120,14 @@ async function sendEmail({ to, subject, html, text }) {
   }
 
   if (!transporter) {
-    // Dev mode — nothing configured. Print to console so you can still test.
+    // Nothing configured. In production this is a failed send, never a quiet
+    // "success": refuse WITHOUT printing the recipient or the body, because
+    // the body can hold a live password-reset link (CodeRabbit on #124,
+    // founder decision 2026-12-11). Every caller catches this rejection.
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Email not sent: no email transport is configured (RESEND_API_KEY or SMTP_HOST/SMTP_USER)');
+    }
+    // Development only: print to the console so you can still test.
     console.log('[Email] DEV MODE — would send email:');
     console.log(`  To:      ${to}`);
     console.log(`  Subject: ${subject}`);
