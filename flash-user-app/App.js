@@ -9,7 +9,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { FlashProvider, useFlash } from './context/FlashContext';
-import api, { setSessionExpiredHandler } from './services/api';
+import api, { setSessionExpiredHandler, API_ADDRESS_PROBLEM } from './services/api';
+import { reportApiAddressProblem } from './services/apiAddress';
 // Imported for its module-scope init side effect (mirrors the Sentry.init()
 // guard directly below) — analytics.js's own client-null guard means this
 // is a safe no-op until EXPO_PUBLIC_POSTHOG_API_KEY has a real value.
@@ -62,7 +63,11 @@ if (process.env.EXPO_PUBLIC_SENTRY_DSN) {
   } catch (_) {}
 }
 
-import HomeScreen               from './screens/HomeScreen';
+// C2 (FI-118, decision E3): a release bundle with no usable server address
+// is running on the production address; say so in Sentry.
+reportApiAddressProblem(API_ADDRESS_PROBLEM, Sentry);
+
+import HomeScreen              from './screens/HomeScreen';
 import ProfileScreen            from './screens/ProfileScreen';
 import ProductScreen            from './screens/ProductScreen';
 import CartScreen               from './screens/CartScreen';

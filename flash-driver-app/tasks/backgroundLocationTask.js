@@ -25,6 +25,7 @@ import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
+import { resolveApiAddress } from '../services/apiAddress';
 
 // ─── CONSTANTS ───────────────────────────────────────────────────────────────
 
@@ -47,12 +48,15 @@ const LOCATION_INTERVAL_MS = 10_000;
 // Minimum movement before an update is delivered (metres).
 const LOCATION_DISTANCE_METERS = 20;
 
-// Backend URL — mirrors the pattern used in services/api.js
-const DEFAULT_BASE_URL = 'https://flash-app-hplc.onrender.com';
-const BASE_URL =
-  process.env.EXPO_PUBLIC_API_BASE_URL ||
-  process.env.REACT_NATIVE_API_BASE_URL ||
-  DEFAULT_BASE_URL;
+// Backend URL: the same rules as services/api.js (C2, FI-118). This used to
+// fall back to the old Render address; a release bundle now uses the
+// production address, never localhost or the old one.
+// (REACT_NATIVE_API_BASE_URL was dropped: only EXPO_PUBLIC_ variables are
+// ever put into the bundle, so it was always empty on a phone.)
+const { url: BASE_URL } = resolveApiAddress({
+  value: process.env.EXPO_PUBLIC_API_BASE_URL,
+  isDev: typeof __DEV__ !== 'undefined' && __DEV__,
+});
 
 const TOKEN_KEY        = 'FLASH_DRIVER_TOKEN';
 const ACTIVE_ORDER_KEY = 'FLASH_DRIVER_ACTIVE_ORDER_ID';

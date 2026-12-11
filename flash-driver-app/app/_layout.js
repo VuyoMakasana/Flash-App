@@ -13,7 +13,8 @@ import * as SplashScreen from 'expo-splash-screen';
 import { MAX_SPLASH_MS } from '../components/AnimatedSplash';
 import StartupSplash from '../components/StartupSplash';
 import { DriverProvider, useDriver } from '../context/DriverContext';
-import { setSessionExpiredHandler } from '../services/api';
+import { setSessionExpiredHandler, API_ADDRESS_PROBLEM } from '../services/api';
+import { reportApiAddressProblem } from '../services/apiAddress';
 // Its own module-scope init (mirrors the Sentry.init() guard below) runs
 // the first time this is imported — analytics.js's own client-null guard
 // means this is a safe no-op until EXPO_PUBLIC_POSTHOG_API_KEY has a real
@@ -83,6 +84,10 @@ if (process.env.EXPO_PUBLIC_SENTRY_DSN) {
     });
   } catch (_) {}
 }
+
+// C2 (FI-118, decision E3): a release bundle with no usable server address
+// is running on the production address; say so in Sentry.
+reportApiAddressProblem(API_ADDRESS_PROBLEM, Sentry);
 
 // FIX: expo-router wraps a route's default export with a real React Error
 // Boundary when that route file also exports a named `ErrorBoundary`

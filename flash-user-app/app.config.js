@@ -12,7 +12,16 @@
 // it to this app's bundle ID / package name / SHA-1 fingerprint). For a
 // local `expo prebuild`, set it in your shell environment first.
 
-module.exports = () => ({
+// C2 (FI-118): a release export, update or build stops here with a clear
+// message unless EXPO_PUBLIC_API_BASE_URL is the production server address.
+// `eas update` runs `expo export`, which sets NODE_ENV=production before it
+// reads this file; `expo start` (development) and jest (test) are not
+// checked. See services/apiAddress.js. runtimeVersion is unaffected.
+const { assertPublishableApiAddress } = require('./services/apiAddress');
+
+module.exports = () => {
+  assertPublishableApiAddress(process.env);
+  return {
   expo: {
     name: 'Flash',
     slug: 'flash-user-app',
@@ -176,4 +185,5 @@ module.exports = () => ({
       },
     },
   },
-});
+  };
+};
