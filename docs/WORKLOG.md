@@ -12,7 +12,7 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   - Register, verify, reset, the emailed-link page POSTs, forgot and resend: 20 per IP per 15 minutes. Forgot and resend also get 5 per email (keyed whatever the email, so nothing shows whether an account exists).
   - `/refresh`, `/logout` and accept-terms: no auth limit (the general 100 per 15 minutes still applies).
   - A 429 says "Too many attempts. Try again in X minutes." with the real time left, plus `code: 'RATE_LIMITED'`, `retryAfterSeconds` and Retry-After. The emailed-link page shows the minutes.
-- **Lockout (addition 3):** the per-account lock is a fixed 15-minute window from the first counted wrong password. It is never permanent, and refused attempts don't extend it (a 429 isn't counted). "Forgot password?" uses separate counters, so it works while sign-in is locked. Tested. Caveat recorded as FI-251: someone who knows the email can re-lock it every 15 minutes.
+- **Lockout (addition 3):** the per-account lock is a fixed 15-minute window from the first sign-in attempt for that account that reaches the limiter (a non-401 is taken back off the count, but its window stays, so a lock can be shorter than 15 minutes, never longer: FI-254, from CodeRabbit). It is never permanent, and refused attempts don't extend it (a 429 isn't counted). "Forgot password?" uses separate counters, so it works while sign-in is locked. Tested. Caveat recorded as FI-251: someone who knows the email can re-lock it every 15 minutes.
 - **Apps:**
   - `services/api.js` (both) turns a 429 into code `RATE_LIMITED` with the minutes left. Minutes come from the server text, else `retryAfterSeconds`, else the Retry-After header.
   - Customer: a 429 on `/auth/refresh` keeps the tokens and says "Try again in X minutes" instead of "Couldn't connect".
@@ -36,7 +36,8 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
   Customer app 27/27 suites, 227/227. Driver app 9/9, 71/71 (new `apiSignInAnswers.test.js`). Driver lint: 0 errors, 3 old warnings.
 - **Not verified:** a real lock on a real phone against the deployed backend.
 - **Ships as:** backend deploy on Render, then an OTA for both apps (customer runtime 1.1.0, driver runtime 1.0.1). No migration.
-- **Recorded:** FI-250 (general 100/15 min per-IP limit, shared IPs), FI-251 (re-locking; options), FI-252 (fixed), FI-253 (counters in memory: a restart clears them; with FI-030).
+- **Recorded:** FI-250 (general 100/15 min per-IP limit, shared IPs), FI-251 (re-locking; options), FI-252 (fixed), FI-253 (counters in memory: a restart clears them; with FI-030), FI-254 (the window can start before the first wrong password).
+- **CodeRabbit (1 review, 2 Minor inline):** FI-254 recorded (the window starts at the first attempt, not the first 401; the lock is shorter, never longer, and still at most 5 counted wrong passwords per window). The wording was corrected in the comment, the WORKLOG and the PR. `IOS_RELEASE.md` §6: the `.env` advice was wrong with `--environment production` (Expo's docs: only the EAS environment's variables are used). Rewritten to point at the production EAS variable.
 
 ## 2026-12-11 — Server address guard for both apps (`launch/c2-api-address-guard`, PR C2, founder decisions E3/E5)
 - **Why:** a driver-app OTA was published without `EXPO_PUBLIC_API_BASE_URL`. `eas update` doesn't read `eas.json` build profiles, so `services/api.js` fell back to `http://localhost:3000` and every driver login failed (FI-118).

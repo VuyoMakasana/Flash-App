@@ -74,10 +74,14 @@ const limiter = rateLimit({
 //   Session (/refresh, /logout, accept-terms): no auth limit. They still
 //   count toward the general 100 per 15 minutes per IP above.
 //
-// The lock is never permanent: a window starts at the first counted request
-// for that key and clears completely 15 minutes later. A request refused
-// with 429 doesn't count, so it doesn't extend the lock. "Forgot password?"
-// is never blocked by a sign-in lock (different counters).
+// The lock is never permanent: a window starts at the first request for that
+// key that reaches the limiter (for sign-in, any attempt: one that turns out
+// not to be a 401 is taken back off the count, but the window it opened
+// stays) and clears completely 15 minutes later. So a lock never lasts more
+// than 15 minutes from the first attempt in its window, and may be shorter
+// (FI-254). A request refused with 429 doesn't count, so it doesn't extend
+// the lock. "Forgot password?" is never blocked by a sign-in lock (different
+// counters).
 // The per-account key is the role plus the email after the route's own
 // normalizeEmail() (see normalizedEmailKey), so case or Gmail-dot variants of
 // one address share one counter.
