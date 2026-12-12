@@ -350,8 +350,9 @@ async function submitDriverReset(req, res) {
 
 // POSTs: `authLimiter` is the email-action limiter passed in by server.js
 // (C1: 20 per 15 minutes per IP).
-// GETs: the general API limiter (100 per 15 minutes per IP, the /api/
-// counter), so page loads can't drive unbounded token lookups.
+// GETs: the general API limiter (the /api/ counter; C1b: per IP, 600 per 15
+// minutes, as these carry no token), so page loads can't drive unbounded
+// token lookups.
 function createEmailLinkPagesRouter({ authLimiter, generalLimiter }) {
   if (typeof authLimiter !== 'function') throw new Error('createEmailLinkPagesRouter needs authLimiter');
   if (typeof generalLimiter !== 'function') throw new Error('createEmailLinkPagesRouter needs generalLimiter');

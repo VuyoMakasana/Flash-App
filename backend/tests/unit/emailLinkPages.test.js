@@ -283,9 +283,11 @@ describe('POST /verify-email', () => {
     }
   });
 
-  test('GETs use the general API limit (100 per 15 minutes) and refuse with a page, without a lookup', async () => {
+  // C1b: the page GETs carry no token, so they use the per-IP general limit
+  // (600 per 15 minutes).
+  test('GETs use the general API limit (600 per 15 minutes per IP) and refuse with a page, without a lookup', async () => {
     const ip = freshIp();
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 600; i++) {
       const path = i % 2 ? '/verify-email?token=unknown' : '/reset-password?token=unknown';
       const r = await request(app).get(path).set('CF-Connecting-IP', ip);
       expect(r.status).toBe(400);
@@ -295,8 +297,9 @@ describe('POST /verify-email', () => {
     expect(blocked.status).toBe(429);
     expectPageHeaders(blocked);
     expect(blocked.text).toContain('Too many attempts');
+    expect(blocked.text).toContain('Try again in 15 minutes');
     expect(pool.query).not.toHaveBeenCalled();
-  });
+  }, 240000);
 
   test('page GETs and /api/ share the one general counter', async () => {
     const ip = freshIp();

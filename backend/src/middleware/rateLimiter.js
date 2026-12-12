@@ -15,6 +15,7 @@
 const rateLimit = require('express-rate-limit');
 const { body } = require('express-validator');
 const logger = require('../config/logger');
+const { verifyAccessTokenSignature } = require('../utils/helpers');
 
 let redisStore = null;
 
@@ -40,18 +41,6 @@ if (process.env.REDIS_URL && process.env.REDIS_URL !== 'disabled') {
 
 const storeOption = redisStore ? { store: redisStore } : {};
 
-// General API rate limiter — 100 requests per 15 minutes
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests, please try again later.' },
-  skip: (req) =>
-    req.path === '/drivers/location' || req.path.startsWith('/webhooks'),
-  ...storeOption,
-});
-
 // ── Customer and driver auth limits (C1, founder decision E2) ─────────────
 // Before C1 one counter covered every /api/auth/* route: 10 requests per 15
 // minutes per IP, including /refresh and /logout. Every signed-in phone
@@ -74,7 +63,7 @@ const limiter = rateLimit({
 //     - per IP: 20 requests per 15 minutes, all counted;
 //     - per email: 5 per 15 minutes for forgot-password and resend.
 //   Session (/refresh, /logout, accept-terms): no auth limit. They still
-//   count toward the general 100 per 15 minutes per IP above.
+//   count toward the general API limit (below: per account or per IP).
 //
 // The lock is never permanent: a window starts at the first request for that
 // key that reaches the limiter (for sign-in, any attempt: one that turns out
@@ -97,21 +86,26 @@ function minutesLeft(req, windowMs) {
   return Math.max(1, Math.ceil(ms / 60000));
 }
 
-function tooManyAttempts(req, res, _next, options) {
-  const minutes = minutesLeft(req, options.windowMs);
-  const resetTime = req.rateLimit && req.rateLimit.resetTime;
-  const retryAfterSeconds = resetTime instanceof Date
-    ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000))
-    : Math.ceil(options.windowMs / 1000);
-  // send() with an object (not json()), like express-rate-limit's own
-  // handler: the emailed-link pages (emailLinkPages.withHtmlLimitPage) swap
-  // an object 429 body for a page.
-  res.status(429).send({
-    error: `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
-    code: 'RATE_LIMITED',
-    retryAfterSeconds,
-  });
+// prefix + " Try again in X minutes.", e.g. "Too many attempts. Try again in
+// 12 minutes." Both apps show it as is (code RATE_LIMITED, C1).
+function tooManyHandler(prefix) {
+  return function tooMany(req, res, _next, options) {
+    const minutes = minutesLeft(req, options.windowMs);
+    const resetTime = req.rateLimit && req.rateLimit.resetTime;
+    const retryAfterSeconds = resetTime instanceof Date
+      ? Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000))
+      : Math.ceil(options.windowMs / 1000);
+    // send() with an object (not json()), like express-rate-limit's own
+    // handler: the emailed-link pages (emailLinkPages.withHtmlLimitPage) swap
+    // an object 429 body for a page.
+    res.status(429).send({
+      error: `${prefix} Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      code: 'RATE_LIMITED',
+      retryAfterSeconds,
+    });
+  };
 }
+const tooManyAttempts = tooManyHandler('Too many attempts.');
 
 // Only a wrong-credentials answer counts as a failed sign-in.
 const onlyWrongCredentialsCount = (_req, res) => res.statusCode !== 401;
@@ -188,6 +182,72 @@ function createEmailActionAccountLimiter(role) {
 }
 const userEmailActionAccountLimiter = createEmailActionAccountLimiter('user');
 const driverEmailActionAccountLimiter = createEmailActionAccountLimiter('driver');
+
+// ── General API limit (C1b, founder decision 2026-12-12, FI-250) ──────────
+// Mounted on /api/ in server.js and used for the emailed-link page GETs.
+// Before C1b: 100 requests per 15 minutes per IP for everyone, so customers
+// behind one mobile-network IP blocked each other (one person opening the
+// app used about 25 requests in 3 minutes).
+//
+// Now the counter depends on who is asking:
+//   - A customer or driver access token with a genuine signature
+//     (verifyAccessTokenSignature: JWT_SECRET, HS256 pinned) counts against
+//     that ACCOUNT, wherever it comes from: customers 300, drivers 600 per
+//     15 minutes. A token that expired up to 15 minutes ago still counts
+//     against its account (the app's 401 -> refresh -> retry stays in the
+//     person's own counter); an older one does not, so an old leaked token
+//     can't be used to use up a real person's counter.
+//   - Anything else (no token, a forged or "alg: none" token, an older
+//     expired token, admin and store-portal tokens, which have their own
+//     secrets and limiters) counts against the IP: 600 per 15 minutes.
+// The signature check is cheap (an HMAC); revocation is not checked here
+// (that needs the database): a revoked token only uses its own account's
+// counter, and middleware/auth.js still refuses it.
+const GENERAL_WINDOW_MS = 15 * 60 * 1000;
+const GENERAL_ACCOUNT_LIMITS = Object.freeze({ user: 300, driver: 600 });
+const GENERAL_IP_LIMIT = 600;
+const EXPIRED_TOKEN_GRACE_SECONDS = 15 * 60;
+
+// The account a request is counted against, or null for the per-IP
+// counter. Computed once per request (limit and keyGenerator both ask).
+function generalLimitAccount(req) {
+  if (Object.prototype.hasOwnProperty.call(req, '_generalLimitAccount')) return req._generalLimitAccount;
+  let account = null;
+  const header = req.headers && req.headers.authorization;
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    const claims = verifyAccessTokenSignature(header.slice('Bearer '.length));
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (
+      claims
+      && Object.prototype.hasOwnProperty.call(GENERAL_ACCOUNT_LIMITS, claims.role)
+      && claims.id
+      && typeof claims.exp === 'number'
+      && claims.exp > nowSeconds - EXPIRED_TOKEN_GRACE_SECONDS
+    ) {
+      account = { role: claims.role, id: String(claims.id) };
+    }
+  }
+  req._generalLimitAccount = account;
+  return account;
+}
+
+const limiter = rateLimit({
+  windowMs: GENERAL_WINDOW_MS,
+  limit: (req) => {
+    const account = generalLimitAccount(req);
+    return account ? GENERAL_ACCOUNT_LIMITS[account.role] : GENERAL_IP_LIMIT;
+  },
+  keyGenerator: (req) => {
+    const account = generalLimitAccount(req);
+    return account ? `account:${account.role}:${account.id}` : `ip:${req.ip}`;
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many requests.'),
+  skip: (req) =>
+    req.path === '/drivers/location' || req.path.startsWith('/webhooks'),
+  ...storeOption,
+});
 
 // Admin login — 5 per 15 minutes (brute-force protection for privileged endpoint)
 const adminLimiter = rateLimit({
@@ -384,6 +444,8 @@ const storeWriteLimiter = rateLimit({
 
 module.exports = {
   limiter,
+  GENERAL_ACCOUNT_LIMITS,
+  GENERAL_IP_LIMIT,
   AUTH_WINDOW_MS,
   tooManyAttempts,
   signInIpLimiter,
