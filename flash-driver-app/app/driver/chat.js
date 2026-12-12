@@ -17,8 +17,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { io } from 'socket.io-client';
-import driverApi, { BASE_URL } from '../../services/api';
+import driverApi from '../../services/api';
+import { openLiveSocket } from '../../services/liveSocket';
 import { useDriver } from '../../context/DriverContext';
 import { LoadErrorNotice } from '../../components/LoadError';
 import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
@@ -48,6 +48,7 @@ export default function DriverChat() {
     if (!orderId || !token) return;
 
     let cancelled = false;
+    let live = null;
 
     const init = async () => {
       try {
@@ -63,12 +64,26 @@ export default function DriverChat() {
         if (!cancelled) setLoading(false);
       }
 
-      const socket = io(BASE_URL, { auth: { token }, transports: ['websocket'] });
+      // The screen closed while the history was loading: don't connect.
+      if (cancelled) return;
+
+      // G-C (G4): current token on every (re)connect, and back after the
+      // server ends the connection (services/liveSocket.js). On a reconnect
+      // the history is fetched again, so messages sent meanwhile appear.
+      live = openLiveSocket();
+      const { socket } = live;
       socketRef.current = socket;
+      let hasConnected = false;
 
       socket.on('connect', () => {
         setConnected(true);
         socket.emit('join_order_chat', { orderId });
+        if (hasConnected) {
+          driverApi.messages.getMessages(orderId).then((data) => {
+            if (!cancelled) setMessages(data.messages || []);
+          }).catch(() => {});
+        }
+        hasConnected = true;
       });
 
       socket.on('disconnect', () => setConnected(false));
@@ -87,10 +102,11 @@ export default function DriverChat() {
 
     return () => {
       cancelled = true;
-      if (socketRef.current) {
-        socketRef.current.emit('leave_order_chat', { orderId });
-        socketRef.current.disconnect();
+      if (live) {
+        live.socket.emit('leave_order_chat', { orderId });
+        live.close();
       }
+      socketRef.current = null;
     };
   }, [orderId, token]);
 

@@ -16,7 +16,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
-import driverApi, { BASE_URL } from '../../services/api';
+import driverApi from '../../services/api';
+import { openLiveSocket } from '../../services/liveSocket';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
 import { LoadErrorNotice } from '../../components/LoadError';
@@ -24,7 +25,6 @@ import { alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../
 import useRetryOnReturn from '../../hooks/useRetryOnReturn';
 import useLargeText from '../../hooks/useLargeText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { io } from 'socket.io-client';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
 // CRITICAL FIX: expo-image-picker's useCameraPermissions/useMediaLibraryPermissions
@@ -36,6 +36,9 @@ import * as Location from 'expo-location';
 // feature instead of crashing the whole dashboard on mount.
 let ImagePicker = null;
 try { ImagePicker = require('expo-image-picker'); } catch (_) {}
+
+// FI-023: while the live connection is down, how often offers are re-checked.
+const FALLBACK_POLL_MS = 45 * 1000;
 
 const STATUS_COLORS = {
   waiting_for_driver:  '#f59e0b',
@@ -165,6 +168,11 @@ export default function DriverDashboard() {
   const [loadFailed, setLoadFailed]           = useState(false);
   const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
+  // The socket handlers are set up once per sign-in; these refs give them
+  // the current reload function and active order.
+  const loadAllRef = useRef(null);
+  const activeOrderIdRef = useRef(null);
+  activeOrderIdRef.current = activeOrder?.id ?? null;
   const insets = useSafeAreaInsets();
   // G-A2: with very large text, rows that would squeeze wrap or stack.
   const largeText = useLargeText();
@@ -211,18 +219,39 @@ export default function DriverDashboard() {
   }, []);
 
   // ── Socket ──────────────────────────────────────────────────────────────
+  // G-C (G4): the live connection always uses the current token and comes
+  // back after the server ends it (services/liveSocket.js). While it is
+  // down, a fallback poller (FI-023) re-checks offers every 45 s and tries
+  // to reconnect; when it comes back, one full reload catches up anything
+  // missed (the active order included). One request per poll keeps it well
+  // inside the API's per-IP limit.
   useEffect(() => {
     if (!token) return;
-    const socket = io(BASE_URL, { auth: { token }, transports: ['websocket'] });
+    const live = openLiveSocket();
+    const { socket } = live;
     socketRef.current = socket;
 
-    socket.on('connect', () => {
-      socket.emit('join_driver_pool');
-    });
+    let poller = null;
+    let hasConnected = false;
+    const stopPolling = () => {
+      if (poller) { clearInterval(poller); poller = null; }
+    };
+    const startPolling = () => {
+      if (poller) return;
+      poller = setInterval(() => {
+        live.reconnectIfIdle();
+        fetchAvailableOrders();
+      }, FALLBACK_POLL_MS);
+    };
 
-    socket.on('auth_expired', () => {
-      socket.disconnect();
+    socket.on('connect', () => {
+      stopPolling();
+      socket.emit('join_driver_pool');
+      if (hasConnected) loadAllRef.current?.();
+      hasConnected = true;
     });
+    socket.on('disconnect', startPolling);
+    socket.on('connect_error', startPolling);
 
     socket.on('join_driver_pool_denied', ({ reason }) => {
       // Title was hardcoded to "Account Pending" regardless of the actual
@@ -242,7 +271,19 @@ export default function DriverDashboard() {
       Vibration.vibrate([0, 100, 50, 100]);
     });
 
-    return () => socket.disconnect();
+    // G-C finding #6e: the customer cancelled this driver's order.
+    socket.on('order_cancelled', ({ orderId } = {}) => {
+      if (!orderId || orderId !== activeOrderIdRef.current) return;
+      Vibration.vibrate([0, 200, 100, 200]);
+      Alert.alert('Order cancelled', "The customer cancelled this order. You don't need to collect it.");
+      loadAllRef.current?.();
+    });
+
+    return () => {
+      stopPolling();
+      live.close();
+      if (socketRef.current === socket) socketRef.current = null;
+    };
   }, [token, fetchAvailableOrders]);
 
   // ── Data loading ────────────────────────────────────────────────────────
@@ -316,6 +357,7 @@ export default function DriverDashboard() {
     }
   }, [fetchAvailableOrders]);
 
+  loadAllRef.current = loadAll;
   useEffect(() => { loadAll(); }, [loadAll]);
   useRetryOnReturn(loadAll, loadFailed || availableFailed);
 

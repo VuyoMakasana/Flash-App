@@ -28,6 +28,7 @@ import {
   stopBackgroundLocation,
   isExpoGoRuntime,
 } from '../tasks/backgroundLocationTask';
+import useOnlineHeartbeat from '../hooks/useOnlineHeartbeat';
 
 const DriverContext = createContext(null);
 
@@ -288,6 +289,9 @@ export const DriverProvider = ({ children }) => {
       await stopBackgroundLocation();
     }
   }, []);
+
+  // FI-262: keep an online driver in matching while Flash is open.
+  useOnlineHeartbeat({ isOnline: isOnline && !!token, activeOrderId: activeOrder?.id });
 
   const value = {
     loading: !hydrated,
