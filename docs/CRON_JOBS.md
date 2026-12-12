@@ -13,7 +13,7 @@
    - **Interval jobs** (every N minutes) need no catch-up: they run whenever the process is up, including outside the window if something keeps it awake.
 5. **No last-run record is persisted**, so a restart inside the window can re-run a daily job that already ran today. Every daily job below is idempotent, which is what makes that safe. If that ever stops being true, the job needs a persisted last-run row (a schema change, through `PROD_MIGRATIONS.md`).
 
-## The jobs (16)
+## The jobs (18)
 
 Before L0.3, `node-cron` ran in the server's timezone, which is **UTC on Render**. The "before" column converts that to SAST.
 
@@ -25,9 +25,11 @@ Before L0.3, `node-cron` ran in the server's timezone, which is **UTC on Render*
 | `wallet-and-refund-reconciliation` | 04:00 daily (outside) | **06:56 daily** | yes | ledger vs `wallet_balance` for every driver; spot-check the last 20 completed refunds with Paystack; Sentry on mismatch | yes (read-only; a re-run can repeat a mismatch alert) |
 | `morning-release` | 07:00 daily | 07:00 daily (unchanged instant, now explicit SAST) | **only during operating hours** (07:00–19:00) | `scheduled_for_morning` → `pending_store_acceptance` | yes (state machine; only `scheduled_for_morning` rows) |
 | `payment-reconciliation` | every 5 min | every 5 min | — | stuck pending payments, stuck and missing refunds | yes |
+| `cancelled-order-payments` | — (new in #118) | every 5 min | — | a payment on an already-cancelled order whose webhook was lost is recorded as stray and refunded (48-hour lookback). *(Added to this table in G-C; it was missing.)* | yes |
+| `push-receipts` | — (new in G-C) | every 5 min | — | read Expo's receipts for push tickets at least 15 min old (1000 ids per call); `DeviceNotRegistered` clears that token, other errors go to Sentry by code and count only (never tokens or message text). Tickets are kept in memory, so a restart skips the last ~15 minutes' receipts (FI-268). | yes |
 | `escalate-acceptance-and-preparation` | every 5 min | every 5 min | — | one-time escalation emails. **The UPDATE is now the claim** (`… IS NULL RETURNING id`): only one run can send (FI-014). | yes |
 | `reassign-stuck-assigned-orders` | every 10 min | every 10 min | — | requeue orders stuck >45 min in `driver_assigned` / `driver_arrived_store`; driver `cancel_count` +1; suspend at 5 | row-locked by the state machine |
-| `flag-driver-connection-lost` | every 10 min | every 10 min | — | flag `picked_up` / `in_transit` orders whose driver has been silent >25 min | yes (`IS NULL` flag) |
+| `flag-driver-connection-lost` | every 10 min | every 10 min | — | flag `picked_up` / `in_transit` orders whose driver has been silent >25 min (`DRIVER_SILENT_MINUTES`). **Then, in its own try (G-C, FI-262):** the silent-driver reminder: online, approved, idle drivers with a push token, silent 25–35 min at this tick, get "Still taking orders?", 07:00–19:00 SAST only. | yes: the flag is `IS NULL`; the reminder keeps no record but each silent spell crosses the 25–35 min window at exactly one 10-minute tick, so a restart can't re-send it and a skipped tick means no reminder, never a late one |
 | `flag-stuck-delivered` | every 30 min | every 30 min | — | flag orders stuck at `delivered` >2 h | yes (`IS NULL` flag) |
 | `cancel-no-driver-orders` | every 15 min | every 15 min | — | cancel + refund paid orders with no driver >30 min | state machine |
 | `cancel-store-acceptance-timeout` | every 15 min | every 15 min | — | cancel + refund orders unaccepted >15 min | state machine |
