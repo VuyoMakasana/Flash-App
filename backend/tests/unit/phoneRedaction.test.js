@@ -61,14 +61,16 @@ describe('Order.getByIdWithDetails — phone redaction on block', () => {
 });
 
 describe('Order.getUserOrders — batched phone redaction (no N+1)', () => {
+  // Rows are 'in_transit' so only the block decides (FI-028 hides the phone
+  // on orders no driver has now; driverContactVisibility.test.js).
   beforeEach(() => jest.clearAllMocks());
 
   test('redacts only the blocked driver across a page of orders, in one extra query', async () => {
     pool.query.mockResolvedValueOnce({
       rows: [
-        { id: 'order-1', driver_id: 'driver-blocked', driver_phone: '0821111111' },
-        { id: 'order-2', driver_id: 'driver-ok', driver_phone: '0822222222' },
-        { id: 'order-3', driver_id: 'driver-blocked', driver_phone: '0821111111' },
+        { id: 'order-1', status: 'in_transit', driver_id: 'driver-blocked', driver_phone: '0821111111' },
+        { id: 'order-2', status: 'in_transit', driver_id: 'driver-ok', driver_phone: '0822222222' },
+        { id: 'order-3', status: 'in_transit', driver_id: 'driver-blocked', driver_phone: '0821111111' },
       ],
     });
     UserBlock.getBlockedDriverIdsForUser.mockResolvedValueOnce(['driver-blocked']);
@@ -85,7 +87,7 @@ describe('Order.getUserOrders — batched phone redaction (no N+1)', () => {
 
   test('skips the redaction pass entirely when there are no blocks', async () => {
     pool.query.mockResolvedValueOnce({
-      rows: [{ id: 'order-1', driver_id: 'driver-ok', driver_phone: '0822222222' }],
+      rows: [{ id: 'order-1', status: 'in_transit', driver_id: 'driver-ok', driver_phone: '0822222222' }],
     });
     UserBlock.getBlockedDriverIdsForUser.mockResolvedValueOnce([]);
 

@@ -1,4 +1,5 @@
 const BaseModel = require("./BaseModel");
+const { hideDriverContactUnlessActive } = require("../utils/driverContact");
 
 class Tracking extends BaseModel {
   static async getOrderLocation(orderId, requesterId, requesterRole) {
@@ -16,7 +17,11 @@ class Tracking extends BaseModel {
     if (!row) return null;
 
     if (requesterRole === "admin") return row;
-    if (requesterRole === "user" && String(row.user_id) === String(requesterId)) return row;
+    // FI-028: the customer gets the driver's phone and position only while
+    // the driver has the order.
+    if (requesterRole === "user" && String(row.user_id) === String(requesterId)) {
+      return hideDriverContactUnlessActive(row, { statusField: "order_status", fields: ["lat", "lng", "driver_phone"] });
+    }
     if (requesterRole === "driver" && String(row.driver_id) === String(requesterId)) return row;
 
     return null;

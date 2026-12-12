@@ -91,9 +91,15 @@ const NEXT_LABEL = {
  * dropoff_lat/dropoff_lng is the exact pin the customer dropped, whereas
  * dropoff_address is free text that may not geocode to the same point.
  */
-function openNavigation(lat, lng) {
-  if (lat == null || lng == null) return;
-  const destination = `${lat},${lng}`;
+//
+// G5: when an order has no coordinates for this leg (older orders, or a
+// return whose pickup pin is missing), the address text is used instead,
+// so the button is never missing when there is somewhere to go.
+function openNavigation({ lat, lng, address }) {
+  let destination;
+  if (lat != null && lng != null) destination = `${lat},${lng}`;
+  else if (address) destination = encodeURIComponent(address);
+  else return;
 
   // Google Maps deep link works on Android and iOS (if Google Maps installed)
   const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
@@ -645,22 +651,26 @@ export default function DriverDashboard() {
     .filter(o => new Date(o.created_at).toDateString() === new Date().toDateString())
     .reduce((sum, o) => sum + toNumber(o.driver_payout, 0), 0);
 
-  // Determine which coordinates to navigate to based on current status —
-  // see openNavigation's comment for why this is lat/lng, not the
-  // (unreliable) address strings.
+  // Where to navigate for the current leg: the pickup before collection,
+  // the drop-off after. Coordinates first (see openNavigation's comment),
+  // the address text when there are none (G5).
+  const atPickupLeg = !!activeOrder && ['driver_assigned', 'driver_arrived_store', 'en_route'].includes(activeOrder.status);
   const navDestination = activeOrder
-    ? ['driver_assigned', 'driver_arrived_store'].includes(activeOrder.status)
-      ? { lat: activeOrder.pickup_lat,  lng: activeOrder.pickup_lng }
-      : { lat: activeOrder.dropoff_lat, lng: activeOrder.dropoff_lng }
+    ? atPickupLeg
+      ? { lat: activeOrder.pickup_lat,  lng: activeOrder.pickup_lng,  address: activeOrder.pickup_address }
+      : { lat: activeOrder.dropoff_lat, lng: activeOrder.dropoff_lng, address: activeOrder.dropoff_address }
     : null;
-  const navAddress = navDestination && navDestination.lat != null && navDestination.lng != null
+  const navAddress = navDestination
+    && ((navDestination.lat != null && navDestination.lng != null) || navDestination.address)
     ? navDestination
     : null;
 
+  // G5: a return goes the other way: collected from the customer, taken
+  // back to the store. Before, a return said "Navigate to Store" on the
+  // way to the customer.
+  const pickupIsCustomer = !!activeOrder?.is_return_order;
   const navLabel = activeOrder
-    ? ['driver_assigned', 'driver_arrived_store'].includes(activeOrder.status)
-      ? 'Navigate to Store'
-      : 'Navigate to Customer'
+    ? (atPickupLeg !== pickupIsCustomer ? 'Navigate to Store' : 'Navigate to Customer')
     : '';
 
   return (
@@ -815,10 +825,21 @@ export default function DriverDashboard() {
               <Text style={styles.addressText} numberOfLines={2}>{activeOrder.pickup_address}</Text>
             </View>
 
-            {/* Dropoff address */}
+            {/* Dropoff address. G5: in full once the driver has collected the
+                order (the leg where they need it); two lines before that. */}
             <View style={styles.addressRow}>
-              <Ionicons name="location-outline" size={14} color="#f59e0b" />
-              <Text style={styles.addressText} numberOfLines={2}>{activeOrder.dropoff_address}</Text>
+              <Ionicons
+                name={activeOrder.is_return_order ? 'storefront-outline' : 'location-outline'}
+                size={14}
+                color="#f59e0b"
+              />
+              <Text
+                style={styles.addressText}
+                numberOfLines={atPickupLeg ? 2 : undefined}
+                testID="active-dropoff-address"
+              >
+                {activeOrder.dropoff_address}
+              </Text>
             </View>
 
             <View style={[styles.row, largeText && styles.rowWrap]}>
@@ -835,7 +856,7 @@ export default function DriverDashboard() {
               {navAddress && (
                 <TouchableOpacity
                   style={[styles.navBtn, styles.navBtnFlex]}
-                  onPress={() => openNavigation(navAddress.lat, navAddress.lng)}
+                  onPress={() => openNavigation(navAddress)}
                   accessibilityLabel={navLabel}
                 >
                   <Ionicons name="navigate-outline" size={18} color="#0a0a0a" />
