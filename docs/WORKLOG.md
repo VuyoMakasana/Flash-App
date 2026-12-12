@@ -29,6 +29,9 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
     That comes to about 200–230, so 300 left too little room, and drivers get 600 (about 2.6x).
 - **Ships as:** a backend deploy only. No app update (the apps already show the C1 message from `Retry-After` / `retryAfterSeconds`). No migration.
+- **CodeRabbit on #128 (fd3298c), docs only, no code change:**
+  - Inline (Minor, `IOS_RELEASE.md`): with `--environment production` the `.env` is ignored, so the Sentry DSN must be in EAS. Confirmed: the last update bundles of both apps contain no DSN (FI-263, High). §6 now lists each variable both EAS projects need, with its visibility.
+  - Architecture: the Apple 500 point added to FI-255. The driver app throwing away a renewed session when the retried request fails is real, and wider than a 429: FI-260 (High, login, pre-existing), to be fixed with FI-209 in G-C D3. Logout refused by an exhausted account budget: FI-261. Matching doesn't check whether an online driver is still there: FI-262.
 
 ## 2026-12-12 — Login limits per account and per IP (`launch/c1-login-limits`, PR C1, founder decision E2 + addition 3)
 - **Why:** one counter covered every `/api/auth/*` route: 10 requests per 15 minutes per IP, including `/refresh` and `/logout`. Every signed-in phone refreshes about every 15 minutes, so people sharing an IP used up each other's budget. Meanwhile a single account had no limit of its own.
