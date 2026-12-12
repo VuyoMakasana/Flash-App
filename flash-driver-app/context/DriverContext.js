@@ -15,11 +15,10 @@
 import React, {
   createContext, useContext, useState, useEffect, useCallback,
 } from 'react';
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
-import Constants from 'expo-constants';
 import driverApi, { saveTokens, clearTokens } from '../services/api';
 import analytics from '../services/analytics';
 import {
@@ -29,6 +28,11 @@ import {
   isExpoGoRuntime,
 } from '../tasks/backgroundLocationTask';
 import useOnlineHeartbeat from '../hooks/useOnlineHeartbeat';
+import {
+  registerForPush,
+  registeredPushToken,
+  forgetRegisteredPushToken,
+} from '../services/notifications';
 
 const DriverContext = createContext(null);
 
@@ -39,29 +43,6 @@ const AS_KEYS = {
   activeOrder: 'FLASH_DRIVER_ACTIVE_ORDER_ID',
 };
 
-const registerPushToken = async () => {
-  try {
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-    }
-    if (finalStatus !== 'granted') return;
-
-    // getExpoPushTokenAsync() needs an explicit projectId — without it, this
-    // previously threw and was swallowed by the catch below, silently
-    // registering nothing on every launch.
-    const projectId = Constants.expoConfig?.extra?.eas?.projectId;
-    const tokenData = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined,
-    );
-    const pushToken = tokenData.data;
-    await driverApi.driver.savePushToken(pushToken).catch(() => {});
-  } catch (e) {
-    console.warn('Push token registration failed', e);
-  }
-};
 
 export const DriverProvider = ({ children }) => {
   const [token, setToken]                   = useState(null);
@@ -69,6 +50,8 @@ export const DriverProvider = ({ children }) => {
   const [hydrated, setHydrated]             = useState(false);
   const [isOnline, setIsOnlineState]        = useState(false);
   const [activeOrder, setActiveOrderState]  = useState(null);
+  // E7: notifications are switched off for Flash (the dashboard says so).
+  const [notificationsOff, setNotificationsOff] = useState(false);
 
   // ── Hydration ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -136,10 +119,33 @@ export const DriverProvider = ({ children }) => {
     hydrate();
   }, []);
 
-  // Push token registration
+  // ── Push registration (G-C G6) ───────────────────────────────────────────
+  // On sign-in and cold start (asks for permission once the driver is
+  // approved), and on every return to the app (never asks; picks up
+  // notifications switched on in Settings). The token is sent only when it
+  // or the driver changed (services/notifications.js).
+  const driverId = driver?.id ?? null;
+  const approved = driver?.status === 'approved';
+  const syncPush = useCallback(async (ask) => {
+    if (!token || !driverId) return;
+    const status = await registerForPush({
+      accountId: driverId,
+      ask,
+      send: (pushToken) => driverApi.driver.savePushToken(pushToken),
+    });
+    if (status !== 'error') setNotificationsOff(status !== 'granted');
+  }, [token, driverId]);
+
   useEffect(() => {
-    if (token && hydrated) registerPushToken();
-  }, [token, hydrated]);
+    if (hydrated) syncPush(approved);
+  }, [hydrated, syncPush, approved]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') syncPush(false);
+    });
+    return () => sub.remove();
+  }, [syncPush]);
 
   const isAuthenticated = !!token && !!driver;
 
@@ -171,7 +177,6 @@ export const DriverProvider = ({ children }) => {
   const login = useCallback(async (email, password) => {
     const data = await driverApi.auth.login(email, password);
     await _postLogin(data);
-    await registerPushToken();
     return data;
   }, [_postLogin]);
 
@@ -179,7 +184,6 @@ export const DriverProvider = ({ children }) => {
     const data = await driverApi.auth.appleSignIn({ identityToken, fullName, email });
     await _postLogin(data);
     if (data.isNewDriver) analytics.driverSignedUp('apple');
-    if (data.driver?.status === 'approved') await registerPushToken();
     return data;
   }, [_postLogin]);
 
@@ -187,7 +191,6 @@ export const DriverProvider = ({ children }) => {
     const data = await driverApi.auth.googleSignIn(idToken);
     await _postLogin(data);
     if (data.isNewDriver) analytics.driverSignedUp('google');
-    if (data.driver?.status === 'approved') await registerPushToken();
     return data;
   }, [_postLogin]);
 
@@ -210,7 +213,11 @@ export const DriverProvider = ({ children }) => {
       // clearTokens() directly, leaving the refresh_tokens row live
       // server-side until it expired naturally or the periodic purge job ran.
       // It clears the stored tokens itself, even if the server call fails.
-      await driverApi.auth.logout();
+      // G-C (E6): it also sends this phone's push token, so the server stops
+      // this phone getting the account's pushes (only if it still matches).
+      const pushToken = await registeredPushToken();
+      await driverApi.auth.logout(pushToken);
+      await forgetRegisteredPushToken();
     } finally {
       // Clear non-sensitive data
       await AsyncStorage.removeItem(AS_KEYS.driver).catch(() => {});
@@ -224,6 +231,8 @@ export const DriverProvider = ({ children }) => {
   const handleSessionExpired = useCallback(async () => {
     await stopBackgroundLocation().catch(() => {});
     await clearTokens();
+    // The next sign-in registers this phone again.
+    await forgetRegisteredPushToken();
     // Like logout(): never keep this driver's active order (its addresses)
     // for whoever signs in next on this phone (CodeRabbit on #122).
     await AsyncStorage.removeItem(AS_KEYS.activeOrder).catch(() => {});
@@ -294,6 +303,7 @@ export const DriverProvider = ({ children }) => {
   useOnlineHeartbeat({ isOnline: isOnline && !!token, activeOrderId: activeOrder?.id });
 
   const value = {
+    notificationsOff,
     loading: !hydrated,
     isAuthenticated,
     driver,

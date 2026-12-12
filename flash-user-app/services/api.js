@@ -280,13 +280,15 @@ const auth = {
     return data;
   },
 
-  logout: async () => {
+  // G-C (E6): pushToken (optional) is this phone's push token; the server
+  // clears it from the account only if it is still the account's token.
+  logout: async (pushToken) => {
     try {
       const refreshToken = await getRefreshToken();
       if (refreshToken) {
         await request('/auth/logout', {
           method: 'POST',
-          body:   JSON.stringify({ refreshToken }),
+          body:   JSON.stringify(pushToken ? { refreshToken, pushToken } : { refreshToken }),
         }).catch(() => {});
       }
     } finally {

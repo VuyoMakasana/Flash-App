@@ -24,9 +24,10 @@ jest.mock('../services/api', () => ({
   __esModule: true,
   saveTokens: jest.fn(),
   clearTokens: jest.fn().mockResolvedValue(undefined),
-  default: { driver: {}, auth: {} },
+  default: { driver: {}, auth: { logout: jest.fn().mockResolvedValue(undefined) } },
 }));
 
+import driverApi from '../services/api';
 import { DriverProvider, useDriver } from '../context/DriverContext';
 
 let ctx;
@@ -47,4 +48,26 @@ test('an expired session clears the active order and its stored id', async () =>
 
   expect(ctx.activeOrder).toBeNull();
   expect(await AsyncStorage.getItem('FLASH_DRIVER_ACTIVE_ORDER_ID')).toBeNull();
+});
+
+// G-C (E6): logout sends this phone's push token (the server clears it from
+// the account only if it still matches) and forgets the registration, so
+// the next sign-in registers the phone again.
+test('logout sends the registered push token and forgets it', async () => {
+  await AsyncStorage.setItem('FLASH_DRIVER_PUSH_SENT', JSON.stringify({ token: 'ExponentPushToken[phone-a]', accountId: 'd1', at: Date.now() }));
+  render(<DriverProvider><Probe /></DriverProvider>);
+  await act(async () => {});
+
+  await act(async () => { await ctx.logout(); });
+
+  expect(driverApi.auth.logout).toHaveBeenCalledWith('ExponentPushToken[phone-a]');
+  expect(await AsyncStorage.getItem('FLASH_DRIVER_PUSH_SENT')).toBeNull();
+});
+
+test('logout without a registered token sends none', async () => {
+  await AsyncStorage.removeItem('FLASH_DRIVER_PUSH_SENT');
+  render(<DriverProvider><Probe /></DriverProvider>);
+  await act(async () => {});
+  await act(async () => { await ctx.logout(); });
+  expect(driverApi.auth.logout).toHaveBeenLastCalledWith(null);
 });

@@ -4,13 +4,13 @@
  * loads again and the notice goes away.
  */
 import React from 'react';
-import { Alert, RefreshControl } from 'react-native';
+import { Alert, Linking, RefreshControl } from 'react-native';
 import { render, screen, fireEvent, act } from '@testing-library/react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }) }));
-jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({ useFocusEffect: jest.fn(), useIsFocused: () => true }));
 jest.mock('../services/analytics', () => ({ __esModule: true, default: { screenViewed: jest.fn(), track: jest.fn(), orderAccepted: jest.fn() } }));
 jest.mock('socket.io-client', () => ({ io: jest.fn(() => ({ on: jest.fn(), emit: jest.fn(), disconnect: jest.fn() })) }));
 jest.mock('expo-notifications', () => ({
@@ -18,11 +18,14 @@ jest.mock('expo-notifications', () => ({
   getExpoPushTokenAsync: jest.fn(),
 }));
 jest.mock('expo-location', () => ({}));
+jest.mock('@react-native-async-storage/async-storage', () =>
+  require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
 jest.mock('expo-image-picker', () => ({}));
 
 // No token: the socket and push-token effects stay idle in this test.
 const mockSetActiveOrder = jest.fn().mockResolvedValue(undefined);
 let mockIsOnline = false;
+let mockNotificationsOff = false;
 let mockDriver = { id: 'd1', name: 'Sipho', status: 'approved' };
 jest.mock('../context/DriverContext', () => ({
   useDriver: () => ({
@@ -33,6 +36,7 @@ jest.mock('../context/DriverContext', () => ({
     logout: jest.fn(),
     activeOrder: null,
     setActiveOrder: mockSetActiveOrder,
+    notificationsOff: mockNotificationsOff,
   }),
 }));
 
@@ -57,6 +61,7 @@ const offline = () => Object.assign(new Error('Network request failed'), { code:
 beforeEach(() => {
   jest.clearAllMocks();
   mockIsOnline = false;
+  mockNotificationsOff = false;
   mockDriver = { id: 'd1', name: 'Sipho', status: 'approved' };
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   driverApi.orders.getActive.mockResolvedValue({ order: null });
@@ -253,4 +258,29 @@ test('an older reload paused while saving the active order cannot clear a newer 
   await act(async () => { finishSaveA(); });
   await act(async () => {});
   expect(screen.getByTestId('dashboard-notice')).toBeTruthy();
+});
+
+// G-C (E7): a driver with notifications switched off is told what they miss.
+describe('notifications-off banner (E7)', () => {
+  beforeEach(() => {
+    driverApi.earnings.getSummary.mockResolvedValue({ totalEarnings: '0.00', orders: [], wallet: { wallet_balance: '0.00', pending_balance: '0.00' } });
+    driverApi.orders.getAvailable.mockResolvedValue({ orders: [] });
+  });
+
+  test('notifications off: the banner and its Open Settings button', async () => {
+    mockNotificationsOff = true;
+    const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+    render(<DriverDashboard />);
+
+    expect(await screen.findByTestId('notifications-off-banner', undefined, WAIT)).toBeTruthy();
+    expect(screen.getByText("Notifications are off. You'll miss new orders when Flash is closed.")).toBeTruthy();
+    fireEvent.press(screen.getByTestId('notifications-open-settings'));
+    expect(openSettings).toHaveBeenCalledTimes(1);
+  });
+
+  test('notifications on: no banner', async () => {
+    render(<DriverDashboard />);
+    await act(async () => {});
+    expect(screen.queryByTestId('notifications-off-banner')).toBeNull();
+  });
 });

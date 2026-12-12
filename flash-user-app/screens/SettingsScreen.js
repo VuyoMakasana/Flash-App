@@ -84,14 +84,9 @@ export default function SettingsScreen() {
       {/* Notifications */}
       <Text style={styles.sectionLabel}>NOTIFICATIONS</Text>
       <View style={styles.card}>
-        <Row
-          icon="notifications-outline"
-          label="Notification History"
-          onPress={() => navigation.navigate('Notifications')}
-        >
-          <Ionicons name="chevron-forward" size={16} color="#6b7280" />
-        </Row>
-        <View style={styles.divider} />
+        {/* D5: Notification History is hidden for launch. Nothing stores
+            notifications for it to list; a real inbox needs a new table
+            (recorded as an FI). */}
         <Row icon="bag-outline" label="Order status updates">
           <Switch
             value={pushOrders}

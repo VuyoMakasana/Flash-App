@@ -2,7 +2,7 @@
 // FULL REPLACEMENT FILE — adds ForgotPassword and ResetPassword screens to AuthStack.
 // Every other line is identical to the original.
 import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createStackNavigator } from '@react-navigation/stack';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,6 +10,8 @@ import { StatusBar } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { FlashProvider, useFlash } from './context/FlashContext';
 import api, { setSessionExpiredHandler, API_ADDRESS_PROBLEM } from './services/api';
+import { installNotificationHandler, routeForNotification } from './services/notifications';
+import useNotificationTaps from './hooks/useNotificationTaps';
 import { reportApiAddressProblem } from './services/apiAddress';
 // Imported for its module-scope init side effect (mirrors the Sentry.init()
 // guard directly below) — analytics.js's own client-null guard means this
@@ -101,6 +103,11 @@ import NotificationsScreen      from './screens/NotificationsScreen';
 
 const Tab   = createBottomTabNavigator();
 const Stack = createStackNavigator();
+
+// G-C (G6): show pushes that arrive while Flash is open (unless the screen
+// already shows that event live), and let a tapped notification navigate.
+try { installNotificationHandler(); } catch (_) {}
+const navigationRef = createNavigationContainerRef();
 
 const headerStyles = {
   headerStyle:      { backgroundColor: '#0a0a0a' },
@@ -223,6 +230,19 @@ function AppNavigator() {
   const { isAuthenticated, loading, handleSessionExpired, user } = useFlash();
   const needsTerms = isAuthenticated && !user?.terms_accepted;
 
+  // G-C (G6): a tapped notification opens its screen in the Orders tab (with
+  // the order list underneath) once the customer is signed in, past the
+  // terms and the navigator is ready.
+  const [navReady, setNavReady] = React.useState(false);
+  useNotificationTaps({
+    ready: navReady && !loading && isAuthenticated && !needsTerms,
+    open: (data) => {
+      const target = routeForNotification(data);
+      if (!target || !navigationRef.isReady()) return;
+      navigationRef.navigate('Orders', { screen: target.screen, params: target.params, initial: false });
+    },
+  });
+
   // Mandatory post-delivery rating (persistent, non-dismissible prompt —
   // not a hard navigation block: "Not now" always lets the rest of the app
   // stay reachable, it just checks again on every launch/foreground while
@@ -294,7 +314,7 @@ function AppNavigator() {
   }
 
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navigationRef} onReady={() => setNavReady(true)}>
       {needsTerms ? (
         <TermsGateStack />
       ) : isAuthenticated ? (

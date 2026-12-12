@@ -19,6 +19,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import driverApi from '../../services/api';
 import { openLiveSocket } from '../../services/liveSocket';
+import { showingLive, LIVE } from '../../services/notifications';
+import { useIsFocused } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
 import { LoadErrorNotice } from '../../components/LoadError';
 import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../services/networkError';
@@ -42,6 +44,14 @@ export default function DriverChat() {
   const insets = useSafeAreaInsets();
   const listRef   = useRef(null);
   const socketRef = useRef(null);
+  const isFocused = useIsFocused();
+
+  // G6: while this chat is in front and live, its messages appear here, so
+  // the same message doesn't also pop up as a banner.
+  useEffect(() => {
+    if (!orderId || !connected || !isFocused) return undefined;
+    return showingLive(LIVE.chat(orderId));
+  }, [orderId, connected, isFocused]);
 
   // ── Load history + connect socket ─────────────────────────────────────────
   useEffect(() => {

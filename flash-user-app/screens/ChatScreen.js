@@ -5,9 +5,10 @@ import {
   ActivityIndicator, Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRoute } from '@react-navigation/native';
+import { useRoute, useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { openLiveSocket } from '../services/liveSocket';
+import { showingLive, LIVE } from '../services/notifications';
 import api from '../services/api';
 import { useFlash } from '../context/FlashContext';
 import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
@@ -41,6 +42,7 @@ export default function ChatScreen() {
   const [historyFailed, setHistoryFailed] = useState(false);
   const listRef                   = useRef(null);
   const socketRef                 = useRef(null);
+  const isFocused                 = useIsFocused();
   const insets                    = useSafeAreaInsets();
 
   // G1: a failed history load keeps the chat usable (live messages still
@@ -59,6 +61,13 @@ export default function ChatScreen() {
   }, [orderId]);
 
   useRetryOnReturn(loadHistory, historyFailed);
+
+  // G6: while this chat is in front and live, its messages appear here, so
+  // the same message doesn't also pop up as a banner.
+  useEffect(() => {
+    if (!orderId || !connected || !isFocused) return undefined;
+    return showingLive(LIVE.chat(orderId));
+  }, [orderId, connected, isFocused]);
 
   // ── Load history + connect socket ─────────────────────────────────────────
   useEffect(() => {

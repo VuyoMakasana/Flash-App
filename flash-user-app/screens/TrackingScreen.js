@@ -4,10 +4,11 @@ import {
   Platform, Linking, Animated, Image, Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import * as Location from 'expo-location';
 import api from '../services/api';
 import { openLiveSocket } from '../services/liveSocket';
+import { showingLive, LIVE } from '../services/notifications';
 import analytics from '../services/analytics';
 import { isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
 import Skeleton from '../components/Skeleton';
@@ -88,6 +89,14 @@ export default function TrackingScreen() {
   const bannerOpacity = useRef(new Animated.Value(0)).current;
 
   const socketRef = useRef(null);
+  const isFocused = useIsFocused();
+
+  // G6: while this screen is in front and live, order updates appear here,
+  // so the same update doesn't also pop up as a banner.
+  useEffect(() => {
+    if (!orderId || !socketConnected || !isFocused) return undefined;
+    return showingLive(LIVE.tracking(orderId));
+  }, [orderId, socketConnected, isFocused]);
   const mapRef    = useRef(null);
   // Guards analytics.orderCompleted() to fire at most once per screen
   // session — a plain ref rather than inside a setState updater, since

@@ -13,8 +13,11 @@ jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: jest.fn(), goBack: jest.fn() }),
   useRoute: () => ({ params: { orderId: 'order-1' } }),
   useFocusEffect: jest.fn(),
+  useIsFocused: () => true,
 }));
 jest.mock('expo-location', () => ({}));
+jest.mock('@react-native-async-storage/async-storage', () =>
+  require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
 jest.mock('../services/analytics', () => ({ __esModule: true, default: new Proxy({}, { get: () => jest.fn() }) }));
 jest.mock('react-native-maps', () => {
   const ReactLib = require('react');
