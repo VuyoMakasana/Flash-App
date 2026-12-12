@@ -69,7 +69,13 @@ async function autoAssignNearestDriver(orderId, io) {
 
   if (!nearby.rows.length) return null;
 
-  return await assignDriver(orderId, nearby.rows[0].id, { io });
+  const driverId = nearby.rows[0].id;
+  const assigned = await assignDriver(orderId, driverId, { io });
+  // G-C finding #6c: the driver hears about the assignment directly. Sent in
+  // the background; never holds up the caller.
+  const { notifyDriverAssigned } = require('./notificationService');
+  notifyDriverAssigned(driverId, orderId); // never rejects
+  return assigned;
 }
 
 module.exports = { autoAssignNearestDriver };

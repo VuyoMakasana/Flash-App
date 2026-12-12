@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const db = require("../config/database");
-const { saveUserPushToken } = require("../services/notificationService");
+const { saveUserPushToken, isValidPushToken } = require("../services/notificationService");
 
 class UserController {
   static async getProfile(req, res) {
@@ -55,7 +55,8 @@ class UserController {
     // Register or update the Expo push token for the current user.
     static async registerPushToken(req, res) {
       const { push_token } = req.body;
-      if (!push_token || !String(push_token).startsWith("ExponentPushToken[")) {
+      // G-C: a real string in Expo's format only (String() let an array through).
+      if (!isValidPushToken(push_token)) {
         return res.status(400).json({ error: "A valid Expo push token is required" });
       }
       try {

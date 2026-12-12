@@ -15,10 +15,10 @@ const {
   emitOrderUpdate,
   updateOrderStatus,
   notifyOrderStatusChange,
+  offerRequeuedOrder,
 } = require('../services/orderStateMachineService');
-const { autoAssignNearestDriver } = require('../services/autoMatchService');
 const paystackService = require('../services/paystackService');
-const { saveDriverPushToken, sendPushNotification, reportPushFailure } = require('../services/notificationService');
+const { saveDriverPushToken, pushInBackground, isValidPushToken } = require('../services/notificationService');
 // FI-029 (#58): admin alerts go by email (the 'admin' socket room has no listener).
 const { sendAdminAlertEmail } = require('../services/emailService');
 const bcrypt = require('bcryptjs');
@@ -390,11 +390,9 @@ class DriverController {
       // Side effects only fire after the transaction above has committed.
       emitOrderUpdate(io, orderId, requeuedOrder.user_id, requeuedOrder.status);
 
-      if (io) {
-        io.to('driver_pool').emit('new_order_available', { orderId, reassigned: true });
-      }
-
-      await autoAssignNearestDriver(orderId, io).catch(() => null);
+      // Socket to open dashboards, auto-match, and a push to backgrounded
+      // drivers when auto-match didn't take it (G-C finding #6a).
+      await offerRequeuedOrder(requeuedOrder, io).catch(() => null);
 
       return res.json({ success: true, status: 'waiting_for_driver', penaltyApplied: 20 });
     } catch (err) {
@@ -653,12 +651,12 @@ class DriverController {
       // H-5 FIX: notify the driver's own device on every payout-destination
       // change, so a real driver has an immediate signal if this wasn't
       // them — not just silence until a payout goes missing.
-      sendPushNotification({
+      pushInBackground({
         tokens: driver.push_token,
         title:  'Payout details changed',
         body:   'Your bank account for payouts was just updated. If this wasn\'t you, contact support immediately.',
-      }).then((pushResult) => reportPushFailure(pushResult, { driverId: req.userId, notificationType: 'payout_destination_changed' }))
-        .catch(() => {});
+        data:   { type: 'payout_destination_changed' },
+      }, { driverId: req.userId, notificationType: 'payout_destination_changed' });
 
       res.status(201).json({ success: true, recipient_code: recipientCode, account_name });
     } catch (err) {
@@ -687,24 +685,10 @@ class DriverController {
     }
   }
 
-  static async savePushToken(req, res) {
-    const { push_token } = req.body;
-    if (!push_token) return res.status(400).json({ error: 'push_token required' });
-    try {
-      await db.query(
-        `UPDATE drivers SET push_token = $1, updated_at = NOW() WHERE id = $2`,
-        [push_token, req.userId],
-      );
-      res.json({ success: true });
-    } catch (err) {
-      console.error('[Driver] savePushToken error:', err.message);
-      res.status(500).json({ error: 'Failed to save push token' });
-    }
-  }
-
   static async registerPushToken(req, res) {
     const { push_token } = req.body;
-    if (!push_token || !String(push_token).startsWith('ExponentPushToken[')) {
+    // G-C: a real string in Expo's format only (String() let an array through).
+    if (!isValidPushToken(push_token)) {
       return res.status(400).json({ error: 'A valid Expo push token is required' });
     }
     try {

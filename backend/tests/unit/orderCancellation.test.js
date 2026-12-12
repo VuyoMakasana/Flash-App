@@ -24,11 +24,13 @@ jest.mock('../../src/config/database');
 jest.mock('../../src/services/orderStateMachineService');
 jest.mock('../../src/models/DriverWallet');
 jest.mock('../../src/services/refundService');
+jest.mock('../../src/services/notificationService');
 
 const db = require('../../src/config/database');
 const { updateOrderStatus, normalizeState, emitOrderUpdate, notifyOrderStatusChange } = require('../../src/services/orderStateMachineService');
 const DriverWallet = require('../../src/models/DriverWallet');
 const RefundService = require('../../src/services/refundService');
+const { notifyDriverOrderCancelled } = require('../../src/services/notificationService');
 const OrderController = require('../../src/controllers/orderController');
 
 normalizeState.mockImplementation((s) => s);
@@ -225,5 +227,43 @@ describe('OrderController.cancelOrder — locked-read guard (§2.9)', () => {
     // The second call is rejected outright, before touching the wallet.
     expect(res2.status).toHaveBeenCalledWith(409);
     expect(res2.json.mock.calls[0][0].error).toBe('Order has already been cancelled');
+  });
+});
+
+// G-C finding #6e: a customer cancelling an order that already has a driver
+// now tells that driver (socket for an open app, push otherwise).
+describe('OrderController.cancelOrder: the assigned driver is told', () => {
+  function cancelWith(row) {
+    db.connect = jest.fn().mockResolvedValue(makeClient({ lockedRows: [row] }));
+    updateOrderStatus.mockResolvedValue({ id: 'order-1', user_id: 'user-1', status: 'cancelled' });
+    RefundService.refundOrderPayment.mockResolvedValue({ status: 'processing', refund_reference: 'ref-9' });
+    const emitted = [];
+    const io = { to: jest.fn((room) => ({ emit: (event, payload) => emitted.push({ room, event, payload }) })) };
+    return { emitted, req: mockReq({ app: { get: () => io } }) };
+  }
+
+  test('with a driver: socket event to that driver and a push', async () => {
+    const { emitted, req } = cancelWith({
+      id: 'order-1', status: 'driver_assigned', payment_method: 'card', payment_status: 'paid',
+      subtotal: '100.00', delivery_fee: '30.00', driver_id: 'driver-1',
+      delivery_payment_status: 'assigned', driver_paid: false, driver_payout: '25.00',
+    });
+
+    await OrderController.cancelOrder(req, mockRes());
+
+    expect(emitted).toContainEqual({ room: 'driver:driver-1', event: 'order_cancelled', payload: { orderId: 'order-1' } });
+    expect(notifyDriverOrderCancelled).toHaveBeenCalledWith('driver-1', 'order-1');
+  });
+
+  test('without a driver: no driver event or push', async () => {
+    const { emitted, req } = cancelWith({
+      id: 'order-1', status: 'preparing', payment_method: 'card', payment_status: 'paid',
+      subtotal: '100.00', delivery_fee: '30.00', driver_id: null,
+    });
+
+    await OrderController.cancelOrder(req, mockRes());
+
+    expect(emitted.filter((e) => e.event === 'order_cancelled')).toHaveLength(0);
+    expect(notifyDriverOrderCancelled).not.toHaveBeenCalled();
   });
 });

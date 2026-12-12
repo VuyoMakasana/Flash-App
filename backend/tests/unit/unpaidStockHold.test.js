@@ -88,6 +88,8 @@ describe('notifyUserOrderUpdate: optional message', () => {
     const written = captureBody();
     pool.query.mockResolvedValueOnce({ rows: [{ push_token: 'ExponentPushToken[abc]' }] });
     await notificationService.notifyUserOrderUpdate('u1', 'o1', 'cancelled', UNPAID_CANCEL_MESSAGE);
+    // G-C: pushes are sent in the background; wait for this one to finish.
+    await notificationService.waitForInFlightPushes(1000);
     expect(JSON.stringify(written)).toContain("payment wasn't completed");
   });
 
@@ -95,6 +97,8 @@ describe('notifyUserOrderUpdate: optional message', () => {
     const written = captureBody();
     pool.query.mockResolvedValueOnce({ rows: [{ push_token: 'ExponentPushToken[abc]' }] });
     await notificationService.notifyUserOrderUpdate('u1', 'o1', 'cancelled');
+    // G-C: pushes are sent in the background; wait for this one to finish.
+    await notificationService.waitForInFlightPushes(1000);
     expect(JSON.stringify(written)).toContain('Your order has been cancelled.');
   });
 });

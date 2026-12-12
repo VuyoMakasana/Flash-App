@@ -219,12 +219,13 @@ router.get(
   DriverController.getBankAccount,
 );
 
-// FIX 6: New route to save driver push token
+// FIX 6: New route to save driver push token. G-C: the validating handler
+// (Expo token format; moves the token off any other driver account).
 router.post(
   "/push-token",
   authenticate,
   requireRole("driver"),
-  DriverController.savePushToken,
+  DriverController.registerPushToken,
 );
 
 module.exports = router;
