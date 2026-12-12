@@ -107,11 +107,24 @@ $env:EXPO_PUBLIC_API_BASE_URL = "https://api.flashdelivery.co.za"   # REQUIRED, 
 npx eas-cli update --channel production --environment production --platform ios --message "what changed"
 Remove-Item Env:EXPO_PUBLIC_API_BASE_URL
 ```
-- **Every `eas update` needs `--environment production`.** It loads the app's EAS environment variables for production (the `EXPO_PUBLIC_POSTHOG_*` analytics keys). Without it the update is bundled without them.
+- **Every `eas update` needs `--environment production`.** It loads the app's EAS environment variables for production. Without it the update is bundled without them.
 - **Since C2 (FI-118) the update stops by itself if the address is wrong.** Without `EXPO_PUBLIC_API_BASE_URL`, or with anything other than `https://api.flashdelivery.co.za` (localhost, a local-network address, the old Render address), `eas update` / `npx expo export` / `eas build` stop with `[Flash] Stopped: …` and the command to fix it. Nothing is published. Set the variable as above and run it again.
-- **With `--environment production` the local `.env` is not used.** Per Expo's docs, `eas update --environment production` bundles with the `production` EAS environment variables only and ignores the app folder's `.env` files. (Before this flag, a local `.env` with the old Render address got into a customer bundle on 27 Nov.)
-  - If the update stops at the address check even though you set the variable in the terminal, check `EXPO_PUBLIC_API_BASE_URL` in the app's **production** environment on expo.dev (project → Environment variables): it must be `https://api.flashdelivery.co.za`, or not set there. Correct it there and run the update again. I can't see or change EAS variables from here; which value wins when both are set is not confirmed.
-  - TestFlight builds are not affected: they use `eas.json`.
+- **With `--environment production` the local `.env` is not used.** Per Expo's docs, `eas update --environment production` bundles with the `production` EAS environment variables only and ignores the app folder's `.env` files. (Before this flag, a local `.env` with the old Render address got into a customer bundle on 27 Nov.) So **every `EXPO_PUBLIC_*` value the app needs must be in each project's EAS `production` environment**; a value that only exists in `.env` is left out of the update without any warning.
+  - **TestFlight builds use the same EAS `production` environment** (the `production` build profile is a store build). The one exception is `EXPO_PUBLIC_API_BASE_URL`, which `eas.json` also sets for builds. The `.env` file isn't uploaded to EAS Build (it's git-ignored).
+  - **12 Dec 2026 check (FI-263):** the last update bundles of both apps contained a PostHog key but **no Sentry DSN**. Sentry therefore never starts in either app, which is why the `react-native` Sentry project has no events.
+- **Required in the EAS `production` environment of BOTH projects** (expo.dev → the project → Environment variables → `production`; the customer app and the driver app are separate EAS projects, so add each one twice, or once as an account-wide variable):
+
+  | Variable | Visibility | Value |
+  |---|---|---|
+  | `EXPO_PUBLIC_API_BASE_URL` | Plain text | `https://api.flashdelivery.co.za` (exactly; keep setting it in the terminal as above too) |
+  | `EXPO_PUBLIC_SENTRY_DSN` | Plain text or Sensitive | The DSN of the Sentry project `react-native`. Both apps use the same project (the Sentry organization has one React Native project, beside `node` for the backend). Events should be told apart by their release, which Sentry's React Native SDK names after the app's bundle id; check this on the first events. |
+  | `EXPO_PUBLIC_POSTHOG_API_KEY` | Plain text or Sensitive | Already in the bundles; check it's in both projects. |
+  | `EXPO_PUBLIC_POSTHOG_HOST` | Plain text | `https://us.i.posthog.com` |
+
+  - **Never use the Secret visibility for these.** `eas update` runs on your computer, and Secret values can't be read outside Expo's servers, so the update would be bundled without them. Everything in an `EXPO_PUBLIC_*` variable is readable by anyone who has the app anyway.
+  - **Not needed while the apps are iPhone-only:** `EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS` and `EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID` (Google sign-in is hidden on iOS since PR E, #104; neither is in the bundles), and `GOOGLE_MAPS_API_KEY` (Android map only; iOS uses Apple Maps). Add them when Google sign-in or Android returns.
+  - **After adding the DSN:** publish an update for each app, open each app twice, and check that Sentry shows an event (for example the E3 address report, or a test error). Until then, treat "no Sentry events" as "Sentry isn't running", not "no crashes".
+  - If the update stops at the address check even though you set the variable in the terminal, check `EXPO_PUBLIC_API_BASE_URL` in the app's **production** environment: it must be exactly `https://api.flashdelivery.co.za`. Correct it there and run the update again. I can't see or change EAS variables from here; which value wins when both are set is not confirmed.
 - **Publish from a fresh terminal window** with only `EXPO_PUBLIC_API_BASE_URL` set as above. Other `EXPO_PUBLIC_*` variables left in the shell (for example `EXPO_PUBLIC_POSTHOG_HOST`) may also end up in the update. Which one wins when a value is set both in the shell and in EAS is not confirmed.
 - Publish from an up-to-date `main`, after the backend change it needs is deployed.
 - **How it reaches phones:** the app downloads the update on launch and uses it **the next time it's opened**, so close and reopen the app twice to be sure.

@@ -238,7 +238,7 @@ function createApp({ withCronJobs = false } = {}) {
 // Mounted after the request logger (tokens are redacted there) and the body
 // parser (the pages are plain HTML forms). The POSTs use the email-action
 // limiter (20 per 15 minutes per IP, C1); the GETs use the general API
-// limiter (100 per 15 minutes).
+// limiter (C1b: per IP, 600 per 15 minutes, as these requests carry no token).
   app.use(createEmailLinkPagesRouter({ authLimiter: emailActionIpLimiter, generalLimiter: limiter }));
 
 // Routes

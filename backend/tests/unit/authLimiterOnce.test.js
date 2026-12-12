@@ -131,7 +131,7 @@ describe('C1: customer and driver auth limits through the real app', () => {
   });
 
   // 25 of each (75 in all) from one IP: above every auth limit, below the
-  // general 100 per 15 minutes.
+  // general per-IP limit.
   test('/refresh, /logout and accept-terms are never limited by the login limits', async () => {
     const ip = freshIp();
     for (let i = 0; i < 25; i++) {

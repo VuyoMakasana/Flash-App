@@ -4,6 +4,35 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-12 — Reset clears the sign-in lock; general limit per account (`launch/c1b-limits`, PR C1b, founder decisions FI-251 / FI-250)
+- **FI-251, option 3:** a successful password reset clears that account's sign-in lock.
+  - Covers customers and drivers, through the app API or the emailed page.
+  - `clearSignInLock` in `rateLimiter.js` uses the login route's own key (express-validator `normalizeEmail()` on the stored email), called by both reset services after the commit.
+  - Only the per-account lock is cleared; the per-IP counters stay.
+  - Best effort: a failure is logged by role only.
+- **FI-250: the general `/api/` limit.**
+  - A genuinely signed customer/driver token counts against its account: customers 300, drivers 600 per 15 minutes. The signature check is `verifyAccessTokenSignature`: `JWT_SECRET`, HS256 pinned, from #127's FI-256 fix.
+  - A token expired up to 15 minutes ago still counts against its account; older ones don't.
+  - Everything else counts against the IP, 600 per 15 minutes: no token, forged, `alg: none`, other algorithm, other roles, admin/store tokens.
+  - A 429 says "Too many requests. Try again in X minutes." with code `RATE_LIMITED`.
+  - Unchanged: the webhook/location skips; the admin, store, order and other limiters.
+- **Numbers:**
+  - Customer: an app open was about 25 requests in 3 minutes (founder). Tracking polls every 10 s (90 per 15 min), payment confirmation every 4 s for 90 s (about 23). A heavy 15 minutes is about 150–200, so 300 is about 1.5–2x.
+  - Driver, busiest 15 minutes (estimated from the code; location pings are not counted):
+    - dashboard load 4–5 requests, about 5 times, about 25;
+    - a fetch per new-order broadcast, about 15–50 in a busy period;
+    - pull-to-refresh about 10 x 5 = 50;
+    - a delivery's 5 status changes, each followed by a reload, about 30, plus a proof photo and photo reads, about 4;
+    - chat about 17;
+    - earnings and profile about 5;
+    - the G4 fallback poller (planned), up to about 45 at one poll every 20 s while the socket is down.
+
+    That comes to about 200–230, so 300 left too little room, and drivers get 600 (about 2.6x).
+- **Ships as:** a backend deploy only. No app update (the apps already show the C1 message from `Retry-After` / `retryAfterSeconds`). No migration.
+- **CodeRabbit on #128 (fd3298c), docs only, no code change:**
+  - Inline (Minor, `IOS_RELEASE.md`): with `--environment production` the `.env` is ignored, so the Sentry DSN must be in EAS. Confirmed: the last update bundles of both apps contain no DSN (FI-263, High). §6 now lists each variable both EAS projects need, with its visibility.
+  - Architecture: the Apple 500 point added to FI-255. The driver app throwing away a renewed session when the retried request fails is real, and wider than a 429: FI-260 (High, login, pre-existing), to be fixed with FI-209 in G-C D3. Logout refused by an exhausted account budget: FI-261. Matching doesn't check whether an online driver is still there: FI-262.
+
 ## 2026-12-12 — Login limits per account and per IP (`launch/c1-login-limits`, PR C1, founder decision E2 + addition 3)
 - **Why:** one counter covered every `/api/auth/*` route: 10 requests per 15 minutes per IP, including `/refresh` and `/logout`. Every signed-in phone refreshes about every 15 minutes, so people sharing an IP used up each other's budget. Meanwhile a single account had no limit of its own.
 - **Backend (`rateLimiter.js`, `authRoutes.js`, `server.js`, `emailLinkPages.js`):** the `/api/auth/` limiter is gone. Each route now has its own limits.

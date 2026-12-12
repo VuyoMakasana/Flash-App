@@ -94,8 +94,9 @@ function mockQuery(sql, params = []) {
     return { rows: [{ driver_id: t.driver_id }], rowCount: 1 };
   }
   if (/UPDATE drivers SET password_hash = \$1/.test(sql)) {
-    mockDb.drivers.get(params[1]).password_hash = params[0];
-    return { rows: [], rowCount: 1 };
+    const d = mockDb.drivers.get(params[1]);
+    d.password_hash = params[0];
+    return { rows: /RETURNING email/.test(sql) ? [{ email: d.email }] : [], rowCount: 1 };
   }
   // Customer email_tokens (emailTokenService)
   if (/SELECT used_at, \(expires_at <= NOW\(\)\) AS expired\s+FROM email_tokens/.test(sql)) {
@@ -109,8 +110,9 @@ function mockQuery(sql, params = []) {
     return { rows: [{ user_id: t.user_id }], rowCount: 1 };
   }
   if (/UPDATE users SET password_hash = \$1/.test(sql)) {
-    mockDb.users.get(params[1]).password_hash = params[0];
-    return { rows: [], rowCount: 1 };
+    const u = mockDb.users.get(params[1]);
+    u.password_hash = params[0];
+    return { rows: /RETURNING email/.test(sql) ? [{ email: u.email }] : [], rowCount: 1 };
   }
   // Session revocation: driver-only (role filter) or the customer's (none).
   if (/UPDATE refresh_tokens SET revoked_at = NOW\(\)/.test(sql)) {
@@ -202,12 +204,18 @@ const freshIp = () => `198.51.100.${(ipSeq += 1)}`;
 
 // C1: forgot-password allows 5 per email per 15 minutes. These tests reuse
 // the same two addresses many times, as if each test were its own 15 minutes.
-const { userEmailActionAccountLimiter, driverEmailActionAccountLimiter } = require('../../src/middleware/rateLimiter');
+const {
+  userEmailActionAccountLimiter, driverEmailActionAccountLimiter,
+  userSignInAccountLimiter, driverSignInAccountLimiter,
+} = require('../../src/middleware/rateLimiter');
 
 let consoleSpies = [];
 beforeEach(() => {
   driverEmailActionAccountLimiter.resetKey(`driver:${DRIVER_EMAIL}`);
   userEmailActionAccountLimiter.resetKey(`user:${USER_EMAIL}`);
+  driverSignInAccountLimiter.resetKey(`driver:${DRIVER_EMAIL}`);
+  userSignInAccountLimiter.resetKey(`user:${USER_EMAIL}`);
+  userSignInAccountLimiter.resetKey(`user:${DRIVER_EMAIL}`);
   mockDb.drivers.clear();
   mockDb.drivers.set(DRIVER_ID, { email: DRIVER_EMAIL, password_hash: 'old-driver-hash' });
   mockDb.users.clear();
@@ -540,6 +548,51 @@ describe('/driver/reset-password pages', () => {
     const blocked = await request(app).post('/driver/reset-password').set('CF-Connecting-IP', ip).type('form').send({ token: 'x' });
     expect(blocked.status).toBe(429);
     expect(blocked.text).toContain('Too many attempts');
+  });
+});
+
+// ── C1b: a successful reset clears that account's sign-in lock (FI-251) ───
+
+describe('C1b: a successful password reset clears the sign-in lock', () => {
+  const login = (role, email) => request(app).post(`/api/auth/${role}/login`)
+    .set('CF-Connecting-IP', freshIp()).send({ email, password: 'wrong-password' });
+  const lock = async (role, email) => {
+    for (let i = 0; i < 5; i++) expect((await login(role, email)).status).toBe(401);
+    expect((await login(role, email)).status).toBe(429);
+  };
+
+  test('driver: locked, reset through the app, then sign-in is open again (typed in another case)', async () => {
+    await lock('driver', DRIVER_EMAIL.toUpperCase());
+    expect((await reset(makeDriverToken())).status).toBe(200);
+    expect((await login('driver', DRIVER_EMAIL)).status).toBe(401);
+  });
+
+  test('driver: a reset through the emailed page clears it too', async () => {
+    await lock('driver', DRIVER_EMAIL);
+    const done = await request(app).post('/driver/reset-password').set('CF-Connecting-IP', freshIp()).type('form')
+      .send({ token: makeDriverToken(), password: NEW_PW, confirm: NEW_PW });
+    expect(done.status).toBe(200);
+    expect((await login('driver', DRIVER_EMAIL)).status).toBe(401);
+  });
+
+  test('customer: locked, reset, then sign-in is open again', async () => {
+    await lock('user', USER_EMAIL);
+    const done = await request(app).post('/api/auth/user/reset-password').set('CF-Connecting-IP', freshIp())
+      .send({ token: makeCustomerToken(), newPassword: NEW_PW });
+    expect(done.status).toBe(200);
+    expect((await login('user', USER_EMAIL)).status).toBe(401);
+  });
+
+  test('a failed reset (used link) leaves the lock on', async () => {
+    await lock('driver', DRIVER_EMAIL);
+    expect((await reset(makeDriverToken({ used: true }))).status).not.toBe(200);
+    expect((await login('driver', DRIVER_EMAIL)).status).toBe(429);
+  });
+
+  test("a driver reset never clears a customer lock on the same email", async () => {
+    await lock('user', DRIVER_EMAIL);
+    expect((await reset(makeDriverToken())).status).toBe(200);
+    expect((await login('user', DRIVER_EMAIL)).status).toBe(429);
   });
 });
 
