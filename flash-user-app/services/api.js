@@ -173,6 +173,24 @@ async function expireSession() {
   throw new Error('SESSION_EXPIRED');
 }
 
+// G-C (G4): for the live connections (services/liveSocket.js). True when
+// there is a fresh token to reconnect with, false when the session is gone
+// (the user is signed out the same way as anywhere else). Never throws; a
+// connection problem keeps the tokens and returns false.
+export async function refreshSessionQuietly(staleToken) {
+  try {
+    const current = await getToken();
+    if (current && current !== staleToken) return true; // already refreshed elsewhere
+    const refreshed = await refreshSession();
+    if (refreshed) return true;
+    await clearTokens();
+    if (onSessionExpired) onSessionExpired();
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 // C1: a 401 from a sign-in call is the server's "Invalid email or password",
 // not an expired session. Before C1 it went down the refresh/logout path, so
 // a wrong password showed nothing (customer app) or "SESSION_EXPIRED" (driver

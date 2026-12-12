@@ -5,9 +5,9 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
-import { io } from 'socket.io-client';
 import * as Location from 'expo-location';
-import api, { BASE_URL, getToken } from '../services/api';
+import api from '../services/api';
+import { openLiveSocket } from '../services/liveSocket';
 import analytics from '../services/analytics';
 import { isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
 import Skeleton from '../components/Skeleton';
@@ -53,6 +53,8 @@ const STATUS_COLORS = {
 // completed/cancelled terminal states.
 const ACTIVE_DELIVERY_STATUSES = ['driver_assigned', 'driver_arrived_store', 'picked_up', 'in_transit'];
 const CONNECTION_LOST_THRESHOLD_MINUTES = 5;
+// FI-023: while the live connection is down, how often the order is re-read.
+const FALLBACK_POLL_MS = 30 * 1000;
 
 export default function TrackingScreen() {
   const route = useRoute();
@@ -160,31 +162,37 @@ export default function TrackingScreen() {
 
   useEffect(() => {
     if (!orderId) return;
+    let closed = false;
+
+    // The order as the server has it: status, driver and driver position.
+    // Used on opening and by the fallback poller below.
+    const applyOrder = (order) => {
+      setOrderStatus(order.status || 'paid');
+      if (order.driver_name) {
+        setDriver({
+          name: order.driver_name,
+          vehicle: order.driver_vehicle,
+          plate: order.driver_plate,
+          phone: order.driver_phone,
+          rating: order.driver_rating,
+          photo: order.driver_photo,
+          total_deliveries: order.driver_total_deliveries || 0,
+          verified: order.driver_verification_status === 'approved',
+        });
+      }
+      if (order.driver_lat && order.driver_lng) {
+        setDriverLocation({ lat: order.driver_lat, lng: order.driver_lng });
+      }
+      if (order.driver_location_updated_at) {
+        setLastLocationUpdate(new Date(order.driver_location_updated_at));
+      }
+    };
 
     const hydrateOrder = async () => {
       try {
         const data = await api.orders.getOrder(orderId);
-        if (!data?.order) return;
-
-        setOrderStatus(data.order.status || 'paid');
-        if (data.order.driver_name) {
-          setDriver({
-            name: data.order.driver_name,
-            vehicle: data.order.driver_vehicle,
-            plate: data.order.driver_plate,
-            phone: data.order.driver_phone,
-            rating: data.order.driver_rating,
-            photo: data.order.driver_photo,
-            total_deliveries: data.order.driver_total_deliveries || 0,
-            verified: data.order.driver_verification_status === 'approved',
-          });
-        }
-        if (data.order.driver_lat && data.order.driver_lng) {
-          setDriverLocation({ lat: data.order.driver_lat, lng: data.order.driver_lng });
-        }
-        if (data.order.driver_location_updated_at) {
-          setLastLocationUpdate(new Date(data.order.driver_location_updated_at));
-        }
+        if (!data?.order || closed) return;
+        applyOrder(data.order);
       } catch (_) {
         // Socket fallback will still keep tracking live updates.
       } finally {
@@ -194,110 +202,113 @@ export default function TrackingScreen() {
 
     hydrateOrder();
 
-    const connectSocket = async () => {
-      const token = await getToken();
-      if (!token) return;
+    // G-C (G4): the live connection always uses the current token and comes
+    // back after the server ends it (services/liveSocket.js).
+    const live = openLiveSocket();
+    const { socket } = live;
+    socketRef.current = socket;
 
-      const socket = io(BASE_URL, { auth: { token }, transports: ['websocket'] });
-      socketRef.current = socket;
-
-      socket.on('connect', () => {
-        setSocketConnected(true);
-        socket.emit('track_order', { orderId });
-        setLoading(false);
-      });
-
-      socket.on('disconnect', () => setSocketConnected(false));
-
-      // Live driver location → update map marker
-      socket.on('driver_location', (data) => {
-        if (data.driverId) {
-          setDriverLocation({ lat: data.lat, lng: data.lng });
-          if (data.timestamp) setLastLocationUpdate(new Date(data.timestamp));
-          setEta(data.eta || null);
-          if (mapRef.current) {
-            mapRef.current.animateToRegion({
-              latitude:      parseFloat(data.lat),
-              longitude:     parseFloat(data.lng),
-              latitudeDelta:  0.012,
-              longitudeDelta: 0.012,
-            }, 600);
-          }
-        }
-      });
-
-      // Order status changed
-      socket.on('order_update', (data) => {
-        if (data.orderId !== orderId) return;
-        if (data.status === 'completed' && !completedTrackedRef.current) {
+    // FI-023: ONE fallback poller while the connection is down, stopped when
+    // it comes back and when the screen closes. Before, every failed
+    // connection attempt started another 10 s poller that was never
+    // stopped (they piled up, outlived the screen and used up the API's
+    // per-IP limit), and the poll never moved the driver on the map. Every
+    // 30 s, one request: the order, its status and the driver's position.
+    let poller = null;
+    let hasConnected = false;
+    const pollOnce = async () => {
+      live.reconnectIfIdle();
+      try {
+        const data = await api.orders.getOrder(orderId);
+        const order = data?.order;
+        if (!order || closed) return;
+        if (order.status === 'completed' && !completedTrackedRef.current) {
           completedTrackedRef.current = true;
-          // order_value/time_to_deliver_minutes not available here — this
-          // event only carries { orderId, status }, and fetching the full
-          // order purely for analytics is out of scope for this pass (see
-          // analytics.js's orderCompleted comment).
-          analytics.orderCompleted({ orderId });
+          analytics.orderCompleted({ orderId, orderValue: order.total });
         }
-        setOrderStatus(data.status);
-      });
-
-      // ── Arrival milestones from backend (Part 2) ─────────────────────────
-      socket.on('arrival_update', (data) => {
-        if (data.orderId !== orderId) return;
-        // Deduplicate milestones within the session.
-        setShownMilestones(prev => {
-          if (prev.has(data.milestone)) return prev;
-          const next = new Set(prev);
-          next.add(data.milestone);
-          showBanner(data.message);
-          return next;
-        });
-      });
-
-      // ── Cash reminder (Part 2) ────────────────────────────────────────────
-      socket.on('cash_reminder', (data) => {
-        if (data.orderId === orderId) setCashReminder(true);
-      });
-
-      socket.on('connect_error', () => {
-        setLoading(false);
-        // Fallback poll every 10s if socket fails
-        const poll = async () => {
-          try {
-            const api = (await import('../services/api')).default;
-            const data = await api.orders.getOrder(orderId);
-            if (data?.order) {
-              if (data.order.status === 'completed' && !completedTrackedRef.current) {
-                completedTrackedRef.current = true;
-                analytics.orderCompleted({ orderId, orderValue: data.order.total });
-              }
-              setOrderStatus(data.order.status);
-              if (data.order.driver_name) {
-                setDriver({
-                  name:    data.order.driver_name,
-                  vehicle: data.order.driver_vehicle,
-                  plate:   data.order.driver_plate,
-                  phone:   data.order.driver_phone,
-                  rating:  data.order.driver_rating,
-                  photo:   data.order.driver_photo,
-                  total_deliveries: data.order.driver_total_deliveries || 0,
-                  verified: data.order.driver_verification_status === 'approved',
-                });
-              }
-            }
-          } catch (_) {}
-        };
-        const timer = setInterval(poll, 10000);
-        return () => clearInterval(timer);
-      });
+        applyOrder(order);
+      } catch (_) {}
+    };
+    const startPolling = () => {
+      setLoading(false);
+      if (poller || closed) return;
+      poller = setInterval(pollOnce, FALLBACK_POLL_MS);
+    };
+    const stopPolling = () => {
+      if (poller) { clearInterval(poller); poller = null; }
     };
 
-    connectSocket();
+    socket.on('connect', () => {
+      stopPolling();
+      setSocketConnected(true);
+      socket.emit('track_order', { orderId });
+      setLoading(false);
+      // Back after a gap: catch up on anything missed meanwhile.
+      if (hasConnected) pollOnce();
+      hasConnected = true;
+    });
+
+    socket.on('disconnect', () => {
+      setSocketConnected(false);
+      startPolling();
+    });
+    socket.on('connect_error', startPolling);
+
+    // Live driver location → update map marker
+    socket.on('driver_location', (data) => {
+      if (data.driverId) {
+        setDriverLocation({ lat: data.lat, lng: data.lng });
+        if (data.timestamp) setLastLocationUpdate(new Date(data.timestamp));
+        setEta(data.eta || null);
+        if (mapRef.current) {
+          mapRef.current.animateToRegion({
+            latitude:      parseFloat(data.lat),
+            longitude:     parseFloat(data.lng),
+            latitudeDelta:  0.012,
+            longitudeDelta: 0.012,
+          }, 600);
+        }
+      }
+    });
+
+    // Order status changed
+    socket.on('order_update', (data) => {
+      if (data.orderId !== orderId) return;
+      if (data.status === 'completed' && !completedTrackedRef.current) {
+        completedTrackedRef.current = true;
+        // order_value/time_to_deliver_minutes not available here — this
+        // event only carries { orderId, status }, and fetching the full
+        // order purely for analytics is out of scope for this pass (see
+        // analytics.js's orderCompleted comment).
+        analytics.orderCompleted({ orderId });
+      }
+      setOrderStatus(data.status);
+    });
+
+    // ── Arrival milestones from backend (Part 2) ─────────────────────────
+    socket.on('arrival_update', (data) => {
+      if (data.orderId !== orderId) return;
+      // Deduplicate milestones within the session.
+      setShownMilestones(prev => {
+        if (prev.has(data.milestone)) return prev;
+        const next = new Set(prev);
+        next.add(data.milestone);
+        showBanner(data.message);
+        return next;
+      });
+    });
+
+    // ── Cash reminder (Part 2) ────────────────────────────────────────────
+    socket.on('cash_reminder', (data) => {
+      if (data.orderId === orderId) setCashReminder(true);
+    });
 
     return () => {
-      if (socketRef.current) {
-        socketRef.current.emit('stop_tracking', { orderId });
-        socketRef.current.disconnect();
-      }
+      closed = true;
+      stopPolling();
+      socket.emit('stop_tracking', { orderId });
+      live.close();
+      if (socketRef.current === socket) socketRef.current = null;
     };
   }, [orderId, showBanner]);
 

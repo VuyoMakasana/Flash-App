@@ -7,8 +7,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { io } from 'socket.io-client';
-import { BASE_URL, getToken } from '../services/api';
+import { openLiveSocket } from '../services/liveSocket';
 import api from '../services/api';
 import { useFlash } from '../context/FlashContext';
 import { alertOnce, alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../services/networkError';
@@ -64,22 +63,29 @@ export default function ChatScreen() {
   // ── Load history + connect socket ─────────────────────────────────────────
   useEffect(() => {
     if (!orderId) return;
+    let cancelled = false;
+    let live = null;
 
     const init = async () => {
       // 1. Load message history
       await loadHistory();
+      if (cancelled) return; // the screen closed meanwhile: don't connect
       setLoading(false);
 
-      // 2. Connect Socket.io for real-time messages
-      const token = await getToken();
-      if (!token) return;
-
-      const socket = io(BASE_URL, { auth: { token }, transports: ['websocket'] });
+      // 2. Connect Socket.io for real-time messages. G-C (G4): the current
+      // token on every (re)connect, and back after the server ends the
+      // connection (services/liveSocket.js). On a reconnect the history is
+      // read again (merged), so messages sent meanwhile appear.
+      live = openLiveSocket();
+      const { socket } = live;
       socketRef.current = socket;
+      let hasConnected = false;
 
       socket.on('connect', () => {
         setConnected(true);
         socket.emit('track_order', { orderId }); // join the order room
+        if (hasConnected) loadHistory();
+        hasConnected = true;
       });
 
       socket.on('disconnect', () => setConnected(false));
@@ -99,10 +105,12 @@ export default function ChatScreen() {
     init();
 
     return () => {
-      if (socketRef.current) {
-        socketRef.current.emit('stop_tracking', { orderId });
-        socketRef.current.disconnect();
+      cancelled = true;
+      if (live) {
+        live.socket.emit('stop_tracking', { orderId });
+        live.close();
       }
+      socketRef.current = null;
     };
   }, [orderId, loadHistory]);
 
