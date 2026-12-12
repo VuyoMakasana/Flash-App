@@ -32,6 +32,28 @@ const generateToken = (id, role, status = null) => {
 
 
 
+// FI-256: the algorithm customer and driver access tokens are signed with
+// (jwt.sign's default for a string secret, used by generateToken above).
+// Pinned wherever such a token is checked outside middleware/auth.js, so an
+// "alg: none" or other-algorithm token is never accepted there.
+const ACCESS_TOKEN_ALGORITHMS = Object.freeze(['HS256']);
+
+// The token's claims when its signature is genuine (JWT_SECRET, HS256),
+// otherwise null. Expiry is NOT checked here: callers that care about it
+// look at `exp` themselves (logout must still work for a lapsed token).
+const verifyAccessTokenSignature = (token) => {
+  if (typeof token !== 'string' || !token) return null;
+  try {
+    const decoded = jwt.verify(token, getRequired('JWT_SECRET', 'auth'), {
+      algorithms: [...ACCESS_TOKEN_ALGORITHMS],
+      ignoreExpiration: true,
+    });
+    return decoded && typeof decoded === 'object' ? decoded : null;
+  } catch (_) {
+    return null;
+  }
+};
+
 const generateRefreshToken = () => {
   // 48 random bytes = 384 bits of entropy. Impossible to guess.
   return crypto.randomBytes(48).toString("hex");
@@ -148,6 +170,7 @@ const retry = async (fn, maxRetries = 3, delay = 1000) => {
 
 module.exports = {
   generateToken, generateRefreshToken,
+  ACCESS_TOKEN_ALGORITHMS, verifyAccessTokenSignature,
   computeCommission,
   validateProductPrice, validateProductCostPrice, MAX_PRODUCT_PRICE,
   formatCurrency, calculateDistance, estimateDeliveryTime,
