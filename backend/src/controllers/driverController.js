@@ -226,7 +226,7 @@ class DriverController {
         }
       }
 
-      await Driver.setOnlineStatus(req.userId, online);
+      await Driver.setOnlineStatus(req.userId, online, lat, lng);
       res.json({ online: !!online });
     } catch (err) {
       console.error('[Driver] setOnlineStatus error:', err.message);

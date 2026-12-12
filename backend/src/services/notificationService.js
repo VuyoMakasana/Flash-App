@@ -3,6 +3,7 @@ const Sentry = require("@sentry/node");
 const db = require("../config/database");
 const logger = require("../config/logger");
 const pushReceipts = require("./pushReceipts");
+const { DRIVER_SILENT_MINUTES, recentlyHeardFromSql } = require("./driverAvailability");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Expo push sender (G-C / G6).
@@ -42,12 +43,15 @@ const PUSH_TTL_SECONDS = Object.freeze({
   trust_request:                24 * 60 * 60,
   trust_response:               24 * 60 * 60,
   payout_destination_changed:   24 * 60 * 60,
+  driver_availability:          10 * 60, // replaced by the next one anyway
 });
 const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
 
 // Founder addition: collapseId only for order updates and offers (a newer
 // one replaces the older on the lock screen), never for chat.
 function collapseIdFor(type, orderId) {
+  // FI-262: one reminder on the lock screen at most, a newer one replaces it.
+  if (type === "driver_availability") return "driver-availability";
   if (!orderId) return undefined;
   if (type === "order_update") return `order-${orderId}`;
   if (type === "new_order") return `offer-${orderId}`;
@@ -381,7 +385,7 @@ const isValidPushToken = (token) => typeof token === "string" && EXPO_TOKEN_RE.t
 // ── Helpers used by the order flow ───────────────────────────────────────────
 
 // The offer push skips drivers who already have an active order (they
-// can't accept another). The preferred (trusted) driver path is not
+// can't accept another) and drivers who have gone silent (FI-262). The preferred (trusted) driver path is not
 // filtered: the customer chose that driver and the exclusive window is short.
 function notifyDriversNewOrder(orderId, isCashDelivery = false, preferredDriverId = null, preferredDriverExpiresAt = null) {
   const eventAt = Date.now();
@@ -401,16 +405,20 @@ function notifyDriversNewOrder(orderId, isCashDelivery = false, preferredDriverI
         [preferredDriverId],
       );
     } else {
+      // FI-262: and drivers we haven't heard from recently (the same cutoff
+      // as auto-match and the connection-lost cron).
       result = await db.query(
         `SELECT d.push_token FROM drivers d
          WHERE d.is_online = true
            AND d.status = 'approved'
            AND d.push_token IS NOT NULL
+           AND ${recentlyHeardFromSql(1)}
            AND NOT EXISTS (
              SELECT 1 FROM orders o
              WHERE o.driver_id = d.id
                AND o.status IN ('driver_assigned', 'driver_arrived_store', 'picked_up', 'in_transit')
            )`,
+        [DRIVER_SILENT_MINUTES],
       );
     }
 
@@ -444,6 +452,26 @@ function notifyDriverAssigned(driverId, orderId) {
       eventAt,
     });
     reportPushFailure(pushResult, { orderId, driverId, notificationType: "driver_assigned" });
+  });
+}
+
+// FI-262 (decision F2): an online, idle driver we haven't heard from in 25
+// minutes (on iPhone, usually parked with Flash in the background) is asked
+// to open Flash, which puts them back into matching. Sent once per silent
+// spell; see driverAvailability.remindSilentDrivers.
+function notifyDriverAvailabilityReminder(driverId) {
+  const eventAt = Date.now();
+  return runInBackground("notifyDriverAvailabilityReminder", async () => {
+    const token = await tokenFor("drivers", driverId);
+    if (!token) return;
+    const pushResult = await sendPushNotification({
+      tokens: [token],
+      title: "Still taking orders?",
+      body: "Open Flash so we can send you new orders. If you're done for now, go offline.",
+      data: { type: "driver_availability" },
+      eventAt,
+    });
+    reportPushFailure(pushResult, { driverId, notificationType: "driver_availability" });
   });
 }
 
@@ -552,6 +580,7 @@ module.exports = {
   notifyDriversNewOrder,
   notifyDriverAssigned,
   notifyDriverOrderCancelled,
+  notifyDriverAvailabilityReminder,
   notifyUserOrderUpdate,
   notifyUserReturnUpdate,
   notifyNewMessage,

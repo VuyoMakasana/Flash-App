@@ -37,7 +37,7 @@ const logout = (token, body = {}) => {
   return r.send(body);
 };
 const revokedInserts = () => mockSql.filter((q) => /INSERT INTO revoked_tokens/.test(q.sql));
-const onlineWrites = () => mockSql.filter((q) => /UPDATE drivers SET is_online/.test(q.sql));
+const onlineWrites = () => mockSql.filter((q) => /UPDATE drivers\s+SET is_online/.test(q.sql));
 const refreshRevokes = () => mockSql.filter((q) => /UPDATE refresh_tokens SET revoked_at/.test(q.sql));
 
 test('a valid driver token: its jti is revoked and the driver goes offline', async () => {
@@ -46,7 +46,7 @@ test('a valid driver token: its jti is revoked and the driver goes offline', asy
   expect(res.body).toEqual({ success: true });
   expect(revokedInserts().map((q) => q.params[0])).toEqual(['jti-valid']);
   expect(onlineWrites()).toHaveLength(1);
-  expect(onlineWrites()[0].params).toEqual([false, DRIVER_ID]);
+  expect(onlineWrites()[0].params).toEqual([false, DRIVER_ID, null, null]); // going offline keeps the stored position
 });
 
 test('an expired genuine token still logs its owner out', async () => {

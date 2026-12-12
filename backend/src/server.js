@@ -558,7 +558,10 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
 
           // Penalise the driver — increment cancel count
           await pool.query(
-            `UPDATE drivers SET cancel_count = COALESCE(cancel_count, 0) + 1, updated_at = NOW() WHERE id = $1`,
+            // FI-262: no updated_at here. updated_at is the "heard from this
+            // driver" signal, and this cron acting on a silent driver is not
+            // a sign of life (it would put them back into matching).
+            `UPDATE drivers SET cancel_count = COALESCE(cancel_count, 0) + 1 WHERE id = $1`,
             [order.driver_id]
           );
 
@@ -638,28 +641,30 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // inside the same order of magnitude as the pre-pickup cron's 45-minute
   // window, without waiting that long on an order already in progress.
   job("flag-driver-connection-lost", "*/10 * * * *", async () => {
+    // F1: one "silent" cutoff, shared with auto-match and the offer push.
+    const { DRIVER_SILENT_MINUTES, remindSilentDrivers } = require('./services/driverAvailability');
     try {
       const staleActive = await pool.query(`
         SELECT o.id, o.order_number, o.driver_id, o.status
         FROM orders o
         JOIN drivers d ON d.id = o.driver_id
         WHERE o.status IN ('picked_up', 'in_transit')
-          AND d.updated_at < NOW() - INTERVAL '25 minutes'
+          AND d.updated_at < NOW() - make_interval(mins => $1)
           AND o.driver_connection_flagged_at IS NULL
-      `);
+      `, [DRIVER_SILENT_MINUTES]);
 
       for (const order of staleActive.rows) {
         await pool.query(
           `UPDATE orders SET driver_connection_flagged_at = NOW() WHERE id = $1`,
           [order.id],
         );
-        console.warn(`[Cron] Order ${order.id} (${order.order_number}) — driver ${order.driver_id} hasn't sent a location update in over 25 minutes while ${order.status}. Flagged for admin review.`);
+        console.warn(`[Cron] Order ${order.id} (${order.order_number}) — driver ${order.driver_id} hasn't sent a location update in over ${DRIVER_SILENT_MINUTES} minutes while ${order.status}. Flagged for admin review.`);
         if (_io) {
           _io.to('admin').emit('fleet_alert', {
             type: 'driver_connection_lost',
             orderId: order.id,
             orderNumber: order.order_number,
-            message: `Order ${order.order_number}'s driver hasn't sent a location update in over 25 minutes while the order is ${order.status} — their connection may be lost.`,
+            message: `Order ${order.order_number}'s driver hasn't sent a location update in over ${DRIVER_SILENT_MINUTES} minutes while the order is ${order.status} — their connection may be lost.`,
           });
         }
         // FI-029 (#58): nothing listens on the 'admin' socket room; email is
@@ -675,7 +680,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
               `Order: ${order.order_number} (${order.id})`,
               `Status: ${order.status}`,
               `Driver: ${order.driver_id}`,
-              'No location update from the driver for over 25 minutes while the order is with them. Contact the driver and the customer.',
+              `No location update from the driver for over ${DRIVER_SILENT_MINUTES} minutes while the order is with them. Contact the driver and the customer.`,
             ],
           }).catch((mailErr) => {
             console.warn(`[Cron] Could not email the driver-connection alert for order ${orderRef}:`, mailErr.message);
@@ -686,6 +691,16 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       }
     } catch (e) {
       console.warn('[Cron] Driver-connection staleness detection error:', e.message);
+    }
+
+    // FI-262 (F2): ask online, idle drivers who have gone silent to open
+    // Flash, once per silent spell, only while Flash is open for orders.
+    // Its own try, so a failure here never hides the flagging above.
+    try {
+      const { reminded } = await remindSilentDrivers();
+      if (reminded) console.log(`[Cron] Reminded ${reminded} silent online driver(s) to open Flash.`);
+    } catch (e) {
+      console.warn('[Cron] Silent-driver reminder error:', e.message);
     }
   });
 
