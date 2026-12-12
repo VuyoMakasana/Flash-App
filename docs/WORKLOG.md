@@ -38,6 +38,10 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 - **Ships as:** backend deploy on Render, then an OTA for both apps (customer runtime 1.1.0, driver runtime 1.0.1). No migration.
 - **Recorded:** FI-250 (general 100/15 min per-IP limit, shared IPs), FI-251 (re-locking; options), FI-252 (fixed), FI-253 (counters in memory: a restart clears them; with FI-030), FI-254 (the window can start before the first wrong password).
 - **CodeRabbit (1 review, 2 Minor inline):** FI-254 recorded (the window starts at the first attempt, not the first 401; the lock is shorter, never longer; on the re-review, the count can also be slightly off across a window boundary, so no exact "5 per window" claim). The wording was corrected in the comment, the WORKLOG and the PR. `IOS_RELEASE.md` §6: the `.env` advice was wrong with `--environment production` (Expo's docs: only the EAS environment's variables are used). Rewritten to point at the production EAS variable. Architecture notes: FI-255 recorded (a rejected Apple credential returns 500, so it isn't counted by the sign-in limit); the local-IPv6 note is FI-247.
+- **Re-review (2 more rounds):** docs only, except **FI-256 (High, security)**: `logout` trusted an unverified token (`jwt.decode`), so anyone could set any driver offline, and C1 had raised its per-IP rate.
+  - **Fixed with founder approval:** a genuine signature is now required (`verifyAccessTokenSignature`: `JWT_SECRET`, HS256 pinned, expiry ignored), and a failed check changes nothing.
+  - **Tests:** `logoutVerifiesToken.test.js` (9; mutation-checked: 4 fail with the old `jwt.decode`).
+  - FI-257 recorded: the other `jwt.verify` calls don't pin algorithms.
 
 ## 2026-12-11 — Server address guard for both apps (`launch/c2-api-address-guard`, PR C2, founder decisions E3/E5)
 - **Why:** a driver-app OTA was published without `EXPO_PUBLIC_API_BASE_URL`. `eas update` doesn't read `eas.json` build profiles, so `services/api.js` fell back to `http://localhost:3000` and every driver login failed (FI-118).

@@ -174,14 +174,12 @@ describe('Token revocation', () => {
 
   test('logout inserts jti into revoked_tokens', async () => {
     pool.query.mockResolvedValue({ rows: [] });
-    // logout() decodes the bearer token itself via jwt.decode() to read its
-    // jti - jsonwebtoken is auto-mocked in this file, so without an explicit
-    // return value here jwt.decode() resolves to undefined and the insert
-    // this test claims to verify never actually happens (the previous
-    // version of this test passed regardless, because it never set this up
-    // and the assertion was checked inside a `typeof === 'function'` guard
-    // that silently no-ops if the shape is ever wrong).
-    jwt.decode.mockReturnValue({
+    // FI-256: logout() checks the bearer token's signature itself
+    // (utils/helpers verifyAccessTokenSignature -> jwt.verify, HS256 pinned,
+    // expiry ignored) before reading its jti. jsonwebtoken is auto-mocked in
+    // this file, so the verified claims are set here. A token that fails the
+    // check is covered in logoutVerifiesToken.test.js.
+    jwt.verify.mockReturnValue({
       jti: 'some-jti-value',
       exp: Math.floor(Date.now() / 1000) + 900,
     });
@@ -202,6 +200,8 @@ describe('Token revocation', () => {
     );
     expect(revokeCall).toBeDefined();
     expect(revokeCall[1]).toEqual(['some-jti-value', expect.any(Date)]);
+    expect(jwt.verify).toHaveBeenCalledWith('mock.token', expect.any(String), { algorithms: ['HS256'], ignoreExpiration: true });
+    expect(jwt.decode).not.toHaveBeenCalled();
   });
 });
 

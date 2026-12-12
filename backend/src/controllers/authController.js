@@ -3,14 +3,13 @@
 // and all existing functionality unchanged.
 'use strict';
 
-const jwt    = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const User   = require('../models/User');
 const Driver = require('../models/Driver');
 const pool   = require('../config/database');
-const { generateToken, generateRefreshToken } = require('../utils/helpers');
+const { generateToken, generateRefreshToken, verifyAccessTokenSignature } = require('../utils/helpers');
 const { validationResult } = require('express-validator');
 const { verifyAppleToken }  = require('../services/appleAuthService');
 const { verifyGoogleToken } = require('../services/googleAuthService');
@@ -529,11 +528,18 @@ class AuthController {
     const { refreshToken } = req.body;
     const authHeader       = req.headers.authorization;
 
-    if (authHeader?.startsWith('Bearer ')) {
+    // FI-256: only a token with a genuine signature (JWT_SECRET, HS256) may
+    // change anything. Before, jwt.decode() trusted any token, so a
+    // hand-made one naming a driver set that driver offline and could add
+    // rows to revoked_tokens. Expiry is ignored on purpose: an owner whose
+    // access token has lapsed can still log out. A token that fails the
+    // check changes nothing, and the answer is the same either way.
+    const decoded = authHeader?.startsWith('Bearer ')
+      ? verifyAccessTokenSignature(authHeader.slice('Bearer '.length))
+      : null;
+    if (decoded) {
       try {
-        const token   = authHeader.replace('Bearer ', '');
-        const decoded = jwt.decode(token);
-        if (decoded?.jti) {
+        if (decoded.jti) {
           const expiresAt = new Date(decoded.exp * 1000);
           await pool.query(
             `INSERT INTO revoked_tokens (jti, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
