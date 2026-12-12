@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const pool = require('../config/database');
 const { TOKEN_STATES } = require('./emailTokenService');
+const { clearSignInLock } = require('../middleware/rateLimiter');
 
 const TOKEN_BYTES = 48;
 const TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour, as the customer link
@@ -89,6 +90,7 @@ async function resetDriverPasswordWithToken(token, newPassword) {
   const passwordHash = await bcrypt.hash(newPassword, 12);
   const client = await pool.connect();
   let spent = false;
+  let email = null;
   try {
     await client.query('BEGIN');
     const { rows } = await client.query(
@@ -101,10 +103,11 @@ async function resetDriverPasswordWithToken(token, newPassword) {
     );
     if (rows.length) {
       const driverId = rows[0].driver_id;
-      await client.query(
-        'UPDATE drivers SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+      const updated = await client.query(
+        'UPDATE drivers SET password_hash = $1, updated_at = NOW() WHERE id = $2 RETURNING email',
         [passwordHash, driverId],
       );
+      email = updated.rows[0] ? updated.rows[0].email : null;
       // Sign the driver out on every device. Only driver sessions: user_id
       // has no foreign key, so the role filter keeps a customer session that
       // happened to share the id untouched.
@@ -124,7 +127,11 @@ async function resetDriverPasswordWithToken(token, newPassword) {
   } finally {
     client.release();
   }
-  if (spent) return { ok: true };
+  if (spent) {
+    // C1b (FI-251): the new password must not wait out a sign-in lock.
+    if (email) await clearSignInLock('driver', email);
+    return { ok: true };
+  }
   return { ok: false, state: await getTokenState(token) };
 }
 

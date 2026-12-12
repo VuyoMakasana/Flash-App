@@ -14,6 +14,7 @@
 
 const bcrypt = require('bcryptjs');
 const pool = require('../config/database');
+const { clearSignInLock } = require('../middleware/rateLimiter');
 
 const TOKEN_TYPES = Object.freeze({
   EMAIL_VERIFICATION: 'email_verification',
@@ -114,17 +115,23 @@ async function resetPasswordWithToken(token, newPassword) {
   if (state !== TOKEN_STATES.VALID) return { ok: false, state };
 
   const hash = await bcrypt.hash(newPassword, 12);
-  return spendToken(token, TOKEN_TYPES.PASSWORD_RESET, async (client, userId) => {
-    await client.query(
-      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+  let email = null;
+  const result = await spendToken(token, TOKEN_TYPES.PASSWORD_RESET, async (client, userId) => {
+    const { rows } = await client.query(
+      `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2 RETURNING email`,
       [hash, userId],
     );
+    email = rows[0] ? rows[0].email : null;
     // Sign the customer out on every device.
     await client.query(
       `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId],
     );
   });
+  // C1b (FI-251): after the commit, the new password must not wait out a
+  // sign-in lock someone else caused.
+  if (result.ok && email) await clearSignInLock('user', email);
+  return result;
 }
 
 module.exports = {

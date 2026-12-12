@@ -13,6 +13,8 @@
  */
 
 const rateLimit = require('express-rate-limit');
+const { body } = require('express-validator');
+const logger = require('../config/logger');
 
 let redisStore = null;
 
@@ -152,6 +154,26 @@ function createSignInAccountLimiter(role) {
 }
 const userSignInAccountLimiter = createSignInAccountLimiter('user');
 const driverSignInAccountLimiter = createSignInAccountLimiter('driver');
+
+// C1b (founder, FI-251 option 3): a successful password reset clears that
+// account's sign-in lock, so someone keeping the lock on can't stop the
+// owner signing in with the new password. The key is built exactly as the
+// login route builds it: the same express-validator normalizeEmail() on the
+// account's stored email (it is idempotent, so a stored address and every
+// typed variant of it give one key). Only the per-account lock is cleared;
+// the per-IP counters are untouched. Best effort: the reset has already
+// succeeded, so a failure is logged (role only, never the email) and the
+// lock just runs out as usual.
+async function clearSignInLock(role, email) {
+  const limiter = role === 'driver' ? driverSignInAccountLimiter : userSignInAccountLimiter;
+  try {
+    const req = { body: { email: String(email || '') } };
+    await body('email').normalizeEmail().run(req);
+    await limiter.resetKey(`${role}:${normalizedEmailKey(req)}`);
+  } catch (err) {
+    logger.warn({ role, err: err && err.message }, 'Could not clear the sign-in lock after a password reset');
+  }
+}
 
 // Email-sending and account creation, per IP: 20 requests per 15 minutes.
 const emailActionIpLimiter = rateLimit(authLimiterOptions({ max: 20 }));
@@ -367,6 +389,7 @@ module.exports = {
   signInIpLimiter,
   userSignInAccountLimiter,
   driverSignInAccountLimiter,
+  clearSignInLock,
   emailActionIpLimiter,
   userEmailActionAccountLimiter,
   driverEmailActionAccountLimiter,
