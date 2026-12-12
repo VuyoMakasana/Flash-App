@@ -2,7 +2,10 @@
  * flash-user-app/screens/SettingsScreen.js
  *
  * MEDIUM-5 FIX: New settings screen for the user app.
- *   - Notification preferences (order updates, promotions)
+ *   - FI-265: no notification switches. The two that were here (order
+ *     updates, promotions) were screen state only and changed nothing, so
+ *     they were removed (founder, 2026-12-12). None come back until they
+ *     really do something. Notifications are switched off in iOS Settings.
  *   - Dark mode (always on — informational)
  *   - Privacy policy
  *   - Account deletion
@@ -11,7 +14,7 @@
 import React, { useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Switch, Alert, Linking, ActivityIndicator,
+  Alert, Linking, ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
@@ -25,8 +28,6 @@ export default function SettingsScreen() {
   const navigation = useNavigation();
   const { logout } = useFlash();
 
-  const [pushOrders,  setPushOrders]  = useState(true);
-  const [pushPromos,  setPushPromos]  = useState(true);
   const [deleting,    setDeleting]    = useState(false);
 
   const handleDeleteAccount = () => {
@@ -81,30 +82,9 @@ export default function SettingsScreen() {
         <View style={{ width: 36 }} />
       </View>
 
-      {/* Notifications */}
-      <Text style={styles.sectionLabel}>NOTIFICATIONS</Text>
-      <View style={styles.card}>
-        {/* D5: Notification History is hidden for launch. Nothing stores
-            notifications for it to list; a real inbox needs a new table
-            (recorded as an FI). */}
-        <Row icon="bag-outline" label="Order status updates">
-          <Switch
-            value={pushOrders}
-            onValueChange={setPushOrders}
-            trackColor={{ false: '#374151', true: '#f59e0b' }}
-            thumbColor="#fff"
-          />
-        </Row>
-        <View style={styles.divider} />
-        <Row icon="pricetag-outline" label="Flash deals & promotions">
-          <Switch
-            value={pushPromos}
-            onValueChange={setPushPromos}
-            trackColor={{ false: '#374151', true: '#f59e0b' }}
-            thumbColor="#fff"
-          />
-        </Row>
-      </View>
+      {/* No NOTIFICATIONS section: Notification History is hidden (D5,
+          no inbox yet: FI-267) and the two switches did nothing (FI-265).
+          Add a switch here only once the server honours it. */}
 
       {/* Appearance */}
       <Text style={styles.sectionLabel}>APPEARANCE</Text>
