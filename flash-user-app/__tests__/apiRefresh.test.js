@@ -1,8 +1,8 @@
 /**
  * E4 (pre-TestFlight): one shared session refresh, and logout only when
  * /auth/refresh itself refuses the session (401/403). Network errors,
- * timeouts, 429 and 5xx keep the tokens and throw a "couldn't connect"
- * error (code 'NETWORK'). Also E7: initialize sends saveCard only when true.
+ * timeouts and 5xx keep the tokens and throw a "couldn't connect"
+ * error (code 'NETWORK'); a 429 keeps them and throws RATE_LIMITED (C1). Also E7: initialize sends saveCard only when true.
  */
 const mockStore = {};
 jest.mock('expo-secure-store', () => ({
@@ -134,7 +134,6 @@ test.each([401, 403])('/auth/refresh answers %i: tokens cleared, session-expired
 
 test.each([
   ['a dropped connection', async () => { throw new TypeError('Network request failed'); }],
-  ['a 429', async () => reply(429, { error: 'Too many requests' })],
   ['a 500', async () => reply(500, { error: 'Token refresh failed' })],
   ['a 503', async () => reply(503, {})],
   ['a 200 without a token', async () => reply(200, {})],
@@ -146,6 +145,40 @@ test.each([
   expect(mockStore.FLASH_TOKEN).toBe('old-access');
   expect(mockStore.FLASH_REFRESH_TOKEN).toBe('old-refresh');
   expect(onExpired).not.toHaveBeenCalled();
+});
+
+// C1: a 429 on refresh keeps the tokens (no logout) and says how long to wait.
+test('a 429 on refresh: tokens KEPT, no logout, RATE_LIMITED with the minutes left', async () => {
+  serverAcceptingOnly('never', async () => ({
+    ...reply(429, { error: 'Too many requests, please try again later.' }),
+    headers: { get: (h) => (h.toLowerCase() === 'retry-after' ? '300' : null) },
+  }));
+  const err = await api.payments.getStatus('o1').catch((e) => e);
+  expect(err.code).toBe('RATE_LIMITED');
+  expect(err.status).toBe(429);
+  expect(err.message).toBe('Too many attempts. Try again in 5 minutes.');
+  expect(err.retryAfterSeconds).toBe(300);
+  expect(mockStore.FLASH_TOKEN).toBe('old-access');
+  expect(mockStore.FLASH_REFRESH_TOKEN).toBe('old-refresh');
+  expect(onExpired).not.toHaveBeenCalled();
+});
+
+test('C1: a sign-in 429 keeps the server text and carries code RATE_LIMITED', async () => {
+  global.fetch.mockResolvedValueOnce(reply(429, {
+    error: 'Too many attempts. Try again in 12 minutes.', code: 'RATE_LIMITED', retryAfterSeconds: 700,
+  }));
+  const err = await api.payments.getStatus('o1').catch((e) => e);
+  expect(err.message).toBe('Too many attempts. Try again in 12 minutes.');
+  expect(err.code).toBe('RATE_LIMITED');
+  expect(err.retryAfterSeconds).toBe(700);
+  expect(err.status).toBe(429);
+});
+
+test('C1: a 429 with no minutes anywhere still reads calmly', async () => {
+  global.fetch.mockResolvedValueOnce(reply(429, { error: 'Too many requests, please try again later.' }));
+  const err = await api.payments.getStatus('o1').catch((e) => e);
+  expect(err.message).toBe('Too many attempts. Please wait a few minutes and try again.');
+  expect(err.code).toBe('RATE_LIMITED');
 });
 
 test('a refresh timeout keeps the tokens', async () => {
@@ -205,6 +238,37 @@ test('no refresh token stored: session expired, as before', async () => {
   global.fetch.mockResolvedValue(reply(401, { error: 'expired' }));
   await expect(api.payments.getStatus('o1')).rejects.toThrow('SESSION_EXPIRED');
   expect(onExpired).toHaveBeenCalledTimes(1);
+});
+
+describe('C1: sign-in answers', () => {
+  test('a wrong password (401 on login) shows the server text: no refresh, no logout', async () => {
+    global.fetch.mockResolvedValue(reply(401, { error: 'Invalid email or password' }));
+    const err = await api.auth.login('a@example.com', 'wrong').catch((e) => e);
+    expect(err.message).toBe('Invalid email or password');
+    expect(err.status).toBe(401);
+    expect(global.fetch.mock.calls.filter(([u]) => isRefresh(u))).toHaveLength(0);
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(mockStore.FLASH_REFRESH_TOKEN).toBe('old-refresh');
+  });
+
+  test('a locked account (429 on login) says how many minutes are left', async () => {
+    global.fetch.mockResolvedValue(reply(429, {
+      error: 'Too many attempts. Try again in 14 minutes.', code: 'RATE_LIMITED', retryAfterSeconds: 821,
+    }));
+    const err = await api.auth.login('a@example.com', 'wrong').catch((e) => e);
+    expect(err.message).toBe('Too many attempts. Try again in 14 minutes.');
+    expect(err.code).toBe('RATE_LIMITED');
+    expect(onExpired).not.toHaveBeenCalled();
+  });
+
+  test.each(['/auth/user/apple', '/auth/user/google'])('a 401 from %s is shown, not a logout', async (path) => {
+    global.fetch.mockResolvedValue(reply(401, { error: 'Sign in failed' }));
+    const call = path.endsWith('apple') ? api.auth.appleSignIn('t', null, null) : api.auth.googleSignIn('t');
+    const err = await call.catch((e) => e);
+    expect(String(global.fetch.mock.calls[0][0])).toContain(`/api${path}`);
+    expect(err.message).toBe('Sign in failed');
+    expect(onExpired).not.toHaveBeenCalled();
+  });
 });
 
 describe('E7: payments.initialize body', () => {

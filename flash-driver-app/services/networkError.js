@@ -13,6 +13,8 @@
  *    people); anything else gets the fallback.
  *  - alertOnce(title, message, buttons): Alert.alert, but never a second
  *    one while the first is still on screen.
+ *  - rateLimitedError(body, retryAfterHeader) (C1): the Error for a 429,
+ *    code 'RATE_LIMITED', saying how many minutes are left.
  *
  * Screen data loads must not use alerts at all: they show an in-screen
  * state (components/LoadError.js).
@@ -31,8 +33,33 @@ export function isConnectionError(e) {
   return RAW_CONNECTION_TEXT.test(String(e.message || ''));
 }
 
+// C1: a 429. The sign-in and email routes answer "Too many attempts. Try
+// again in X minutes." with retryAfterSeconds; other limits send only a
+// Retry-After header (seconds), so the minutes are worked out from that.
+export function rateLimitMessage(seconds) {
+  if (!(seconds > 0)) return 'Too many attempts. Please wait a few minutes and try again.';
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+}
+
+export function rateLimitedError(body, retryAfterHeader) {
+  const fromBody = Number(body && body.retryAfterSeconds);
+  const fromHeader = Number(retryAfterHeader);
+  const seconds = fromBody > 0 ? fromBody : (fromHeader > 0 ? fromHeader : null);
+  const serverText = body && typeof body.error === 'string' && /try again in \d+ minute/i.test(body.error)
+    ? body.error
+    : null;
+  const error = new Error(serverText || rateLimitMessage(seconds));
+  error.code = 'RATE_LIMITED';
+  if (seconds) error.retryAfterSeconds = seconds;
+  return error;
+}
+
 export function friendlyMessage(e, fallback = 'Something went wrong. Please try again.') {
   if (isConnectionError(e)) return CONNECTION_MESSAGE;
+  if (e && e.code === 'RATE_LIMITED' && !(typeof e.message === 'string' && e.message.trim())) {
+    return rateLimitMessage(e.retryAfterSeconds);
+  }
   const text = e && typeof e.message === 'string' ? e.message.trim() : '';
   // 'SESSION_EXPIRED' is handled by the app (back to sign in), never shown.
   if (!text || text === 'SESSION_EXPIRED') return fallback;

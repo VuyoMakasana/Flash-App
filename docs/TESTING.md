@@ -37,4 +37,4 @@ New schema changes are standalone files in `backend/src/db/migrations/` (from v4
 `bash scripts/schema-baseline/schema_check.sh` builds a fresh database from `migrate.js` in its own throwaway local container and compares it with the committed production baseline (`docs/SCHEMA_BASELINE.md` §10).
 
 ## Getting the apps onto iPhones (TestFlight)
-**Expo Go can no longer run these apps:** the App Store's Expo Go is now SDK 58, and both apps are on SDK 54 (FI-117). iPhone testers get real builds through **TestFlight**. The first builds, and JS-only updates afterwards (`eas update --channel production`, with `EXPO_PUBLIC_API_BASE_URL` set, FI-118), are in **`docs/IOS_RELEASE.md`**.
+**Expo Go can no longer run these apps:** the App Store's Expo Go is now SDK 58, and both apps are on SDK 54 (FI-117). iPhone testers get real builds through **TestFlight**. The first builds, and JS-only updates afterwards (`eas update --channel production --environment production`, with `EXPO_PUBLIC_API_BASE_URL` set, FI-118), are in **`docs/IOS_RELEASE.md`**.

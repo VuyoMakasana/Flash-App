@@ -172,10 +172,18 @@ function serverErrorPage(res) {
     <p>If it then says the link has already been used, your change may have gone through: open Flash and sign in.</p>`));
 }
 
-function rateLimitedPage() {
+// C1: the real time left on this IP's window, as in the apps' message.
+function rateLimitedPage(minutes = 15) {
+  const wait = `${minutes} minute${minutes === 1 ? '' : 's'}`;
   return layout('Too many attempts', `
     <h1>Too many attempts</h1>
-    <p>Please wait 15 minutes, then open the link from your email again.</p>`);
+    <p>Try again in ${wait}, then open the link from your email again.</p>`);
+}
+
+function minutesLeftOnLimit(req) {
+  const resetTime = req.rateLimit && req.rateLimit.resetTime;
+  if (!(resetTime instanceof Date)) return 15;
+  return Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 60000));
 }
 
 // The limiters answer with a JSON body. On these pages the customer is in a
@@ -187,7 +195,7 @@ function withHtmlLimitPage(limiter) {
     res.send = function sendLimitAsPage(body) {
       if (res.statusCode === 429 && typeof body !== 'string') {
         res.send = send;
-        return sendPage(res, 429, rateLimitedPage());
+        return sendPage(res, 429, rateLimitedPage(minutesLeftOnLimit(req)));
       }
       return send.call(this, body);
     };
@@ -340,7 +348,8 @@ async function submitDriverReset(req, res) {
   }
 }
 
-// POSTs: authLimiter (10 per 15 minutes per IP, the /api/auth counter).
+// POSTs: `authLimiter` is the email-action limiter passed in by server.js
+// (C1: 20 per 15 minutes per IP).
 // GETs: the general API limiter (100 per 15 minutes per IP, the /api/
 // counter), so page loads can't drive unbounded token lookups.
 function createEmailLinkPagesRouter({ authLimiter, generalLimiter }) {

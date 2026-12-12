@@ -58,7 +58,7 @@ const logger = require("./config/logger");
 const { errorHandler, notFound } = require("./middleware/errorHandler");
 const {
   limiter,
-  authLimiter,
+  emailActionIpLimiter,
 } = require("./middleware/rateLimiter");
 const { corsMiddleware } = require("./middleware/cors");
 const setupSocket = require("./socket/socketServer");
@@ -226,16 +226,20 @@ function createApp({ withCronJobs = false } = {}) {
 
 // Rate limiting
   app.use("/api/", limiter);
-  app.use("/api/auth/", authLimiter);
+  // C1: the /api/auth/* limits are set per route in authRoutes.js (sign-in
+  // per account and per IP, email-sending per IP and per email; refresh,
+  // logout and accept-terms have none). There is no longer one shared
+  // 10-per-15-minutes counter for all of /api/auth/.
   // orderLimiter (order-creation-specific, 5/min) is applied directly on
   // POST /api/orders in orderRoutes.js, not here -- see that file's comment.
 
 // The pages the verification and password-reset email buttons open:
 // GET/POST /verify-email and /reset-password (src/routes/emailLinkPages.js).
 // Mounted after the request logger (tokens are redacted there) and the body
-// parser (the pages are plain HTML forms). The POSTs use authLimiter; the
-// GETs use the general API limiter (100 per 15 minutes).
-  app.use(createEmailLinkPagesRouter({ authLimiter, generalLimiter: limiter }));
+// parser (the pages are plain HTML forms). The POSTs use the email-action
+// limiter (20 per 15 minutes per IP, C1); the GETs use the general API
+// limiter (100 per 15 minutes).
+  app.use(createEmailLinkPagesRouter({ authLimiter: emailActionIpLimiter, generalLimiter: limiter }));
 
 // Routes
   app.use("/api/auth", authRoutes);
