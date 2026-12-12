@@ -1,6 +1,10 @@
 const jwt   = require("jsonwebtoken");
 const pool  = require("../config/database");
 const { getRequired, getOptional } = require("../config/env");
+// FI-257: every token this app issues is signed with HS256 (jwt.sign's
+// default for a string secret), so verification accepts only that.
+const { ACCESS_TOKEN_ALGORITHMS } = require("../utils/helpers");
+const VERIFY_OPTIONS = Object.freeze({ algorithms: [...ACCESS_TOKEN_ALGORITHMS] });
 
 // ─── AUTHENTICATE ────────────────────────────────────────────────────────────
 // Verifies the short-lived access token (15 min).
@@ -29,7 +33,7 @@ const authenticate = async (req, res, next) => {
   let verifiedWithAdminSecret = false;
   try {
     const jwtSecret = getRequired("JWT_SECRET", "auth");
-    decoded = jwt.verify(token, jwtSecret);
+    decoded = jwt.verify(token, jwtSecret, VERIFY_OPTIONS);
   } catch (err) {
     // ADMIN_JWT_SECRET FIX (docs/audits/ADMIN_PANEL_AUDIT_AND_VISION.md,
     // Addendum 2 §0): admin tokens are now signed with their own secret,
@@ -43,7 +47,7 @@ const authenticate = async (req, res, next) => {
       const adminJwtSecret = getOptional("ADMIN_JWT_SECRET", "auth");
       if (adminJwtSecret) {
         try {
-          decoded = jwt.verify(token, adminJwtSecret);
+          decoded = jwt.verify(token, adminJwtSecret, VERIFY_OPTIONS);
           verifiedWithAdminSecret = true;
         } catch (adminErr) {
           if (adminErr.name === "TokenExpiredError")
@@ -164,7 +168,7 @@ const authenticateStore = async (req, res, next) => {
   let decoded;
   try {
     const storeJwtSecret = getRequired("STORE_JWT_SECRET", "store-auth");
-    decoded = jwt.verify(token, storeJwtSecret);
+    decoded = jwt.verify(token, storeJwtSecret, VERIFY_OPTIONS);
   } catch (err) {
     if (err.name === "TokenExpiredError")
       return res.status(401).json({ error: "TOKEN_EXPIRED" });

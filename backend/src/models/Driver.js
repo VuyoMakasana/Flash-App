@@ -275,10 +275,21 @@ class Driver extends BaseModel {
     return result.rows[0].any_online;
   }
 
-  static async setOnlineStatus(driverId, online) {
+  // FI-262: going online also records where the driver is now (the app
+  // sends its position; the controller has checked it is inside the service
+  // area). Before, matching used the last position from whenever the
+  // driver was last online, next to a fresh updated_at.
+  static async setOnlineStatus(driverId, online, lat = null, lng = null) {
+    const hasPosition = !!online && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+      && lat !== null && lng !== null;
     await this.query(
-      "UPDATE drivers SET is_online=$1, updated_at=NOW() WHERE id=$2",
-      [!!online, driverId],
+      `UPDATE drivers
+          SET is_online = $1,
+              current_lat = COALESCE($3, current_lat),
+              current_lng = COALESCE($4, current_lng),
+              updated_at = NOW()
+        WHERE id = $2`,
+      [!!online, driverId, hasPosition ? Number(lat) : null, hasPosition ? Number(lng) : null],
     );
   }
 

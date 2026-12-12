@@ -17,6 +17,7 @@ const { featureIsOn, refuseFeature } = require('../middleware/requireFeature');
 const { sendPasswordResetEmail, sendDriverPasswordResetEmail, sendEmailVerificationEmail } = require('../services/emailService');
 const { verifyEmailWithToken, resetPasswordWithToken } = require('../services/emailTokenService');
 const { issueResetToken: issueDriverResetToken, resetDriverPasswordWithToken } = require('../services/driverPasswordResetService');
+const { clearPushToken } = require('../services/notificationService');
 
 const REFRESH_EXPIRY_DAYS = 7;
 
@@ -525,7 +526,7 @@ class AuthController {
 
   // ── Logout ─────────────────────────────────────────────────────────────────
   static async logout(req, res) {
-    const { refreshToken } = req.body;
+    const { refreshToken, pushToken } = req.body;
     const authHeader       = req.headers.authorization;
 
     // FI-256: only a token with a genuine signature (JWT_SECRET, HS256) may
@@ -553,6 +554,13 @@ class AuthController {
         // logout before this fix.
         if (decoded?.role === 'driver' && decoded?.id) {
           await Driver.setOnlineStatus(decoded.id, false).catch(() => {});
+        }
+        // G-C (decision E6): stop this phone getting the account's pushes.
+        // Only when the app sends its own push token and it is the one on
+        // the account, so signing out on an old phone never removes the new
+        // phone's registration. Optional: older apps don't send it.
+        if (pushToken && decoded?.id && (decoded.role === 'user' || decoded.role === 'driver')) {
+          await clearPushToken(decoded.id, decoded.role, pushToken).catch(() => {});
         }
       } catch (_) {}
     }

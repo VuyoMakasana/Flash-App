@@ -26,6 +26,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 import { resolveApiAddress } from '../services/apiAddress';
+import { refreshSessionForBackground } from '../services/api';
 
 // ─── CONSTANTS ───────────────────────────────────────────────────────────────
 
@@ -107,23 +108,33 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       return;
     }
 
-    // Fire-and-forget POST to the location endpoint.
-    // We intentionally do not await the response to keep the background
-    // handler fast. If the request fails, the next ping will compensate.
-    fetch(`${BASE_URL}/api/drivers/location`, {
+    // FI-019: the access token lasts 15 minutes, so a backgrounded driver's
+    // pings used to start failing with 401 and never recovered. Now a 401
+    // refreshes the session through the app's single shared refresh
+    // (services/api.js, FI-209: never a second refresh at the same moment)
+    // and the ping is sent again once with the new token. A connection
+    // problem keeps the tokens; the next location update tries again.
+    const body = JSON.stringify({ lat, lng, orderId: orderId || undefined });
+    const post = (bearer) => fetch(`${BASE_URL}/api/drivers/location`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${bearer}`,
       },
-      body: JSON.stringify({
-        lat,
-        lng,
-        orderId: orderId || undefined,
-      }),
-    }).catch((err) => {
-      console.warn('[BG Location] POST failed:', err.message);
+      body,
     });
+    try {
+      const res = await post(token);
+      if (res.status === 401) {
+        const refreshed = await refreshSessionForBackground(token);
+        if (refreshed) {
+          const fresh = await SecureStore.getItemAsync(TOKEN_KEY);
+          if (fresh) await post(fresh);
+        }
+      }
+    } catch (err) {
+      console.warn('[BG Location] POST failed:', err.message);
+    }
   } catch (err) {
     console.warn('[BG Location] Storage read failed:', err.message);
   }

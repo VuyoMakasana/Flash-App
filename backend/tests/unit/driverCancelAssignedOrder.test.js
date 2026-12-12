@@ -18,13 +18,12 @@ jest.mock('../../src/services/orderStateMachineService', () => ({
   emitOrderUpdate: jest.fn(),
   updateOrderStatus: jest.fn(),
   notifyOrderStatusChange: jest.fn(),
+  offerRequeuedOrder: jest.fn().mockResolvedValue(null),
 }));
-jest.mock('../../src/services/autoMatchService', () => ({ autoAssignNearestDriver: jest.fn().mockResolvedValue(null) }));
 
 const db = require('../../src/config/database');
 const DriverWallet = require('../../src/models/DriverWallet');
-const { requeueOrderForDriverSearch, emitOrderUpdate } = require('../../src/services/orderStateMachineService');
-const { autoAssignNearestDriver } = require('../../src/services/autoMatchService');
+const { requeueOrderForDriverSearch, emitOrderUpdate, offerRequeuedOrder } = require('../../src/services/orderStateMachineService');
 const DriverController = require('../../src/controllers/driverController');
 
 const ORDER = 'order-1';
@@ -73,7 +72,9 @@ describe('DriverController.cancelAssignedOrder (the hand-back FI-020 points to)'
     expect(DriverWallet.reversePending).toHaveBeenCalledWith(client, DRIVER, 45, ORDER, 'driver_cancel_before_pickup');
     expect(requeueOrderForDriverSearch).toHaveBeenCalledWith(ORDER, { actorId: DRIVER, actorRole: 'driver' }, client);
     expect(emitOrderUpdate).toHaveBeenCalledWith(io, ORDER, 'u1', 'waiting_for_driver');
-    expect(autoAssignNearestDriver).toHaveBeenCalledWith(ORDER, io);
+    // G-C: the re-queued order is offered again (auto-match first, then the
+    // new-order push to free drivers if nobody was matched).
+    expect(offerRequeuedOrder).toHaveBeenCalledWith({ id: ORDER, user_id: 'u1', status: 'waiting_for_driver' }, io);
     expect(r.json).toHaveBeenCalledWith({ success: true, status: 'waiting_for_driver', penaltyApplied: 20 });
   });
 
@@ -87,7 +88,7 @@ describe('DriverController.cancelAssignedOrder (the hand-back FI-020 points to)'
     expect(calls.map(([s]) => s)).toContain('ROLLBACK');
     expect(calls.map(([s]) => s)).not.toContain('COMMIT');
     expect(r.status).toHaveBeenCalledWith(400);
-    expect(autoAssignNearestDriver).not.toHaveBeenCalled();
+    expect(offerRequeuedOrder).not.toHaveBeenCalled();
   });
 
   test.each(['picked_up', 'in_transit', 'delivered', 'completed'])('after pickup (%s): 409, nothing written', async (status) => {

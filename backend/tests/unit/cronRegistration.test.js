@@ -42,16 +42,17 @@ describe('cron registration (FI-014)', () => {
   test('createApp({ withCronJobs: true }) registers every job exactly once, even if called twice', () => {
     server.createApp({ withCronJobs: true });
     const once = cron.schedule.mock.calls.length;
-    // 17 since #118 added the cancelled-order payment safety net as its own job.
-    expect(once).toBe(17);
+    // 17 since #118 added the cancelled-order payment safety net as its own
+    // job; 18 since G-C added push-receipts.
+    expect(once).toBe(18);
     server.createApp({ withCronJobs: true });
     expect(cron.schedule).toHaveBeenCalledTimes(once);
   });
 
   test('every job has a unique name, and every daily job is inside the awake window in SAST', () => {
     const jobs = server.cronJobs();
-    expect(jobs).toHaveLength(17);
-    expect(new Set(jobs.map((j) => j.name)).size).toBe(17);
+    expect(jobs).toHaveLength(18);
+    expect(new Set(jobs.map((j) => j.name)).size).toBe(18);
     const daily = jobs.filter((j) => j.dailyAtSast);
     expect(daily.map((j) => j.name).sort()).toEqual([
       'morning-release',

@@ -13,13 +13,17 @@
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import * as Notifications from 'expo-notifications';
-import Constants from 'expo-constants';
 import api, { saveTokens, clearTokens } from '../services/api';
 import analytics from '../services/analytics';
 import { fetchProducts } from '../services/products';
+import {
+  registerForPush,
+  registeredPushToken,
+  forgetRegisteredPushToken,
+} from '../services/notifications';
 import {
   isStockError, issuesFromError, issuesAfterQuantityChange, issuesForCart, issueKey,
 } from '../services/stockIssues';
@@ -184,7 +188,11 @@ export const FlashProvider = ({ children }) => {
     // /auth/logout) before clearing local tokens — previously this only
     // cleared SecureStore locally, leaving the refresh_tokens row live
     // server-side until it expired naturally or the periodic purge job ran.
-    await api.auth.logout();
+    // G-C (E6): it also sends this phone's push token, so the server stops
+    // this phone getting the account's pushes (only if it still matches).
+    const pushToken = await registeredPushToken();
+    await api.auth.logout(pushToken);
+    await forgetRegisteredPushToken();
     // Clear non-sensitive AsyncStorage data. The cart is intentionally left
     // in place — it's already namespaced per user id (cartKey(user.id)), so
     // there's no leak risk in keeping it, and deleting it here previously
@@ -202,6 +210,8 @@ export const FlashProvider = ({ children }) => {
 
   const handleSessionExpired = useCallback(async () => {
     await clearTokens();
+    // The next sign-in registers this phone again.
+    await forgetRegisteredPushToken();
     await AsyncStorage.removeItem(AS_KEYS.user).catch(() => {});
     setToken(null);
     setUser(null);
@@ -244,26 +254,31 @@ export const FlashProvider = ({ children }) => {
       .catch(() => {});
   }, [token, hydrated]);
 
-  // Push token registration
+  // ── Push registration (G-C G6) ───────────────────────────────────────────
+  // On sign-in and cold start (may ask for permission) and on every return
+  // to the app (never asks; picks up notifications switched on in
+  // Settings). The token is sent only when it or the customer changed
+  // (services/notifications.js).
+  const userId = user?.id ?? null;
+  const syncPush = useCallback((ask) => {
+    if (!token || !userId) return;
+    registerForPush({
+      accountId: userId,
+      ask,
+      send: (pushToken) => api.user.registerPushToken(pushToken),
+    });
+  }, [token, userId]);
+
   useEffect(() => {
-    if (!token || !hydrated) return;
-    (async () => {
-      try {
-        const { status } = await Notifications.requestPermissionsAsync();
-        if (status !== 'granted') return;
-        // getExpoPushTokenAsync() needs an explicit projectId — without it,
-        // this previously threw and was swallowed by the catch below,
-        // silently registering nothing on every launch.
-        const projectId = Constants.expoConfig?.extra?.eas?.projectId;
-        const tokenData = await Notifications.getExpoPushTokenAsync(
-          projectId ? { projectId } : undefined,
-        );
-        if (tokenData?.data) await api.user.registerPushToken(tokenData.data).catch(() => {});
-      } catch (e) {
-        console.warn('[Flash] Push token registration failed:', e.message);
-      }
-    })();
-  }, [token, hydrated]);
+    if (hydrated) syncPush(true);
+  }, [hydrated, syncPush]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') syncPush(false);
+    });
+    return () => sub.remove();
+  }, [syncPush]);
 
   // ── Cart ──────────────────────────────────────────────────────────────────
   const addToCart = useCallback((product, size, quantity) => {

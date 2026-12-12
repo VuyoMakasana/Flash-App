@@ -5,6 +5,7 @@ const BaseModel = require('./BaseModel');
 const { randomBytes } = require('crypto');
 const { calculateDistance } = require('../utils/helpers');
 const UserBlock = require('./UserBlock');
+const { hideDriverContactUnlessActive, ORDER_ROW_FIELDS } = require('../utils/driverContact');
 const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
 const { FLASH_STORE_ADDRESS } = require('../utils/geoBoundary');
 
@@ -517,6 +518,9 @@ class Order extends BaseModel {
     if (order.driver_id && (await UserBlock.isBlockedPair(order.user_id, order.driver_id))) {
       order.driver_phone = null;
     }
+    // FI-028: the customer gets the driver's phone and position only while
+    // the driver has the order.
+    if (userId) hideDriverContactUnlessActive(order, { fields: ORDER_ROW_FIELDS });
     return order;
   }
 
@@ -560,6 +564,8 @@ class Order extends BaseModel {
         if (blockedDriverIds.has(row.driver_id)) row.driver_phone = null;
       });
     }
+    // FI-028: the driver's phone and position only on orders a driver has now.
+    result.rows.forEach((row) => hideDriverContactUnlessActive(row, { fields: ORDER_ROW_FIELDS }));
 
     return result.rows;
   }

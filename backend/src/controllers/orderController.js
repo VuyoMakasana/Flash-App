@@ -20,6 +20,7 @@ const {
   notifyOrderStatusChange,
 } = require('../services/orderStateMachineService');
 const RefundService = require('../services/refundService');
+const { notifyDriverOrderCancelled } = require('../services/notificationService');
 const { clearCache } = require('../middleware/cache');
 
 // Cap drop: refreshing the cached product list is best effort and never
@@ -502,6 +503,14 @@ class OrderController {
       // above has actually committed.
       emitOrderUpdate(req.app.get('io'), orderId, cancelledOrder.user_id, cancelledOrder.status);
       await notifyOrderStatusChange(cancelledOrder, 'cancelled');
+
+      // G-C finding #6e: the assigned driver hears about it too (socket for
+      // an open app, push otherwise). Before, nothing told them.
+      if (order.driver_id) {
+        const io = req.app.get('io');
+        if (io) io.to(`driver:${order.driver_id}`).emit('order_cancelled', { orderId });
+        notifyDriverOrderCancelled(order.driver_id, orderId); // never rejects
+      }
 
       // CRITICAL FIX: the cancellation itself (status, wallet credit, split
       // record) has already committed by this point — a failure submitting

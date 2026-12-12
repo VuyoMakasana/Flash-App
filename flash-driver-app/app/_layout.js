@@ -14,6 +14,8 @@ import { MAX_SPLASH_MS } from '../components/AnimatedSplash';
 import StartupSplash from '../components/StartupSplash';
 import { DriverProvider, useDriver } from '../context/DriverContext';
 import { setSessionExpiredHandler, API_ADDRESS_PROBLEM } from '../services/api';
+import { installNotificationHandler, routeForNotification } from '../services/notifications';
+import useNotificationTaps from '../hooks/useNotificationTaps';
 import { reportApiAddressProblem } from '../services/apiAddress';
 // Its own module-scope init (mirrors the Sentry.init() guard below) runs
 // the first time this is imported — analytics.js's own client-null guard
@@ -39,6 +41,10 @@ import * as Sentry from '@sentry/react-native';
 // maximum, in case that view never lays out (expo-router also hides it on an
 // uncaught error, and ErrorBoundary below hides it too).
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+// G-C (G6): show pushes that arrive while Flash is open (unless the screen
+// already shows that event live). Installed once, before anything renders.
+try { installNotificationHandler(); } catch (_) {}
 const hideNativeSplash = () => { SplashScreen.hideAsync().catch(() => {}); };
 setTimeout(hideNativeSplash, MAX_SPLASH_MS + 1000);
 // CRITICAL FIX: Sentry.init() ran unguarded at module top-level — before any
@@ -128,6 +134,20 @@ function RootLayoutNav() {
   const { isAuthenticated, loading, driver, handleSessionExpired } = useDriver();
   const router = useRouter();
   const segments = useSegments();
+
+  // G-C (G6): a tapped notification opens its screen once the driver is
+  // signed in, approved and on a driver screen (so the redirects below
+  // can't override it). A chat message opens that chat; anything else the
+  // dashboard.
+  useNotificationTaps({
+    ready: !loading && isAuthenticated && driver?.status === 'approved'
+      && driver?.terms_accepted === true && segments[0] === 'driver',
+    open: (data) => {
+      const target = routeForNotification(data);
+      if (typeof target === 'string') router.navigate(target);
+      else router.push(target);
+    },
+  });
 
   // Fires at most once per app session, the first time this driver's status
   // is observed as 'approved' — a ref rather than derived render state,

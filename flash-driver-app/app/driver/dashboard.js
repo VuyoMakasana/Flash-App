@@ -14,9 +14,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useDriver } from '../../context/DriverContext';
-import driverApi, { BASE_URL } from '../../services/api';
+import driverApi from '../../services/api';
+import { openLiveSocket } from '../../services/liveSocket';
+import { showingLive, LIVE } from '../../services/notifications';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
 import { LoadErrorNotice } from '../../components/LoadError';
@@ -24,8 +26,6 @@ import { alertActionFailed, isConnectionError, CONNECTION_MESSAGE } from '../../
 import useRetryOnReturn from '../../hooks/useRetryOnReturn';
 import useLargeText from '../../hooks/useLargeText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { io } from 'socket.io-client';
-import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
 // CRITICAL FIX: expo-image-picker's useCameraPermissions/useMediaLibraryPermissions
 // hooks are built via expo-modules-core's createPermissionHook. A version
@@ -36,6 +36,9 @@ import * as Location from 'expo-location';
 // feature instead of crashing the whole dashboard on mount.
 let ImagePicker = null;
 try { ImagePicker = require('expo-image-picker'); } catch (_) {}
+
+// FI-023: while the live connection is down, how often offers are re-checked.
+const FALLBACK_POLL_MS = 45 * 1000;
 
 const STATUS_COLORS = {
   waiting_for_driver:  '#f59e0b',
@@ -88,9 +91,15 @@ const NEXT_LABEL = {
  * dropoff_lat/dropoff_lng is the exact pin the customer dropped, whereas
  * dropoff_address is free text that may not geocode to the same point.
  */
-function openNavigation(lat, lng) {
-  if (lat == null || lng == null) return;
-  const destination = `${lat},${lng}`;
+//
+// G5: when an order has no coordinates for this leg (older orders, or a
+// return whose pickup pin is missing), the address text is used instead,
+// so the button is never missing when there is somewhere to go.
+function openNavigation({ lat, lng, address }) {
+  let destination;
+  if (lat != null && lng != null) destination = `${lat},${lng}`;
+  else if (address) destination = encodeURIComponent(address);
+  else return;
 
   // Google Maps deep link works on Android and iOS (if Google Maps installed)
   const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
@@ -138,7 +147,7 @@ export default function DriverDashboard() {
   // AsyncStorage, which only the context's setActiveOrder() writes to — local
   // state here never persisted it, so live location pings never carried an
   // orderId and customers never saw driver movement during a delivery.
-  const { driver, token, isOnline, setOnline, logout, activeOrder, setActiveOrder } = useDriver();
+  const { driver, token, isOnline, setOnline, logout, activeOrder, setActiveOrder, notificationsOff } = useDriver();
   const router = useRouter();
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Dashboard'); }, []));
@@ -165,6 +174,13 @@ export default function DriverDashboard() {
   const [loadFailed, setLoadFailed]           = useState(false);
   const [availableFailed, setAvailableFailed] = useState(false);
   const socketRef = useRef(null);
+  const [liveUp, setLiveUp] = useState(false);
+  const isFocused = useIsFocused();
+  // The socket handlers are set up once per sign-in; these refs give them
+  // the current reload function and active order.
+  const loadAllRef = useRef(null);
+  const activeOrderIdRef = useRef(null);
+  activeOrderIdRef.current = activeOrder?.id ?? null;
   const insets = useSafeAreaInsets();
   // G-A2: with very large text, rows that would squeeze wrap or stack.
   const largeText = useLargeText();
@@ -211,18 +227,40 @@ export default function DriverDashboard() {
   }, []);
 
   // ── Socket ──────────────────────────────────────────────────────────────
+  // G-C (G4): the live connection always uses the current token and comes
+  // back after the server ends it (services/liveSocket.js). While it is
+  // down, a fallback poller (FI-023) re-checks offers every 45 s and tries
+  // to reconnect; when it comes back, one full reload catches up anything
+  // missed (the active order included). One request per poll keeps it well
+  // inside the API's per-IP limit.
   useEffect(() => {
     if (!token) return;
-    const socket = io(BASE_URL, { auth: { token }, transports: ['websocket'] });
+    const live = openLiveSocket();
+    const { socket } = live;
     socketRef.current = socket;
 
-    socket.on('connect', () => {
-      socket.emit('join_driver_pool');
-    });
+    let poller = null;
+    let hasConnected = false;
+    const stopPolling = () => {
+      if (poller) { clearInterval(poller); poller = null; }
+    };
+    const startPolling = () => {
+      if (poller) return;
+      poller = setInterval(() => {
+        live.reconnectIfIdle();
+        fetchAvailableOrders();
+      }, FALLBACK_POLL_MS);
+    };
 
-    socket.on('auth_expired', () => {
-      socket.disconnect();
+    socket.on('connect', () => {
+      stopPolling();
+      setLiveUp(true);
+      socket.emit('join_driver_pool');
+      if (hasConnected) loadAllRef.current?.();
+      hasConnected = true;
     });
+    socket.on('disconnect', () => { setLiveUp(false); startPolling(); });
+    socket.on('connect_error', () => { setLiveUp(false); startPolling(); });
 
     socket.on('join_driver_pool_denied', ({ reason }) => {
       // Title was hardcoded to "Account Pending" regardless of the actual
@@ -232,9 +270,12 @@ export default function DriverDashboard() {
       Alert.alert(title, reason);
     });
 
-    socket.on('new_order_available', () => {
+    socket.on('new_order_available', (payload) => {
       Vibration.vibrate([0, 200, 100, 200]);
-      fetchAvailableOrders();
+      // G-C: auto-match assigned this order to this driver: show it as the
+      // active order straight away (before, only the offer list refreshed).
+      if (payload?.assigned) loadAllRef.current?.();
+      else fetchAvailableOrders();
     });
 
     socket.on('trust_request', (req) => {
@@ -242,8 +283,29 @@ export default function DriverDashboard() {
       Vibration.vibrate([0, 100, 50, 100]);
     });
 
-    return () => socket.disconnect();
+    // G-C finding #6e: the customer cancelled this driver's order.
+    socket.on('order_cancelled', ({ orderId } = {}) => {
+      if (!orderId || orderId !== activeOrderIdRef.current) return;
+      Vibration.vibrate([0, 200, 100, 200]);
+      Alert.alert('Order cancelled', "The customer cancelled this order. You don't need to collect it.");
+      loadAllRef.current?.();
+    });
+
+    return () => {
+      stopPolling();
+      setLiveUp(false);
+      live.close();
+      if (socketRef.current === socket) socketRef.current = null;
+    };
   }, [token, fetchAvailableOrders]);
+
+  // G6: while this screen is in front and its live connection is up, it
+  // shows offers, assignments and cancellations itself (vibrates, refreshes,
+  // alerts), so the same pushes don't also pop up as banners.
+  useEffect(() => {
+    if (!liveUp || !isFocused) return undefined;
+    return showingLive(LIVE.dashboard);
+  }, [liveUp, isFocused]);
 
   // ── Data loading ────────────────────────────────────────────────────────
   const loadAll = useCallback(async () => {
@@ -316,6 +378,7 @@ export default function DriverDashboard() {
     }
   }, [fetchAvailableOrders]);
 
+  loadAllRef.current = loadAll;
   useEffect(() => { loadAll(); }, [loadAll]);
   useRetryOnReturn(loadAll, loadFailed || availableFailed);
 
@@ -329,19 +392,6 @@ export default function DriverDashboard() {
     driverApi.orders.getPhotos(id).then(setProofPhotos).catch(() => {});
   }, [activeOrder?.id, activeOrder?.status]);
 
-  useEffect(() => {
-    if (!token) return;
-    (async () => {
-      try {
-        const { status } = await Notifications.requestPermissionsAsync();
-        if (status !== 'granted') return;
-        const tokenData = await Notifications.getExpoPushTokenAsync();
-        if (tokenData?.data) {
-          await driverApi.driver.savePushToken(tokenData.data).catch(() => {});
-        }
-      } catch (_e) {}
-    })();
-  }, [token]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -601,22 +651,26 @@ export default function DriverDashboard() {
     .filter(o => new Date(o.created_at).toDateString() === new Date().toDateString())
     .reduce((sum, o) => sum + toNumber(o.driver_payout, 0), 0);
 
-  // Determine which coordinates to navigate to based on current status —
-  // see openNavigation's comment for why this is lat/lng, not the
-  // (unreliable) address strings.
+  // Where to navigate for the current leg: the pickup before collection,
+  // the drop-off after. Coordinates first (see openNavigation's comment),
+  // the address text when there are none (G5).
+  const atPickupLeg = !!activeOrder && ['driver_assigned', 'driver_arrived_store', 'en_route'].includes(activeOrder.status);
   const navDestination = activeOrder
-    ? ['driver_assigned', 'driver_arrived_store'].includes(activeOrder.status)
-      ? { lat: activeOrder.pickup_lat,  lng: activeOrder.pickup_lng }
-      : { lat: activeOrder.dropoff_lat, lng: activeOrder.dropoff_lng }
+    ? atPickupLeg
+      ? { lat: activeOrder.pickup_lat,  lng: activeOrder.pickup_lng,  address: activeOrder.pickup_address }
+      : { lat: activeOrder.dropoff_lat, lng: activeOrder.dropoff_lng, address: activeOrder.dropoff_address }
     : null;
-  const navAddress = navDestination && navDestination.lat != null && navDestination.lng != null
+  const navAddress = navDestination
+    && ((navDestination.lat != null && navDestination.lng != null) || navDestination.address)
     ? navDestination
     : null;
 
+  // G5: a return goes the other way: collected from the customer, taken
+  // back to the store. Before, a return said "Navigate to Store" on the
+  // way to the customer.
+  const pickupIsCustomer = !!activeOrder?.is_return_order;
   const navLabel = activeOrder
-    ? ['driver_assigned', 'driver_arrived_store'].includes(activeOrder.status)
-      ? 'Navigate to Store'
-      : 'Navigate to Customer'
+    ? (atPickupLeg !== pickupIsCustomer ? 'Navigate to Store' : 'Navigate to Customer')
     : '';
 
   return (
@@ -637,9 +691,9 @@ export default function DriverDashboard() {
           </Text>
         </View>
         <View style={styles.headerActions}>
-          <TouchableOpacity onPress={() => router.push('/driver/notifications')} style={styles.iconBtn}>
-            <Ionicons name="notifications-outline" size={24} color="#fff" />
-          </TouchableOpacity>
+          {/* D5: the Notifications screen is hidden for launch. Nothing
+              stores notifications for it to list; a real inbox needs a new
+              table (recorded as an FI). */}
           <TouchableOpacity onPress={() => router.push('/driver/profile')} style={styles.iconBtn}>
             <Ionicons name="person-circle-outline" size={28} color="#fff" />
           </TouchableOpacity>
@@ -651,6 +705,24 @@ export default function DriverDashboard() {
 
       {loadFailed || availableFailed ? (
         <LoadErrorNotice onRetry={onRefresh} testID="dashboard-notice" />
+      ) : null}
+
+      {/* E7: without notifications a driver misses offers while Flash is closed. */}
+      {notificationsOff ? (
+        <View style={styles.notifBanner} testID="notifications-off-banner" accessibilityRole="alert">
+          <Ionicons name="notifications-off-outline" size={20} color="#f59e0b" />
+          <Text style={styles.notifBannerText}>
+            Notifications are off. You&apos;ll miss new orders when Flash is closed.
+          </Text>
+          <TouchableOpacity
+            onPress={() => Linking.openSettings().catch(() => {})}
+            style={styles.notifBannerBtn}
+            accessibilityRole="button"
+            testID="notifications-open-settings"
+          >
+            <Text style={styles.notifBannerBtnText}>Open Settings</Text>
+          </TouchableOpacity>
+        </View>
       ) : null}
 
       {/* ── ONLINE TOGGLE ── */}
@@ -753,10 +825,21 @@ export default function DriverDashboard() {
               <Text style={styles.addressText} numberOfLines={2}>{activeOrder.pickup_address}</Text>
             </View>
 
-            {/* Dropoff address */}
+            {/* Dropoff address. G5: in full once the driver has collected the
+                order (the leg where they need it); two lines before that. */}
             <View style={styles.addressRow}>
-              <Ionicons name="location-outline" size={14} color="#f59e0b" />
-              <Text style={styles.addressText} numberOfLines={2}>{activeOrder.dropoff_address}</Text>
+              <Ionicons
+                name={activeOrder.is_return_order ? 'storefront-outline' : 'location-outline'}
+                size={14}
+                color="#f59e0b"
+              />
+              <Text
+                style={styles.addressText}
+                numberOfLines={atPickupLeg ? 2 : undefined}
+                testID="active-dropoff-address"
+              >
+                {activeOrder.dropoff_address}
+              </Text>
             </View>
 
             <View style={[styles.row, largeText && styles.rowWrap]}>
@@ -773,7 +856,7 @@ export default function DriverDashboard() {
               {navAddress && (
                 <TouchableOpacity
                   style={[styles.navBtn, styles.navBtnFlex]}
-                  onPress={() => openNavigation(navAddress.lat, navAddress.lng)}
+                  onPress={() => openNavigation(navAddress)}
                   accessibilityLabel={navLabel}
                 >
                   <Ionicons name="navigate-outline" size={18} color="#0a0a0a" />
@@ -1044,6 +1127,10 @@ const styles = StyleSheet.create({
   subGreeting:        { color: '#9ca3af', fontSize: 13, marginTop: 2 },
   headerActions:      { flexDirection: 'row', gap: 8, flexShrink: 0 },
   iconBtn:            { padding: 6 },
+  notifBanner:        { marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#2a2110', borderWidth: 1, borderColor: '#f59e0b55', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  notifBannerText:    { color: '#fde68a', fontSize: 14, flex: 1, minWidth: 180 },
+  notifBannerBtn:     { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#f59e0b' },
+  notifBannerBtnText: { color: '#0a0a0a', fontWeight: '700', fontSize: 14 },
   card:               { margin: 16, marginTop: 0, backgroundColor: '#1a1a1a', borderRadius: 16, padding: 18 },
   cardOnline:         { borderColor: '#f59e0b', borderWidth: 1 },
   cardTitle:          { color: '#fff', fontSize: 16, fontWeight: '700' },

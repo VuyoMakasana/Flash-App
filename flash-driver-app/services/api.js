@@ -94,6 +94,109 @@ function buildHeaders(token, isFormData, extra) {
   };
 }
 
+// An Error carrying the server's answer: `message` from `error`, the HTTP
+// status as `httpStatus`, and the structured driver `status` field when
+// present (unchanged). A 429 becomes the C1 "Try again in X minutes" error.
+function serverError(res, body) {
+  if (res.status === 429) {
+    const retryAfter = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
+    const limited = rateLimitedError(body, retryAfter);
+    limited.httpStatus = 429;
+    return limited;
+  }
+  const thrown = new Error(body.error || 'Request failed');
+  thrown.httpStatus = res.status;
+  // Some endpoints (e.g. driver login) return a structured `status` field
+  // alongside the message (driver.status: pending_documents/suspended/etc).
+  // Attach it so callers can branch on the real value instead of fragile
+  // substring-matching the free-text message, which silently breaks the
+  // moment the message copy changes.
+  if (body.status) thrown.status = body.status;
+  return thrown;
+}
+
+// ── Session refresh (FI-209, FI-260; same rules as the customer app's E4) ───
+// The server rotates refresh tokens and treats a reused one as a replay (it
+// then revokes every session of the driver). So when several requests, or
+// the background location task, get a 401 together, only ONE refresh runs;
+// the rest wait for it and reuse its new token.
+//
+// The driver is signed out only when:
+//   - /auth/refresh itself answers 401 or 403 (the session is really gone), or
+//   - the repeated request answers 401 with the token the server has just
+//     issued (the session was revoked or the driver suspended meanwhile).
+// Anything else keeps the driver signed in: a dropped connection, a timeout,
+// a 429 or a 5xx from /refresh throws a connection or "try again" error, and
+// a repeated request that fails (409, 429, 5xx...) throws ITS OWN error with
+// the new tokens already saved (FI-260: before, any such failure signed the
+// driver out and threw the new tokens away).
+let refreshInFlight = null;
+
+function connectionError() {
+  const error = new Error("Couldn't connect. Check your connection and try again.");
+  error.code = 'NETWORK';
+  return error;
+}
+
+// Resolves true (new tokens saved) or false (server refused the session).
+// Throws when there was no usable answer.
+async function runRefresh() {
+  const refreshToken = await getRefreshToken();
+  if (!refreshToken) return false;
+  let refreshRes;
+  try {
+    refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ refreshToken }),
+    });
+  } catch (_networkErr) {
+    throw connectionError();
+  }
+  if (refreshRes.status === 401 || refreshRes.status === 403) return false;
+  if (refreshRes.status === 429) {
+    const body = await refreshRes.json().catch(() => ({}));
+    throw serverError(refreshRes, body || {});
+  }
+  if (!refreshRes.ok) throw connectionError();
+  const data = await refreshRes.json().catch(() => null);
+  if (!data || !data.token) throw connectionError();
+  await saveTokens(data.token, data.refreshToken);
+  return true;
+}
+
+// Shared by request() below and the background location task (FI-019).
+export function refreshSession() {
+  if (!refreshInFlight) {
+    refreshInFlight = runRefresh().finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+async function expireSession() {
+  await clearTokens();
+  if (onSessionExpired) onSessionExpired();
+  throw new Error('SESSION_EXPIRED');
+}
+
+// The background task's version: true when there is a fresh token to retry
+// with, false when the session is gone (the driver is signed out the same
+// way as in the app). Never throws; a connection problem means "try again at
+// the next location update", with the tokens kept.
+export async function refreshSessionForBackground(staleToken) {
+  try {
+    const current = await getToken();
+    if (current && current !== staleToken) return true; // someone already refreshed
+    const refreshed = await refreshSession();
+    if (refreshed) return true;
+    await clearTokens();
+    if (onSessionExpired) onSessionExpired();
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 // C1: a 401 from a sign-in call is the server's "Invalid email or password",
 // not an expired session. Before C1 it went down the refresh/logout path, so
 // a wrong password showed nothing (customer app) or "SESSION_EXPIRED" (driver
@@ -107,57 +210,41 @@ async function request(path, options = {}) {
 
   const res = await fetchWithTimeout(`${BASE_URL}/api${path}`, { ...options, headers });
 
-  // Token expired — try to refresh once
+  // Token expired: refresh once (shared by every request that hit 401 at the
+  // same time), then repeat the request with the new token.
   if (res.status === 401 && !SIGN_IN_PATH.test(path)) {
-    const refreshToken = await getRefreshToken();
-    if (refreshToken) {
-      try {
-        const refreshRes = await fetchWithTimeout(`${BASE_URL}/api/auth/refresh`, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify({ refreshToken }),
-        });
-
-        if (refreshRes.ok) {
-          const data = await refreshRes.json();
-          await saveTokens(data.token, data.refreshToken);
-
-          const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
-            ...options,
-            headers: buildHeaders(data.token, isFormData, options.headers),
-          });
-
-          if (!retryRes.ok) {
-            const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
-            throw new Error(err.error || 'Request failed');
-          }
-          return retryRes.json();
-        }
-      } catch (_refreshErr) {
-        // Refresh failed — clear and signal expiry
+    let current;
+    if (refreshInFlight) {
+      const refreshed = await refreshInFlight;
+      if (!refreshed) return expireSession();
+      current = await getToken();
+    } else {
+      current = await getToken();
+      if (!current || current === token) {
+        const refreshed = await refreshSession();
+        if (!refreshed) return expireSession();
+        current = await getToken();
       }
     }
 
-    await clearTokens();
-    if (onSessionExpired) onSessionExpired();
-    throw new Error('SESSION_EXPIRED');
+    const retryRes = await fetchWithTimeout(`${BASE_URL}/api${path}`, {
+      ...options,
+      headers: buildHeaders(current, isFormData, options.headers),
+    });
+    // F3: a 401 for the token the server has just issued means the session
+    // was revoked or the driver suspended: sign out, as the customer app does.
+    if (retryRes.status === 401) return expireSession();
+    if (!retryRes.ok) {
+      const err = await retryRes.json().catch(() => ({ error: 'Request failed' }));
+      throw serverError(retryRes, err);
+    }
+    const retryText = await retryRes.text();
+    return retryText ? JSON.parse(retryText) : {};
   }
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Request failed' }));
-    // C1: a 429 says how many minutes are left (code 'RATE_LIMITED').
-    if (res.status === 429) {
-      const retryAfter = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : null;
-      throw rateLimitedError(err, retryAfter);
-    }
-    const thrown = new Error(err.error || 'Request failed');
-    // Some endpoints (e.g. driver login) return a structured `status` field
-    // alongside the message (driver.status: pending_documents/suspended/etc).
-    // Attach it so callers can branch on the real value instead of fragile
-    // substring-matching the free-text message, which silently breaks the
-    // moment the message copy changes.
-    if (err.status) thrown.status = err.status;
-    throw thrown;
+    throw serverError(res, err);
   }
 
   const text = await res.text();
@@ -184,13 +271,15 @@ const auth = {
     return data;
   },
 
-  logout: async () => {
+  // G-C (E6): pushToken (optional) is this phone's push token; the server
+  // clears it from the account only if it is still the account's token.
+  logout: async (pushToken) => {
     try {
       const refreshToken = await getRefreshToken();
       if (refreshToken) {
         await request('/auth/logout', {
           method: 'POST',
-          body:   JSON.stringify({ refreshToken }),
+          body:   JSON.stringify(pushToken ? { refreshToken, pushToken } : { refreshToken }),
         }).catch(() => {});
       }
     } finally {

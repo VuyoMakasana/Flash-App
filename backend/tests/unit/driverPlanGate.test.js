@@ -54,7 +54,7 @@ describe('decision 6: no paid plan is needed to go online', () => {
     await DriverController.setOnlineStatus({ userId: 'driver-1', body: { online: true, ...IN_AREA } }, res);
     expect(res.status).not.toHaveBeenCalled();
     expect(res.json).toHaveBeenCalledWith({ online: true });
-    expect(Driver.setOnlineStatus).toHaveBeenCalledWith('driver-1', true);
+    expect(Driver.setOnlineStatus).toHaveBeenCalledWith('driver-1', true, IN_AREA.lat, IN_AREA.lng);
     expect(checkDriverSubscriptionAllowed).not.toHaveBeenCalled();
   });
 

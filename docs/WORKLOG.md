@@ -4,6 +4,26 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-12 — Notifications, tracking and navigation (`launch/g-c-notifications`, PR G-C, founder decisions F1–F3)
+- **Eight commits, for review one at a time.** Each commit message lists what changed and why.
+  1. FI-257: every `jwt.verify` pins HS256.
+  2. G6 backend: Expo sending with batches of 100, a 10 s timeout and retries only without an answer (FI-210); per-type TTLs; `collapseId` for order updates and offers only; receipts read by the new `push-receipts` cron; dead tokens cleared; logout clears only this phone's token (E6); the right people told (no double "preparing", re-offers after a hand-back, a cancel tells the driver).
+  3. FI-262: matching and offers skip drivers silent for 25 minutes (F1); the "Still taking orders?" reminder inside the connection-lost job, 07:00–19:00 SAST, restart-safe with no record (F2).
+  4. Driver app: one shared session refresh (FI-209); a 401 on the retry signs out, 409/429/5xx don't (F3, FI-260); a socket that reconnects after token expiry (FI-022); a 45 s fallback for offers (FI-023); the background task refreshes (FI-019); a 5-minute foreground heartbeat.
+  5. Customer app: Tracking and Chat reconnect after token expiry; one 30 s fallback poller (FI-023).
+  6. Both apps: pushes shown while the app is open (unless the screen already shows it live); taps open the right screen; one registration; the E7 "Notifications are off" banner; D5 hides the Notifications screens.
+  7. FI-028 (D4): driver phone and location only from `driver_assigned` to `delivered`; G5 navigation (address fallback, return labels, full drop-off address).
+  8. Docs.
+- **No per-store hours exist.** The reminder follows the global 07:00–19:00 SAST rule (`operatingHoursService`).
+- **Rollout:** merge → backend deploys → driver OTA (1.0.1) straight away (a parked driver on the old app would leave matching after 25 minutes) → customer OTA (1.1.0). No native build, no migration.
+- **Verified:**
+  - Backend, full suite on the local Docker test DB (127.0.0.1:55432): 114 suites, 1807 tests passed. It includes the new integration test running the reminder SQL over two hours of ticks.
+  - Driver app: 15 suites, 130 tests passed; `expo lint` 0 errors and 3 warnings, all in code unchanged from `main`.
+  - Customer app: 32 suites, 262 tests passed.
+  - Mutation checks: the FI-257 HS512 cases, the order-offer tests, the driver session tests and 4 of 7 navigation tests fail on the old code.
+- **Not verified:** a real iPhone (the checklist is in the PR) and real Expo delivery (Expo is mocked in tests).
+- **Recorded, not fixed:** FI-264 (`last_seen_at`), FI-265 (customer notification switches do nothing), FI-266 (no delivery note), FI-267 (no inbox), FI-268 (receipts in memory). `CRON_JOBS.md` was missing `cancelled-order-payments`; added.
+
 ## 2026-12-12 — Reset clears the sign-in lock; general limit per account (`launch/c1b-limits`, PR C1b, founder decisions FI-251 / FI-250)
 - **FI-251, option 3:** a successful password reset clears that account's sign-in lock.
   - Covers customers and drivers, through the app API or the emailed page.

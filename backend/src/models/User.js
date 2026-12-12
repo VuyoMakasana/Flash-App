@@ -1,6 +1,7 @@
 const BaseModel = require("./BaseModel");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const { hideDriverContactUnlessActive, ORDER_ROW_FIELDS } = require("../utils/driverContact");
 
 class User extends BaseModel {
   static tableName = "users";
@@ -165,6 +166,8 @@ class User extends BaseModel {
       LIMIT $2 OFFSET $3
     `;
     const result = await this.query(sql, [userId, limit, offset]);
+    // FI-028: the driver's phone and position only on orders a driver has now.
+    result.rows.forEach((row) => hideDriverContactUnlessActive(row, { fields: ORDER_ROW_FIELDS }));
     return result.rows;
   }
 }

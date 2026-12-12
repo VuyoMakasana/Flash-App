@@ -15,6 +15,9 @@
 
 const jwt  = require('jsonwebtoken');
 const { getRequired } = require('../config/env');
+// FI-257: accept only HS256, the algorithm every access token is signed with.
+const { ACCESS_TOKEN_ALGORITHMS } = require('../utils/helpers');
+const VERIFY_OPTIONS = Object.freeze({ algorithms: [...ACCESS_TOKEN_ALGORITHMS] });
 const pool = require('../config/database');
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -105,7 +108,7 @@ module.exports = function setupSocket(io) {
     if (!token) return next(new Error('Authentication required'));
 
     try {
-      const decoded = jwt.verify(token, jwtSecret);
+      const decoded = jwt.verify(token, jwtSecret, VERIFY_OPTIONS);
 
       if (decoded.jti) {
         const { rows } = await pool.query(
@@ -146,7 +149,7 @@ module.exports = function setupSocket(io) {
           clearInterval(tokenCheckInterval);
           return;
         }
-        jwt.verify(token, jwtSecret);
+        jwt.verify(token, jwtSecret, VERIFY_OPTIONS);
       } catch {
         socket.emit('auth_expired');
         socket.disconnect(true);

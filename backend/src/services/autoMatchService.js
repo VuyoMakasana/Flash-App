@@ -21,6 +21,7 @@
 const pool = require("../config/database");
 const { assignDriver } = require("./orderStateMachineService");
 const UserBlock = require("../models/UserBlock");
+const { DRIVER_SILENT_MINUTES, recentlyHeardFromSql } = require("./driverAvailability");
 
 async function autoAssignNearestDriver(orderId, io) {
   const orderResult = await pool.query(
@@ -56,6 +57,10 @@ async function autoAssignNearestDriver(orderId, io) {
        AND d.status = 'approved'
        AND d.current_lat IS NOT NULL
        AND d.current_lng IS NOT NULL
+       -- FI-262: skip drivers we haven't heard from recently (same cutoff
+       -- as the connection-lost cron): their position is stale and their
+       -- phone may be off.
+       AND ${recentlyHeardFromSql(4)}
        AND NOT EXISTS (
          SELECT 1 FROM orders o
          WHERE o.driver_id = d.id
@@ -64,12 +69,18 @@ async function autoAssignNearestDriver(orderId, io) {
        AND NOT (d.id = ANY($3::uuid[]))
      ORDER BY distance_km ASC
      LIMIT 1`,
-    [order.pickup_lat, order.pickup_lng, blockedDriverIds],
+    [order.pickup_lat, order.pickup_lng, blockedDriverIds, DRIVER_SILENT_MINUTES],
   );
 
   if (!nearby.rows.length) return null;
 
-  return await assignDriver(orderId, nearby.rows[0].id, { io });
+  const driverId = nearby.rows[0].id;
+  const assigned = await assignDriver(orderId, driverId, { io });
+  // G-C finding #6c: the driver hears about the assignment directly. Sent in
+  // the background; never holds up the caller.
+  const { notifyDriverAssigned } = require('./notificationService');
+  notifyDriverAssigned(driverId, orderId); // never rejects
+  return assigned;
 }
 
 module.exports = { autoAssignNearestDriver };

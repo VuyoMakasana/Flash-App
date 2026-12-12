@@ -383,6 +383,24 @@ let _io = io;
     }
   });
 
+  // PUSH RECEIPTS (G-C / G6, decision E4): every 5 minutes, read Expo's
+  // receipts for tickets at least 15 minutes old (Expo's advice; receipts
+  // are kept 24 h). DeviceNotRegistered removes the token; other errors go
+  // to Sentry with codes and counts only. Tickets are kept in this
+  // process's memory (services/pushReceipts.js), so a restart skips the
+  // receipts of the last ~15 minutes of sends.
+  job("push-receipts", "*/5 * * * *", async () => {
+    try {
+      const { checkReceipts } = require("./services/pushReceipts");
+      const counts = await checkReceipts();
+      if (counts.checked || counts.requestFailures || counts.expired) {
+        console.log(`[Cron] Push receipts: ${JSON.stringify(counts)}`);
+      }
+    } catch (e) {
+      console.warn("[Cron] push receipts error:", e.message);
+    }
+  });
+
   // CANCELLED-ORDER PAYMENT SAFETY NET: every 5 minutes, as its own job
   // (FI-187 follow-up). A payment on an already-cancelled order whose webhook
   // was lost is recorded as stray and refunded (48-hour lookback). Separate
@@ -492,7 +510,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           AND o.driver_id IS NOT NULL
       `);
 
-      const { requeueOrderForDriverSearch } = require('./services/orderStateMachineService');
+      const { requeueOrderForDriverSearch, offerRequeuedOrder } = require('./services/orderStateMachineService');
       const DriverWallet = require('./models/DriverWallet');
       const ioInstance = _io;
 
@@ -506,6 +524,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           // order stayed assigned to a driver who just timed out, or requeue
           // the order while leaving pending_balance permanently uncorrected.
           const payout = parseFloat(order.driver_payout || order.delivery_fee || 0);
+          let requeued = null;
           const client = await pool.connect();
           try {
             await client.query('BEGIN');
@@ -517,7 +536,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             // on, this throws and the whole transaction rolls back below — no
             // penalty, no wallet change — because the driver did not actually
             // go unavailable.
-            await requeueOrderForDriverSearch(
+            requeued = await requeueOrderForDriverSearch(
               order.id,
               { actorId: 'system', actorRole: 'system' },
               client,
@@ -539,7 +558,10 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
 
           // Penalise the driver — increment cancel count
           await pool.query(
-            `UPDATE drivers SET cancel_count = COALESCE(cancel_count, 0) + 1, updated_at = NOW() WHERE id = $1`,
+            // FI-262: no updated_at here. updated_at is the "heard from this
+            // driver" signal, and this cron acting on a silent driver is not
+            // a sign of life (it would put them back into matching).
+            `UPDATE drivers SET cancel_count = COALESCE(cancel_count, 0) + 1 WHERE id = $1`,
             [order.driver_id]
           );
 
@@ -591,11 +613,10 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             });
           }
 
-          // Attempt auto-reassign for fleet orders
-          if (order.delivery_mode === 'fleet') {
-            const { autoAssignNearestDriver } = require('./services/autoMatchService');
-            await autoAssignNearestDriver(order.id, ioInstance).catch(() => null);
-          }
+          // Offer it to drivers again: socket, auto-match (fleet orders),
+          // and a push when nobody was auto-assigned (G-C finding #6b:
+          // before, only auto-match ran, with no socket event and no push).
+          await offerRequeuedOrder(requeued || order, ioInstance).catch(() => null);
 
           console.log(`[Cron] Auto-reassigned stuck order ${order.id} from driver ${order.driver_id}`);
         } catch (orderErr) {
@@ -620,28 +641,30 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // inside the same order of magnitude as the pre-pickup cron's 45-minute
   // window, without waiting that long on an order already in progress.
   job("flag-driver-connection-lost", "*/10 * * * *", async () => {
+    // F1: one "silent" cutoff, shared with auto-match and the offer push.
+    const { DRIVER_SILENT_MINUTES, remindSilentDrivers } = require('./services/driverAvailability');
     try {
       const staleActive = await pool.query(`
         SELECT o.id, o.order_number, o.driver_id, o.status
         FROM orders o
         JOIN drivers d ON d.id = o.driver_id
         WHERE o.status IN ('picked_up', 'in_transit')
-          AND d.updated_at < NOW() - INTERVAL '25 minutes'
+          AND d.updated_at < NOW() - make_interval(mins => $1)
           AND o.driver_connection_flagged_at IS NULL
-      `);
+      `, [DRIVER_SILENT_MINUTES]);
 
       for (const order of staleActive.rows) {
         await pool.query(
           `UPDATE orders SET driver_connection_flagged_at = NOW() WHERE id = $1`,
           [order.id],
         );
-        console.warn(`[Cron] Order ${order.id} (${order.order_number}) — driver ${order.driver_id} hasn't sent a location update in over 25 minutes while ${order.status}. Flagged for admin review.`);
+        console.warn(`[Cron] Order ${order.id} (${order.order_number}) — driver ${order.driver_id} hasn't sent a location update in over ${DRIVER_SILENT_MINUTES} minutes while ${order.status}. Flagged for admin review.`);
         if (_io) {
           _io.to('admin').emit('fleet_alert', {
             type: 'driver_connection_lost',
             orderId: order.id,
             orderNumber: order.order_number,
-            message: `Order ${order.order_number}'s driver hasn't sent a location update in over 25 minutes while the order is ${order.status} — their connection may be lost.`,
+            message: `Order ${order.order_number}'s driver hasn't sent a location update in over ${DRIVER_SILENT_MINUTES} minutes while the order is ${order.status} — their connection may be lost.`,
           });
         }
         // FI-029 (#58): nothing listens on the 'admin' socket room; email is
@@ -657,7 +680,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
               `Order: ${order.order_number} (${order.id})`,
               `Status: ${order.status}`,
               `Driver: ${order.driver_id}`,
-              'No location update from the driver for over 25 minutes while the order is with them. Contact the driver and the customer.',
+              `No location update from the driver for over ${DRIVER_SILENT_MINUTES} minutes while the order is with them. Contact the driver and the customer.`,
             ],
           }).catch((mailErr) => {
             console.warn(`[Cron] Could not email the driver-connection alert for order ${orderRef}:`, mailErr.message);
@@ -668,6 +691,16 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       }
     } catch (e) {
       console.warn('[Cron] Driver-connection staleness detection error:', e.message);
+    }
+
+    // FI-262 (F2): ask online, idle drivers who have gone silent to open
+    // Flash, once per silent spell, only while Flash is open for orders.
+    // Its own try, so a failure here never hides the flagging above.
+    try {
+      const { reminded } = await remindSilentDrivers();
+      if (reminded) console.log(`[Cron] Reminded ${reminded} silent online driver(s) to open Flash.`);
+    } catch (e) {
+      console.warn('[Cron] Silent-driver reminder error:', e.message);
     }
   });
 
@@ -1030,20 +1063,38 @@ function getRuntime() {
 }
 if (require.main === module) startServer();
 
+// G-C (founder addition): pushes are sent in the background, so a deploy
+// could stop the process mid-send. Wait for sends already running (they
+// may still need the DB to read or clear a token), then close the pool.
+// Bounded so the whole shutdown stays inside the 10 s force-exit below.
+const PUSH_DRAIN_MS = 6000;
+async function drainPushesAndClosePool() {
+  try {
+    const { waitForInFlightPushes } = require("./services/notificationService");
+    const drained = await waitForInFlightPushes(PUSH_DRAIN_MS);
+    if (drained.pending) {
+      console.log(`[Shutdown] ${drained.pending} push send(s) were running: ${drained.finished ? "all finished" : "stopped waiting after 6 s"}.`);
+    }
+  } catch (e) {
+    console.warn("[Shutdown] push drain error:", e.message);
+  }
+  try {
+    await pool.end();
+    console.log("[Shutdown] DB pool closed. Goodbye.");
+  } catch (e) {
+    console.warn("[Shutdown] pool.end error:", e.message);
+  }
+}
+
 // Graceful shutdown
 async function gracefulShutdown(signal) {
   console.log(`\n[${signal}] Starting graceful shutdown...`);
   if (!runtime) {
-    await pool.end().catch(() => {});
+    await drainPushesAndClosePool();
     process.exit(0);
   }
   runtime.server.close(async () => {
-    try {
-      await pool.end();
-      console.log("[Shutdown] DB pool closed. Goodbye.");
-    } catch (e) {
-      console.warn("[Shutdown] pool.end error:", e.message);
-    }
+    await drainPushesAndClosePool();
     process.exit(0);
   });
   setTimeout(() => {
@@ -1067,6 +1118,7 @@ module.exports = {
   createApp,
   startServer,
   cronJobs: () => cronRunner.listJobs(),
+  drainPushesAndClosePool,
   get app() { return getRuntime().app; },
   get server() { return getRuntime().server; },
   get io() { return getRuntime().io; },

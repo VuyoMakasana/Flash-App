@@ -666,7 +666,8 @@ async function acceptOrder(orderId, context = {}) {
     actorRole: context.actorRole || 'admin',
     io:        context.io,
   });
-  await notifyOrderStatusChange(updatedOrder, 'preparing');
+  // updateOrderStatus already sent the 'preparing' push. A second call here
+  // sent "Your order is being prepared!" twice (G-C finding #11).
   return updatedOrder;
 }
 
@@ -717,15 +718,45 @@ async function markReadyForPickup(orderId, context = {}) {
   const { autoAssignNearestDriver } = require('./autoMatchService');
   const { notifyDriversNewOrder }   = require('./notificationService');
 
-  await autoAssignNearestDriver(orderId, io).catch(() => null);
-  notifyDriversNewOrder(
-    orderId,
-    updatedOrder.payment_method === 'cash',
-    updatedOrder.preferred_driver_id || null,
-    updatedOrder.preferred_driver_expires_at || null,
-  ).catch(() => null);
+  const autoAssigned = await autoAssignNearestDriver(orderId, io).catch(() => null);
+  // G-C finding #6c: when auto-match has already assigned the order, the
+  // chosen driver gets their own "assigned" push (autoMatchService) and no
+  // other driver is offered an order that's already taken.
+  if (!autoAssigned) {
+    notifyDriversNewOrder(
+      orderId,
+      updatedOrder.payment_method === 'cash',
+      updatedOrder.preferred_driver_id || null,
+      updatedOrder.preferred_driver_expires_at || null,
+    ).catch(() => null);
+  }
 
   return updatedOrder;
+}
+
+// G-C finding #6a/#6b: an order put back into the driver search (a driver
+// dropped it, or the stuck-driver cron took it back) is announced the same
+// way as a new one: socket to the open dashboards, auto-match, and, when
+// auto-match didn't assign it, a push to the drivers (backgrounded drivers
+// previously heard nothing). Call only after the requeue has committed.
+async function offerRequeuedOrder(order, io) {
+  if (!order || !order.id) return null;
+  if (io) {
+    io.to('driver_pool').emit('new_order_available', { orderId: order.id, reassigned: true });
+  }
+  const { autoAssignNearestDriver } = require('./autoMatchService');
+  const { notifyDriversNewOrder }   = require('./notificationService');
+  const assigned = await autoAssignNearestDriver(order.id, io).catch(() => null);
+  if (!assigned) {
+    // Sends in the background and never rejects.
+    notifyDriversNewOrder(
+      order.id,
+      order.payment_method === 'cash',
+      order.preferred_driver_id || null,
+      order.preferred_driver_expires_at || null,
+    );
+  }
+  return assigned;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1229,6 +1260,7 @@ module.exports = {
   rejectPendingAcceptance,
   acceptOrder,
   markReadyForPickup,
+  offerRequeuedOrder,
   emitOrderUpdate,
   notifyOrderStatusChange,
   cancelAbandonedPaymentPendingOrders,
