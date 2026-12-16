@@ -19,6 +19,7 @@ import { useDriver } from '../../context/DriverContext';
 import driverApi from '../../services/api';
 import { openLiveSocket } from '../../services/liveSocket';
 import { showingLive, LIVE } from '../../services/notifications';
+import { freeMonthText } from '../../services/freeMonth';
 import analytics from '../../services/analytics';
 import Skeleton from '../../components/Skeleton';
 import { LoadErrorNotice } from '../../components/LoadError';
@@ -148,6 +149,7 @@ export default function DriverDashboard() {
   // state here never persisted it, so live location pings never carried an
   // orderId and customers never saw driver movement during a delivery.
   const { driver, token, isOnline, setOnline, logout, activeOrder, setActiveOrder, notificationsOff } = useDriver();
+  const freeMonthLine = freeMonthText(driver?.free_month);
   const router = useRouter();
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Dashboard'); }, []));
@@ -725,6 +727,15 @@ export default function DriverDashboard() {
         </View>
       ) : null}
 
+      {/* Free first month: how long it has left. Nothing to buy here (the
+          plan screen stays hidden, founder decision 6). */}
+      {freeMonthLine ? (
+        <View style={styles.freeMonth} testID="free-month-line">
+          <Ionicons name="gift-outline" size={18} color="#10b981" />
+          <Text style={styles.freeMonthText}>{freeMonthLine}</Text>
+        </View>
+      ) : null}
+
       {/* ── ONLINE TOGGLE ── */}
       <View style={[styles.card, isOnline && styles.cardOnline]}>
         <View style={styles.row}>
@@ -1127,6 +1138,8 @@ const styles = StyleSheet.create({
   subGreeting:        { color: '#9ca3af', fontSize: 13, marginTop: 2 },
   headerActions:      { flexDirection: 'row', gap: 8, flexShrink: 0 },
   iconBtn:            { padding: 6 },
+  freeMonth:          { marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#0f2a22', borderWidth: 1, borderColor: '#10b98155', flexDirection: 'row', alignItems: 'center', gap: 8 },
+  freeMonthText:      { color: '#a7f3d0', fontSize: 14, flex: 1 },
   notifBanner:        { marginHorizontal: 16, marginBottom: 12, padding: 12, borderRadius: 12, backgroundColor: '#2a2110', borderWidth: 1, borderColor: '#f59e0b55', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   notifBannerText:    { color: '#fde68a', fontSize: 14, flex: 1, minWidth: 180 },
   notifBannerBtn:     { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#f59e0b' },

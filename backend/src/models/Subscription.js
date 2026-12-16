@@ -1,6 +1,6 @@
 const BaseModel = require("./BaseModel");
 const paystackService = require("../services/paystackService");
-const { PLANS } = require("../utils/constants");
+const { PLANS, FREE_TRIAL_REFERENCE } = require("../utils/constants");
 
 class Subscription extends BaseModel {
   static async getDriverSubscription(driverId) {
@@ -50,9 +50,15 @@ class Subscription extends BaseModel {
   // row that no longer exists. When omitted (the real webhookController
   // call site, unchanged), this runs exactly as it always has, against the
   // plain pool via `this.query`.
-  static async activateDriverPlan(driverId, planId, paystackReference, client = null) {
+  //
+  // `options.price` (free first month, 2026-12-16): the price stored on the
+  // row, default the plan's own price. Only grantDriverFreeMonth passes it
+  // (0). The webhook and DRIVER_TEST_MODE calls pass nothing, so they store
+  // PLANS[planId].price exactly as before.
+  static async activateDriverPlan(driverId, planId, paystackReference, client = null, options = {}) {
     const plan = PLANS[planId];
     if (!plan) throw new Error(`Unknown plan: ${planId}`);
+    const price = options.price ?? plan.price;
 
     const run = (sql, params) => (client ? client.query(sql, params) : this.query(sql, params));
 
@@ -68,10 +74,53 @@ class Subscription extends BaseModel {
       `INSERT INTO driver_subscriptions
          (driver_id, plan_type, price, deliveries_limit, deliveries_used, starts_at, expires_at, status, paystack_reference)
        VALUES ($1,$2,$3,$4,0,NOW(),$5,'active',$6) RETURNING *`,
-      [driverId, planId, plan.price, plan.deliveries, expiresAt, paystackReference],
+      [driverId, planId, price, plan.deliveries, expiresAt, paystackReference],
     );
 
     return sub.rows[0];
+  }
+
+  // Free first month (founder, 2026-12-16): one R0 'monthly' row (30 days,
+  // unlimited) for an approved driver who has never had ANY
+  // driver_subscriptions row (active, expired, cancelled or a test grant).
+  // Once per driver, ever.
+  //
+  // Race-safe: the driver row is locked (FOR UPDATE) for the whole check and
+  // insert, so two approvals, or an approval and an app open, at the same
+  // moment run one after the other; the second sees the first's row and does
+  // nothing. Returns the new row, or null when not eligible. Never calls
+  // Paystack and never touches wallets or payouts.
+  static async grantDriverFreeMonth(driverId) {
+    return this.transaction(async (client) => {
+      const driver = await client.query(
+        "SELECT status FROM drivers WHERE id=$1 FOR UPDATE",
+        [driverId],
+      );
+      if (!driver.rows.length || driver.rows[0].status !== "approved") return null;
+
+      const history = await client.query(
+        "SELECT 1 FROM driver_subscriptions WHERE driver_id=$1 LIMIT 1",
+        [driverId],
+      );
+      if (history.rows.length) return null;
+
+      return this.activateDriverPlan(driverId, "monthly", FREE_TRIAL_REFERENCE, client, { price: 0 });
+    });
+  }
+
+  // For the driver profile: whether the driver has any plan history, and
+  // when their free month ends if it is the plan running now. One query.
+  static async getDriverFreeMonthState(driverId) {
+    const result = await this.query(
+      `SELECT COUNT(*) > 0 AS has_history,
+              MAX(expires_at) FILTER (
+                WHERE paystack_reference = $2 AND status = 'active' AND expires_at > NOW()
+              ) AS free_month_ends_at
+       FROM driver_subscriptions WHERE driver_id = $1`,
+      [driverId, FREE_TRIAL_REFERENCE],
+    );
+    const row = result.rows[0] || {};
+    return { hasHistory: row.has_history === true, freeMonthEndsAt: row.free_month_ends_at || null };
   }
 
   static async incrementDeliveryCount(driverId) {

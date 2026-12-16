@@ -224,7 +224,8 @@ const FinanceDashboard = () => {
           </Section>
 
           <Section title="Driver Subscriptions (delivery plans)">
-            <StatBox label="Active subscribers" value={financials.driverSubscriptionProduct.activeSubscribers} />
+            <StatBox label="Active paying subscribers" value={financials.driverSubscriptionProduct.activeSubscribers} />
+            <StatBox label="On the free first month" value={financials.driverSubscriptionProduct.onFreeMonth} />
             <StatBox label="Revenue (real, cumulative)" value={money(financials.driverSubscriptionProduct.revenue)} />
             <StatBox label="Cancelled, access until it expires" value={financials.driverSubscriptionProduct.cancelledPendingExpiry} />
             <StatBox label="Most recent cancellation" value={timestamp(financials.driverSubscriptionProduct.mostRecentCancellation)} />

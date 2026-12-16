@@ -284,3 +284,25 @@ describe('notifications-off banner (E7)', () => {
     expect(screen.queryByTestId('notifications-off-banner')).toBeNull();
   });
 });
+
+// Free first month (2026-12-16): one line on the dashboard while it runs.
+describe('free month line', () => {
+  beforeEach(() => {
+    driverApi.earnings.getSummary.mockResolvedValue({ totalEarnings: '0.00', orders: [], wallet: { wallet_balance: '0.00', pending_balance: '0.00' } });
+    driverApi.orders.getAvailable.mockResolvedValue({ orders: [] });
+  });
+
+  test('a free month running: "Free month: X days left (ends ...)"', async () => {
+    mockDriver = { ...mockDriver, free_month: { ends_at: new Date(Date.now() + 12 * 24 * 60 * 60 * 1000 - 60000).toISOString() } };
+    render(<DriverDashboard />);
+    const line = await screen.findByTestId('free-month-line', undefined, WAIT);
+    expect(line).toBeTruthy();
+    expect(screen.getByText(/^Free month: 12 days left \(ends \d{1,2} [A-Z][a-z]+\)$/)).toBeTruthy();
+  });
+
+  test('no free month: no line', async () => {
+    render(<DriverDashboard />);
+    await act(async () => {});
+    expect(screen.queryByTestId('free-month-line')).toBeNull();
+  });
+});

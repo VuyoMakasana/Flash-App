@@ -4,6 +4,29 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-16 — Free first month for drivers, PR 1 of 2 (`launch/driver-free-month`, founder-approved plan)
+- **Found while planning:**
+  - Since #102 (decision 6) nothing checks a driver's plan: not at go-online, order listing, accept or auto-match.
+  - The purchase endpoint answers 410, and the plan screen is hidden because selling plans in the iOS app likely falls under App Store 3.1.1.
+  - So a plan check after 30 days would lock every driver out.
+  - The founder approved two PRs. This one starts the clocks; PR 2 (the plan check, a way to pay, the reminders) waits for the payment-model decision (FI-270, due before about day 20).
+- **What changed:**
+  - **The grant.** One transaction locks the driver row and grants the free month only to an approved driver with no `driver_subscriptions` row at all. It goes through `activateDriverPlan` (new optional `{ price }`), creating a `monthly`, R0, unlimited, 30-day row marked `FREE_TRIAL`.
+  - **When it's granted:** right after approval (`Admin.updateDriverStatus`, both approval paths), with `GET /api/drivers/me` as the fallback. That covers drivers approved before this shipped, from their next app open.
+  - **The switch.** `driver_free_month` is on with no row; turn it off with `FEATURE_DRIVER_FREE_MONTH=off` plus a restart. The admin panel can't show it until a CHECK migration (FI-269).
+  - **Money.** Revenue and the paying-subscriber counts exclude `FREE_TRIAL` and `TEST_MODE_GRANT` (FI-271). A new "On the free first month" count appears on the Finance dashboard. A free month never blocks account deletion.
+  - **Unchanged:** Paystack, refunds, reconciliation, wallets and payouts (none read the table).
+  - **Driver app:** the dashboard line "Free month: X days left (ends …)", in SAST, plus one background profile read after sign-in.
+- **Verified:**
+  - Backend, full suite on the local Docker test DB: 116 suites, 1845 tests passed.
+    - The new integration test: ten simultaneous grants make one row (three with the lock removed); the money queries with real rows; deletion; the switch.
+    - One earlier full run had `unpaidStockHold` fail with database connection timeouts. That file passed alone (28/28), and the next full run passed.
+  - Driver app: 16 suites, 144 tests passed; lint 0 errors (3 warnings, all in code unchanged from `main`).
+- **Not verified:**
+  - Anything on a real iPhone (the checklist is in the PR).
+  - How many approved drivers in production have no plan history (production isn't checked from here).
+- **Rollout:** merge → backend deploys → driver OTA (1.0.1). The customer app needs no update; there's no migration.
+
 ## 2026-12-12 — Notifications, tracking and navigation (`launch/g-c-notifications`, PR G-C, founder decisions F1–F3)
 - **Eight commits, for review one at a time.** Each commit message lists what changed and why.
   1. FI-257: every `jwt.verify` pins HS256.

@@ -27,6 +27,7 @@ const {
   checkCommissionBlock,
   getWalletWithDebt,
 } = require('../services/driverCommissionService');
+const { freeMonthForProfile } = require('../services/driverFreeMonth');
 
 class DriverController {
   static async getProfile(req, res) {
@@ -37,6 +38,10 @@ class DriverController {
       }
       const { password_hash, ...safeDriver } = driver;
       const docs = await Driver.getDocuments(req.userId);
+      // Free first month: { ends_at } while it runs, else null. Also the
+      // grant fallback for an approved driver with no plan history (see
+      // services/driverFreeMonth.js). Never throws.
+      safeDriver.free_month = await freeMonthForProfile(driver);
       res.json({ driver: safeDriver, documents: docs });
     } catch (err) {
       console.error('[Driver] getProfile error:', err.message);

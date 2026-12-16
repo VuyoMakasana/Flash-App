@@ -20,9 +20,16 @@
 // mark ready). Blocking those would strand money or trigger auto-cancels.
 // tests/unit/featureSwitchGuards.test.js proves it with every switch off.
 
+//
+// driver_free_month (2026-12-16) is not a route guard: it stops new free
+// months for drivers (services/driverFreeMonth.js). The v44 CHECK doesn't
+// allow its row yet, so it is on (missing row, fail open) and is switched
+// off only with FEATURE_DRIVER_FREE_MONTH=off until a migration adds it
+// (FI recorded). It has no refusal message.
 const KEYS = Object.freeze([
   'card_payments', 'new_orders', 'cash_orders', 'driver_payouts',
   'store_portal_writes', 'signups', 'premium', 'boosts',
+  'driver_free_month',
 ]);
 
 const FAIL_CLOSED = new Set(['driver_payouts', 'premium', 'boosts']);

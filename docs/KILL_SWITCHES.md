@@ -28,6 +28,7 @@ Built in #98, on the v44 `feature_switches` table. **The design was approved on 
 | `signups` | `POST /api/auth/user/register`, `POST /api/auth/driver/register`, `POST /api/store-onboarding/apply`, and **new** accounts through Google/Apple sign-in (existing accounts still sign in) | "New sign-ups are paused right now. Please try again later." |
 | `premium` | `POST /api/subscriptions/premium/purchase`, `…/purchase-with-card` | "This feature isn't available yet." |
 | `boosts` | `POST /api/boost/purchase`, `POST /api/boost/promotions` | "This feature isn't available yet." |
+| `driver_free_month` | **Not a route guard.** New free first months for drivers (`services/driverFreeMonth.js`). Months already granted run out normally. **Switched off only with `FEATURE_DRIVER_FREE_MONTH=off` in Render plus a restart**: the panel can't show or flip it until a migration adds the key to the table (FI-269). With no row it is **on**. | None (nothing is refused) |
 
 **How a refusal looks:** `503`, with `Retry-After: 300` and `{"error": "<message>", "code": "FEATURE_OFF", "feature": "<key>"}`. Today's apps show the `error` text in their alert.
 
@@ -52,4 +53,4 @@ These keep working even with every switch off, because blocking them would stran
 ## For developers
 - **Guarding a route:** `requireFeature('<key>')` from `middleware/requireFeature.js`, placed after auth. Add the route to the tables above and to `GUARDED` in `featureSwitchGuards.test.js`.
 - **Never** put it on anything in the never-blocked list.
-- **A new switch key needs a migration:** the table's CHECK allows exactly these 8 keys.
+- **A new switch key needs a migration:** the table's CHECK allows exactly the first 8 keys above. `driver_free_month` exists in code only (env off switch) until that migration (FI-269).
