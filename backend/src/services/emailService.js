@@ -14,14 +14,68 @@ const pool = require('../config/database');
 // inbox. Notifies every real admin (there is exactly one today); per-admin
 // routing (e.g. only whoever handled a related record) is a natural,
 // separate extension for once there's more than one, not built here.
+//
+// ADMIN_ALERT_EXTRA_EMAILS (optional, comma-separated; founder, 2026-12-16):
+// extra inboxes that get every admin alert as well as the admins table, for
+// when an admin's own inbox is unavailable. It changes no admin account and
+// no login. Used by every admin alert (all of them come through here):
+// sendReturnAwaitingReviewEmail, sendSosAlertEmail, sendOrderEscalationEmail,
+// sendPaymentAlertEmail, sendOrderMissedEmail, sendMarketingLeadEmail,
+// sendAdminAlertEmail.
+//   - unset or empty: exactly the admins table list, as before;
+//   - set: the admins first, then the extras, de-duplicated ignoring case;
+//   - an address that isn't one is ignored, with a warning that gives only
+//     the count (never the address);
+//   - if the admins lookup fails or finds nobody, alerts still go to the
+//     extras (before, they were skipped).
+const EMAIL_SHAPE = /^[^\s@,;<>"']+@[^\s@,;<>"']+\.[^\s@,;<>"']+$/;
+const EMAIL_MAX_LENGTH = 254;
+let extrasParsed = { raw: undefined, emails: [] };
+
+function extraAdminAlertEmails(raw = process.env.ADMIN_ALERT_EXTRA_EMAILS) {
+  // Parsed once per value, so the warning is logged once, not on every alert.
+  if (raw === extrasParsed.raw) return extrasParsed.emails;
+  const emails = [];
+  let invalid = 0;
+  for (const part of String(raw ?? '').split(',')) {
+    const candidate = part.trim();
+    if (!candidate) continue;
+    if (candidate.length <= EMAIL_MAX_LENGTH && EMAIL_SHAPE.test(candidate)) emails.push(candidate);
+    else invalid += 1;
+  }
+  if (invalid) {
+    console.warn(`[Email] ADMIN_ALERT_EXTRA_EMAILS: ignored ${invalid} value(s) that are not email addresses`);
+  }
+  extrasParsed = { raw, emails };
+  return emails;
+}
+
 async function getAdminEmails() {
+  let admins = [];
   try {
     const result = await pool.query('SELECT email FROM admins ORDER BY created_at ASC');
-    return result.rows.map((r) => r.email);
+    admins = result.rows.map((r) => r.email);
   } catch (err) {
     console.error('[Email] Failed to look up admin emails from database:', err.message);
-    return [];
   }
+
+  const extras = extraAdminAlertEmails();
+  if (!extras.length) return admins;
+
+  const seen = new Set();
+  const recipients = [];
+  for (const email of [...admins, ...extras]) {
+    const key = String(email ?? '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    recipients.push(email);
+  }
+  return recipients;
+}
+
+// For log lines: how many recipients, never who (addresses are personal data).
+function recipientCount(to) {
+  return Array.isArray(to) ? to.length : 1;
 }
 
 // Build transporter once at module load.
@@ -115,7 +169,7 @@ async function sendEmail({ to, subject, html, text }) {
   // is unreachable from this platform (see sendViaResendApi above).
   if (RESEND_API_KEY) {
     const info = await sendViaResendApi({ to, subject, html, text });
-    console.log(`[Email] Sent to ${to} via Resend API — id: ${info.messageId}`);
+    console.log(`[Email] Sent to ${recipientCount(to)} recipient(s) via Resend API — id: ${info.messageId}`);
     return info;
   }
 
@@ -145,7 +199,7 @@ async function sendEmail({ to, subject, html, text }) {
     text,
   });
 
-  console.log(`[Email] Sent to ${to} via SMTP — messageId: ${info.messageId}`);
+  console.log(`[Email] Sent to ${recipientCount(to)} recipient(s) via SMTP — messageId: ${info.messageId}`);
   return info;
 }
 
@@ -785,4 +839,6 @@ module.exports = {
   sendPaymentAlertEmail, sendAdminAlertEmail,
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,
   sendStorePayoutDestinationChangedEmail,
+  // Exported for tests.
+  getAdminEmails, extraAdminAlertEmails,
 };

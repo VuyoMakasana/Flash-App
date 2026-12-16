@@ -4,6 +4,19 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-16 — Extra inboxes for admin alert emails (`launch/admin-alert-extra-emails`, founder-approved)
+- **Why:** every admin alert goes only to the `admins` table email, and that inbox is unavailable until a Google subscription is renewed. The admin account must stay unchanged.
+- **Change:** `getAdminEmails()` (`services/emailService.js`) adds the optional `ADMIN_ALERT_EXTRA_EMAILS` (comma-separated).
+  - Admins come first, then the extras, de-duplicated ignoring case.
+  - Invalid values are ignored with a warning that gives a count, never the value; it's logged once per value.
+  - If the admins lookup fails or finds nobody, alerts still go to the extras.
+  - Unset: exactly the old list.
+- **Coverage:** all seven admin alert functions use `getAdminEmails()`: `sendReturnAwaitingReviewEmail`, `sendSosAlertEmail`, `sendOrderEscalationEmail`, `sendPaymentAlertEmail`, `sendOrderMissedEmail`, `sendMarketingLeadEmail` and `sendAdminAlertEmail`. Nothing else emails admins. (`Boost.js` reads an admin's email as the payer for a Boost charge, not an alert; unchanged.)
+- **Also FI-203 (privacy):** the "sent" log lines now give the recipient count, not the addresses. Otherwise the new address would have appeared in Render's logs on every alert.
+- **Unchanged:** login, admin accounts, customer/driver/store emails, money logic.
+- **Verified:** new `adminAlertExtraEmails.test.js` (37), including each of the seven functions sending through the Resend API path with the extra, unset, and a failing admins lookup. Full backend suite on the local Docker test DB: see the PR.
+- **Ships:** merge → backend deploys → founder sets `ADMIN_ALERT_EXTRA_EMAILS` on Render (restarts the service). No migration, no app update.
+
 ## 2026-12-16 — Free first month for drivers, PR 1 of 2 (`launch/driver-free-month`, founder-approved plan)
 - **Found while planning:**
   - Since #102 (decision 6) nothing checks a driver's plan: not at go-online, order listing, accept or auto-match.
