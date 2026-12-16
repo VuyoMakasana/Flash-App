@@ -272,7 +272,7 @@ Then revert the migration PR, so the committed baseline matches production again
 | v45 | #92 (merged `1f36637`) | **Applied 2026-11-24 01:35 SAST by the founder**, outside the 06:45–19:45 awake window by founder decision (no traffic; `admins` lock only). Steps A–E and the v45 readiness check passed, verified 01:39 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7117592795); [second review](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7116188335)) | `83a42d48…f9ceb001` | `aefbc6af…ce91ccd9` (79,132 bytes, 69 tables) | `5b341cf5c1a9abcbffc6c831c31becc490764f5856a8ea6546395be9ac841d04` = file sha; ledger `applied_at 2026-11-23 23:35:27 UTC` |
 | v46 | (this PR, #108) | *pending: second review, then the founder runs A–E plus the v46 check (§5)* | `aefbc6af…ce91ccd9` | `3c793d4b…095245bc` (80,192 bytes, 69 tables) | *pending* (file `da804b1a…2e47de`) |
 | v48 | (this PR, migration only; the code that uses it is #124, G-B) | *pending: second review; the founder runs A–E after this PR merges and BEFORE #124 merges (founder, 2026-12-11)* | `4bcf5794…6e66dd43c` | `f199d6f3…9b520ed2` (81,491 bytes, 70 tables) | *pending* (file `ca514574…0ca998e`, rollback `dce1c131…a5e5e`) |
-| v49 | (this PR, migration only; the code that uses it is PR B, coming-soon products) | *pending: second review; the founder runs A–E after this PR merges and BEFORE PR B merges (founder, 2026-12-17)* | `f199d6f3…9b520ed2` | `3b527319…e012b7ad` (81,539 bytes, 70 tables) | *pending* (file `374fd068…30c8ea3`, rollback `d7dea3c6…15007c6`) |
+| v49 | #133 (merged `50a096c`) | **Applied 2026-12-17 01:02 SAST by the founder**, outside the 06:45–19:45 awake window (rule 8). Steps A–E and the RLS readiness check passed; security advisor 01:04 SAST ([second review](https://github.com/VuyoMakasana/Flash-App/pull/133#issuecomment-7788339598)) | `f199d6f3…9b520ed2` | `3b527319…e012b7ad` (81,539 bytes, 70 tables) | `374fd06867eae5e11e1873a3bda5b48d35da34b1bb731cfbff5fa1b8530c8ea3` = file sha; ledger `applied_at 2026-12-16 23:02:02 UTC` |
 
 **v44 details (from the step E record):**
 - **Backup (step B):** `flash_public_20261121_140851_pre-v44.dump`, sha256 `94563bd59daf5f30e690fe7a72a17317202c3740f038d685ee466a78e717de30`, verified by step C.
@@ -285,3 +285,11 @@ Then revert the migration PR, so the committed baseline matches production again
 - **Readiness (`R-RlsReadiness.ps1 -BackendRole postgres`):** `tables=69`, `rls_enabled=69`, `tables_with_anon_or_auth_privs=0`; `postgres`'s default ACLs list only `postgres` and `service_role`; verdict OK.
 - **Security advisor (rule 10), 2026-11-24 01:57 SAST:** no ERRORs; no WARNs; INFO `rls_enabled_no_policy` on **69** tables (was 68; the +1 is `admin_mfa_recovery_codes`, expected).
 - **No code reads the new columns or table yet.** The MFA code (PR 3) moved to the week after the 2026-11-29 real-money test (founder, 2026-11-24). Until it ships, every admin's three TOTP columns stay NULL.
+
+**v49 details (from the step E record):**
+- **Backup (step B):** `flash_public_20261217_005136_pre-v49.dump`, sha256 `a901c623…2c0e4`, restore verified by step C.
+- **Step E:** production matches AFTER `3b527319d5af90f1526572a41603b1a8ed0d7b03e1ea4d7b4bb45ec7e012b7ad`. The ledger has exactly one v49 row, sha256 `374fd06867eae5e11e1873a3bda5b48d35da34b1bb731cfbff5fa1b8530c8ea3`, `applied_at 2026-12-16 23:02:02 UTC`.
+- **Readiness (`R-RlsReadiness.ps1 -BackendRole postgres`):** verdict OK. 70 tables, RLS enabled on 70, 70 exempt (backend role), 0 tables with `anon`/`authenticated` privileges.
+- **Security advisor (rule 10), 2026-12-17 01:04 SAST:** no ERRORs; no WARNs; INFO `rls_enabled_no_policy` on **70** tables (unchanged: v49 adds a column, no table).
+- **No code reads the column yet.** PR B (coming-soon products) is the first code to read or write it. Every existing product reads `false` (available).
+- **Applied by the founder through the A–E scripts.** No Claude Code session touched production.
