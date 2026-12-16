@@ -1314,6 +1314,7 @@ CREATE TABLE public.flash_inventory (
     updated_at timestamp with time zone DEFAULT now(),
     store_id uuid DEFAULT '91fff27c-c2bb-4f06-8147-c72cb9f8db7a'::uuid NOT NULL,
     image_urls jsonb DEFAULT '[]'::jsonb NOT NULL,
+    coming_soon boolean DEFAULT false NOT NULL,
     CONSTRAINT flash_inventory_cost_price_non_negative CHECK (((cost_price IS NULL) OR (cost_price >= (0)::numeric))),
     CONSTRAINT flash_inventory_image_urls_check CHECK (
 CASE
