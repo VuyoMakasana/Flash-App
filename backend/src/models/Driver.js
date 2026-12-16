@@ -2,7 +2,7 @@ const BaseModel = require("./BaseModel");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const s3Service = require("../services/s3Service");
-const { REQUIRED_DRIVER_DOCS } = require("../utils/constants");
+const { REQUIRED_DRIVER_DOCS, FREE_TRIAL_REFERENCE } = require("../utils/constants");
 const UserBlock = require("./UserBlock");
 const Subscription = require("./Subscription");
 
@@ -165,11 +165,14 @@ class Driver extends BaseModel {
     // so a superseded row from an old plan (status flipped to 'expired' by
     // activateDriverPlan when a new one was purchased, even if its own
     // expires_at hasn't technically passed) doesn't falsely block deletion.
+    // The free first month (R0, nothing paid, nothing to lose) never blocks
+    // deletion either; IS DISTINCT FROM keeps rows with no reference.
     const activeSub = await this.query(
       `SELECT expires_at FROM driver_subscriptions
        WHERE driver_id = $1 AND status = 'active' AND expires_at > NOW()
+         AND paystack_reference IS DISTINCT FROM $2
        ORDER BY created_at DESC LIMIT 1`,
-      [driverId],
+      [driverId, FREE_TRIAL_REFERENCE],
     );
     if (activeSub.rows.length) {
       const err = new Error("ACTIVE_SUBSCRIPTION");

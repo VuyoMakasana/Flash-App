@@ -171,6 +171,22 @@ export const DriverProvider = ({ children }) => {
 
     setToken(data.token);
     setDriver(data.driver);
+
+    // Free first month: the sign-in answer doesn't include driver.free_month.
+    // One background profile read fills it in (and, for an approved driver
+    // with no plan yet, grants it on the server). Applied only if the same
+    // driver is still signed in when it returns.
+    if (data.driver?.status === 'approved') {
+      driverApi.driver.getProfile().then((profile) => {
+        const fresh = profile?.driver;
+        if (!fresh) return;
+        setDriver((prev) => {
+          if (!prev || prev.id !== fresh.id) return prev;
+          AsyncStorage.setItem(AS_KEYS.driver, JSON.stringify(fresh)).catch(() => {});
+          return fresh;
+        });
+      }).catch(() => {});
+    }
   }, []);
 
   // ── Auth ──────────────────────────────────────────────────────────────────

@@ -1,5 +1,6 @@
 const BaseModel = require("./BaseModel");
 const s3Service = require("../services/s3Service");
+const { FREE_TRIAL_REFERENCE, NON_REVENUE_DRIVER_PLAN_REFERENCES } = require("../utils/constants");
 
 class Admin extends BaseModel {
   // Phase 0: individual admin accounts (docs/audits/ADMIN_PANEL_AUDIT_AND_VISION.md).
@@ -48,11 +49,19 @@ class Admin extends BaseModel {
     return { driver: safeDriver, documents };
   }
 
+  // Both approval paths (admin panel Approve, PATCH /api/admin/drivers/:id/status)
+  // come through here. Free first month: right after an approval commits,
+  // grant it if the driver has never had a plan. grantIfEligible never
+  // throws, so a failed grant can't undo the approval (the profile-load
+  // fallback picks it up).
   static async updateDriverStatus(driverId, status) {
     await this.query(
       "UPDATE drivers SET status=$1, updated_at=NOW() WHERE id=$2",
       [status, driverId],
     );
+    if (status === "approved") {
+      await require("../services/driverFreeMonth").grantIfEligible(driverId);
+    }
   }
 
   static async getOrders() {
@@ -133,6 +142,7 @@ class Admin extends BaseModel {
       penalties, premiumDiscountCostAbsorbed, premiumActiveSubscribers,
       premiumCancelledPendingExpiry, premiumMostRecentCancellation,
       driverActiveSubscribers, driverCancelledPendingExpiry, driverMostRecentCancellation,
+      driverFreeMonthActive,
     ] = await Promise.all([
       // Order.create(): flashCommission = max(10, delivery_fee * 0.25),
       // driverPayout = delivery_fee - flashCommission -- so
@@ -152,7 +162,13 @@ class Admin extends BaseModel {
       this.query(
         "SELECT COALESCE(SUM(commission_amount),0) as v FROM driver_commission_debts WHERE status = 'outstanding'",
       ),
-      this.query("SELECT COALESCE(SUM(price),0) as v FROM driver_subscriptions WHERE paystack_reference IS NOT NULL"),
+      // Real Paystack-confirmed plans only: the free month (FREE_TRIAL, R0)
+      // and DRIVER_TEST_MODE grants (TEST_MODE_GRANT, stored at R350 but never
+      // charged) are not revenue.
+      this.query(
+        "SELECT COALESCE(SUM(price),0) as v FROM driver_subscriptions WHERE paystack_reference IS NOT NULL AND paystack_reference <> ALL($1)",
+        [NON_REVENUE_DRIVER_PLAN_REFERENCES],
+      ),
       // FIXED (was SUM(price) FROM premium_subscriptions, which only ever
       // reflects one payment per user since that table's user_id is UNIQUE
       // and renewals upsert the same row -- see premium_subscription_payments'
@@ -182,9 +198,21 @@ class Admin extends BaseModel {
       // what actually distinguishes them.
       this.query("SELECT COUNT(*) as v FROM premium_subscriptions WHERE status='active' AND expires_at>NOW() AND cancelled_at IS NOT NULL"),
       this.query("SELECT MAX(cancelled_at) as v FROM premium_subscriptions"),
-      this.query("SELECT COUNT(*) as v FROM driver_subscriptions WHERE status='active' AND expires_at>NOW()"),
-      this.query("SELECT COUNT(*) as v FROM driver_subscriptions WHERE status='active' AND expires_at>NOW() AND cancelled_at IS NOT NULL"),
+      // Paying subscribers only; drivers on the free month are counted separately.
+      // COALESCE keeps any row with no reference counted, as before.
+      this.query(
+        "SELECT COUNT(*) as v FROM driver_subscriptions WHERE status='active' AND expires_at>NOW() AND COALESCE(paystack_reference, '') <> ALL($1)",
+        [NON_REVENUE_DRIVER_PLAN_REFERENCES],
+      ),
+      this.query(
+        "SELECT COUNT(*) as v FROM driver_subscriptions WHERE status='active' AND expires_at>NOW() AND cancelled_at IS NOT NULL AND COALESCE(paystack_reference, '') <> ALL($1)",
+        [NON_REVENUE_DRIVER_PLAN_REFERENCES],
+      ),
       this.query("SELECT MAX(cancelled_at) as v FROM driver_subscriptions"),
+      this.query(
+        "SELECT COUNT(*) as v FROM driver_subscriptions WHERE status='active' AND expires_at>NOW() AND paystack_reference = $1",
+        [FREE_TRIAL_REFERENCE],
+      ),
     ]);
 
     const num = (r) => parseFloat(r.rows[0].v);
@@ -237,6 +265,7 @@ class Admin extends BaseModel {
       // cancellation visibility, same standard as premiumProduct above.
       driverSubscriptionProduct: {
         activeSubscribers: parseInt(driverActiveSubscribers.rows[0].v, 10),
+        onFreeMonth: parseInt(driverFreeMonthActive.rows[0].v, 10),
         revenue: num(driverSubscriptions),
         cancelledPendingExpiry: parseInt(driverCancelledPendingExpiry.rows[0].v, 10),
         mostRecentCancellation: driverMostRecentCancellation.rows[0].v,
@@ -293,7 +322,8 @@ class Admin extends BaseModel {
              WHERE payment_status = 'paid' AND payment_method != 'cash' AND created_at >= NOW() - ($1 || ' days')::interval
            UNION ALL
            SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS day, price AS amount FROM driver_subscriptions
-             WHERE paystack_reference IS NOT NULL AND created_at >= NOW() - ($1 || ' days')::interval
+             WHERE paystack_reference IS NOT NULL AND paystack_reference <> ALL($2)
+               AND created_at >= NOW() - ($1 || ' days')::interval
            UNION ALL
            -- premium_subscriptions itself can't be used here: user_id is
            -- UNIQUE and renewals upsert the same row, so both its price and
@@ -311,7 +341,7 @@ class Admin extends BaseModel {
            SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS day, store_amount AS amount FROM order_cancellations
              WHERE created_at >= NOW() - ($1 || ' days')::interval
          ) combined GROUP BY day`,
-        [days],
+        [days, NON_REVENUE_DRIVER_PLAN_REFERENCES],
       ),
     ]);
 
