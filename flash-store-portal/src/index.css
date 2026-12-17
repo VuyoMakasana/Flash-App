@@ -114,6 +114,15 @@ input, textarea, select {
 .add-product-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #555; }
 .add-product-form input, .add-product-form select { padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; }
 .add-product-form button { grid-column: 1 / -1; padding: 8px; border: none; background: #27ae60; color: #fff; border-radius: 4px; cursor: pointer; }
+.add-product-form button:disabled { opacity: 0.5; cursor: default; }
+.add-product-form textarea { padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; min-height: 60px; font: inherit; }
+/* Coming-soon products: one row per size (the size and its starting stock). */
+.add-product-form .size-row { grid-column: 1 / -1; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.add-product-form .btn-secondary { grid-column: auto; justify-self: start; background: #fff; color: #1a1a1a; border: 1px solid #ccc; padding: 6px 14px; }
+.add-product-form .form-error, .add-product-form .photo-hint { grid-column: 1 / -1; }
+.add-product-form .coming-soon-toggle { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; color: #1a1a1a; }
+.coming-soon-badge { align-self: flex-start; background: #6c3fc5; color: #fff; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 3px; }
+.coming-soon-count { font-size: 13px; color: #555; margin: -4px 0 12px; }
 
 .product-row {
   display: flex; align-items: center; gap: 16px;

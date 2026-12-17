@@ -6,12 +6,42 @@ import PortalLayout from '../components/PortalLayout';
 // "One size · Adjustable" and selects it automatically.
 const SIZE_OPTIONS = ['XS', 'S', 'M', 'L', 'XL', 'One Size'];
 const MAX_PHOTOS = 5;
+// Same limits the backend enforces (storeInventoryRoutes.js), checked here
+// first so the owner hears about a wrong file before anything is sent.
+const PHOTO_TYPES = ['image/jpeg', 'image/png'];
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
 // Photos in order, cover first. `images` comes from the backend; before v47 is
 // applied it is just the cover, and very old rows may only have image_url.
 function photosOf(product) {
   if (Array.isArray(product.images)) return product.images;
   return product.image_url ? [product.image_url] : [];
+}
+
+function photoProblem(files) {
+  if (files.length > MAX_PHOTOS) return `Choose at most ${MAX_PHOTOS} photos.`;
+  if (files.some((f) => !PHOTO_TYPES.includes(f.type))) return 'Only JPG and PNG photos can be added.';
+  if (files.some((f) => f.size > MAX_PHOTO_BYTES)) return 'Each photo must be 10 MB or smaller.';
+  return null;
+}
+
+function stockSummary(product) {
+  const entries = Object.entries(product.stock_by_size || {});
+  return entries.length ? entries.map(([size, count]) => `${size}: ${count}`).join(', ') : 'no sizes set';
+}
+
+// What the owner confirms before switching. Making an item available with no
+// stock is allowed (it shows as sold out), but the owner is warned first.
+function comingSoonConfirmText(product, comingSoon) {
+  const name = product.product_name;
+  if (comingSoon) {
+    return `Mark "${name}" as coming soon?\n\nCustomers will see it with a Coming soon label but can't buy it until you make it available. Stock stays as it is (${stockSummary(product)}).`;
+  }
+  const total = Object.values(product.stock_by_size || {}).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  const base = `Make "${name}" available now?\n\nCustomers can buy it straight away. Stock: ${stockSummary(product)}.`;
+  return total === 0
+    ? `${base}\n\nIt has no stock, so customers will see it as sold out. Set the stock first if it has arrived.`
+    : base;
 }
 
 export default function InventoryPage() {
@@ -22,12 +52,20 @@ export default function InventoryPage() {
   const [actioningId, setActioningId] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  // Coming soon is offered only when the backend says it is ready (it knows
+  // the feature and v49 is applied). An older backend never sends it.
+  const [comingSoon, setComingSoon] = useState({ ready: false, count: 0, limit: 100 });
 
   const loadProducts = useCallback(async () => {
     setError(null);
     try {
-      const { products: rows } = await storeApi.getProducts();
+      const { products: rows, coming_soon_ready, coming_soon_count, coming_soon_limit } = await storeApi.getProducts();
       setProducts(rows);
+      setComingSoon({
+        ready: coming_soon_ready === true,
+        count: Number(coming_soon_count) || 0,
+        limit: Number(coming_soon_limit) || 100,
+      });
     } catch (err) {
       // Same distinct access-denied state as Orders — an empty list here
       // must never be shown as "no products yet" when it actually means
@@ -45,12 +83,15 @@ export default function InventoryPage() {
 
   useEffect(() => { loadProducts(); }, [loadProducts]);
 
-  async function handleAddProduct(formData) {
+  // The product is created with its first photo (formData carries it); any
+  // further photos are then added one at a time through the photos endpoint.
+  // A photo that fails there does not undo the product: the owner is told
+  // which part failed and can add it under Photos.
+  async function handleAddProduct(formData, extraPhotos = []) {
     setError(null);
+    let product;
     try {
-      await storeApi.addProduct(formData);
-      setShowAddForm(false);
-      await loadProducts();
+      ({ product } = await storeApi.addProduct(formData));
     } catch (err) {
       // Same handling as handleEdit below. addProduct now validates price and
       // cost_price (OPEN_FOLLOWUPS #21) and answers with the same
@@ -60,6 +101,46 @@ export default function InventoryPage() {
       // owner had no way to tell which field was wrong.
       const detail = err.fieldErrors && Object.values(err.fieldErrors).join(' ');
       setError(detail || err.message || 'Failed to add product.');
+      return;
+    }
+    setShowAddForm(false);
+
+    const failures = [];
+    for (const file of extraPhotos) {
+      const photoData = new FormData();
+      photoData.append('image', file);
+      try {
+        if (!product?.id) throw new Error('The product was added but could not be found');
+        await storeApi.addPhoto(product.id, photoData);
+      } catch (err) {
+        failures.push(err.message || 'Upload failed');
+      }
+    }
+    // Reload first: loadProducts clears the error banner when it starts.
+    await loadProducts();
+    if (failures.length) {
+      const reason = failures[0].replace(/\.\s*$/, '');
+      setError(
+        `Product added. ${failures.length} of ${extraPhotos.length + 1} photos didn't upload: ${reason}. `
+        + `Add ${failures.length === 1 ? 'it' : 'them'} under Photos.`,
+      );
+    }
+  }
+
+  async function handleComingSoon(product, wantComingSoon) {
+    if (!window.confirm(comingSoonConfirmText(product, wantComingSoon))) return;
+    setActioningId(product.id);
+    setError(null);
+    try {
+      await storeApi.setComingSoon(product.id, wantComingSoon);
+      await loadProducts();
+    } catch (err) {
+      // NOT_READY means the backend no longer offers the switch: reload so it
+      // disappears. Reload first: loadProducts clears the error banner.
+      if (err.status === 409 && err.code === 'COMING_SOON_NOT_READY') await loadProducts();
+      setError(err.message || 'Failed to update the product.');
+    } finally {
+      setActioningId(null);
     }
   }
 
@@ -207,7 +288,7 @@ export default function InventoryPage() {
       </div>
       {error && <p className="form-error">{error}</p>}
 
-      {showAddForm && <AddProductForm onSubmit={handleAddProduct} />}
+      {showAddForm && <AddProductForm onSubmit={handleAddProduct} comingSoonReady={comingSoon.ready} />}
 
       {loading ? (
         <p>Loading…</p>
@@ -215,6 +296,11 @@ export default function InventoryPage() {
         <>
           <section>
             <h2>Active Products ({activeProducts.length})</h2>
+            {comingSoon.ready && (
+              <p className="coming-soon-count">
+                Coming soon: {comingSoon.count} of {comingSoon.limit} (deactivated products count too)
+              </p>
+            )}
             {activeProducts.length === 0 ? (
               <p>No active products.</p>
             ) : (
@@ -229,6 +315,7 @@ export default function InventoryPage() {
                   onReorderPhotos={handleReorderPhotos}
                   onReplaceCover={handleReplaceCover}
                   onDeactivate={handleDeactivate}
+                  onComingSoon={comingSoon.ready ? handleComingSoon : null}
                   onEditToggle={() => setEditingId(editingId === product.id ? null : product.id)}
                   onEditSubmit={handleEdit}
                 />
@@ -258,7 +345,7 @@ export default function InventoryPage() {
 
 function ProductRow({
   product, actioning, onStockChange, onAddPhoto, onReorderPhotos, onReplaceCover, onDeactivate, readOnly,
-  editing, onEditToggle, onEditSubmit, onReactivate,
+  editing, onEditToggle, onEditSubmit, onReactivate, onComingSoon,
 }) {
   const stock = product.stock_by_size || {};
   const photos = photosOf(product);
@@ -274,6 +361,7 @@ function ProductRow({
       )}
       <div className="product-row-main">
         <strong>{product.product_name}</strong>
+        {product.coming_soon === true && <span className="coming-soon-badge">Coming soon</span>}
         <span>{product.brand || product.category || ''}</span>
         <span>R{Number(product.price).toFixed(2)}</span>
       </div>
@@ -304,6 +392,11 @@ function ProductRow({
             <button className="btn-secondary" onClick={() => setManagingPhotos((v) => !v)}>
               {managingPhotos ? 'Done' : `Photos (${photos.length}/${MAX_PHOTOS})`}
             </button>
+            {onComingSoon && (
+              <button className="btn-secondary" onClick={() => onComingSoon(product, product.coming_soon !== true)}>
+                {product.coming_soon === true ? 'Make available now' : 'Mark as coming soon'}
+              </button>
+            )}
             <button className="btn-deactivate" onClick={() => onDeactivate(product.id)}>Deactivate</button>
           </div>
         )
@@ -469,26 +562,55 @@ function EditProductForm({ product, onSubmit }) {
   );
 }
 
-function AddProductForm({ onSubmit }) {
+// Several sizes, each with its starting stock; a description; up to 5 photos
+// (the first becomes the cover and is sent with the product, the rest are
+// added right after); and, when the backend is ready, "Coming soon".
+function AddProductForm({ onSubmit, comingSoonReady }) {
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [category, setCategory] = useState('');
   const [brand, setBrand] = useState('');
-  const [size, setSize] = useState(SIZE_OPTIONS[2]);
-  const [initialStock, setInitialStock] = useState('0');
-  const [imageFile, setImageFile] = useState(null);
+  const [description, setDescription] = useState('');
+  const [sizeRows, setSizeRows] = useState([{ size: SIZE_OPTIONS[2], stock: '0' }]);
+  const [photos, setPhotos] = useState([]);
+  const [photoError, setPhotoError] = useState(null);
+  const [comingSoon, setComingSoon] = useState(false);
+
+  const updateRow = (index, key) => (e) => setSizeRows((rows) => rows.map((row, i) => (
+    i === index ? { ...row, [key]: e.target.value } : row
+  )));
+  const unusedSizes = (rows) => SIZE_OPTIONS.filter((s) => !rows.some((row) => row.size === s));
+
+  function addSizeRow() {
+    setSizeRows((rows) => {
+      const next = unusedSizes(rows)[0];
+      return next ? [...rows, { size: next, stock: '0' }] : rows;
+    });
+  }
+
+  function handlePhotosSelected(e) {
+    const files = Array.from(e.target.files || []);
+    setPhotoError(photoProblem(files));
+    setPhotos(files);
+  }
 
   function handleSubmit(e) {
     e.preventDefault();
+    if (photoError) return;
     const formData = new FormData();
     formData.append('product_name', name);
     formData.append('price', price);
     if (category) formData.append('category', category);
     if (brand) formData.append('brand', brand);
-    formData.append('sizes', JSON.stringify([size]));
-    formData.append('stock_by_size', JSON.stringify({ [size]: Number(initialStock) || 0 }));
-    if (imageFile) formData.append('image', imageFile);
-    onSubmit(formData);
+    if (description.trim()) formData.append('description', description.trim());
+    formData.append('sizes', JSON.stringify(sizeRows.map((row) => row.size)));
+    formData.append('stock_by_size', JSON.stringify(
+      Object.fromEntries(sizeRows.map((row) => [row.size, Number(row.stock) || 0])),
+    ));
+    if (photos[0]) formData.append('image', photos[0]);
+    // Sent only when ticked: an ordinary product is created exactly as before.
+    if (comingSoonReady && comingSoon) formData.append('coming_soon', 'true');
+    onSubmit(formData, photos.slice(1));
   }
 
   return (
@@ -501,18 +623,58 @@ function AddProductForm({ onSubmit }) {
       <label>Price (R)<input type="number" min="0.01" max="100000" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} required /></label>
       <label>Category<input value={category} onChange={(e) => setCategory(e.target.value)} /></label>
       <label>Brand<input value={brand} onChange={(e) => setBrand(e.target.value)} /></label>
+      <label>Description<textarea value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} /></label>
+      {sizeRows.map((row, i) => {
+        // Each size once: a row offers its own size plus the ones not taken.
+        const options = SIZE_OPTIONS.filter((s) => s === row.size || !sizeRows.some((r) => r.size === s));
+        const n = i + 1;
+        return (
+          <div key={i} className="size-row">
+            <label>
+              {i === 0 ? 'Size' : `Size ${n}`}
+              <select value={row.size} onChange={updateRow(i, 'size')}>
+                {options.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+            <label>
+              {i === 0 ? 'Initial stock' : `Initial stock (size ${n})`}
+              <input type="number" min="0" value={row.stock} onChange={updateRow(i, 'stock')} />
+            </label>
+            {i > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                aria-label={`Remove size ${n}`}
+                onClick={() => setSizeRows((rows) => rows.filter((_, j) => j !== i))}
+              >Remove</button>
+            )}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className="btn-secondary"
+        disabled={unusedSizes(sizeRows).length === 0}
+        onClick={addSizeRow}
+      >Add another size</button>
       <label>
-        Size
-        <select value={size} onChange={(e) => setSize(e.target.value)}>
-          {SIZE_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
+        Photos (optional, up to {MAX_PHOTOS})
+        <input type="file" accept="image/jpeg,image/png" multiple onChange={handlePhotosSelected} />
       </label>
-      <label>Initial stock<input type="number" min="0" value={initialStock} onChange={(e) => setInitialStock(e.target.value)} /></label>
-      <label>
-        Image (optional)
-        <input type="file" accept="image/jpeg,image/png" onChange={(e) => setImageFile(e.target.files?.[0] || null)} />
-      </label>
-      <button type="submit">Add</button>
+      {photoError ? (
+        <p className="form-error">{photoError}</p>
+      ) : photos.length > 0 && (
+        <p className="photo-hint">
+          {photos.length} {photos.length === 1 ? 'photo' : 'photos'} chosen. The first is the cover. JPG or PNG, up to 10 MB each.
+        </p>
+      )}
+      {comingSoonReady && (
+        <label className="coming-soon-toggle">
+          <input type="checkbox" checked={comingSoon} onChange={(e) => setComingSoon(e.target.checked)} />
+          Coming soon: customers can see it but can&apos;t buy it yet
+        </label>
+      )}
+      <button type="submit" disabled={Boolean(photoError)}>Add</button>
     </form>
   );
 }
