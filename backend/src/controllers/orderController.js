@@ -39,7 +39,9 @@ function refreshInventoryCache({ refusal = false, now = Date.now() } = {}) {
   Promise.resolve(clearCache(INVENTORY_CACHE)).catch(() => {});
 }
 const s3Service = require('../services/s3Service');
-const { isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, FLASH_STORE_LOCATION } = require('../utils/geoBoundary');
+const {
+  isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, FLASH_STORE_LOCATION, logServiceAreaRefusal, REFUSAL_KINDS,
+} = require('../utils/geoBoundary');
 
 // Errors thrown by Order.create's item checks (an item that is not a real,
 // active product of an approved store, C3/H4 #94) and inventory stock checks
@@ -127,6 +129,8 @@ class OrderController {
     // supplied and inside the boundary; missing coordinates are rejected
     // rather than silently allowed through unchecked.
     if (!isWithinNelsonMandelaBay(dropoff_lat, dropoff_lng)) {
+      // Rounded to ~1 km, no user id or address (geoBoundary.js explains why).
+      logServiceAreaRefusal(REFUSAL_KINDS.ORDER_DROPOFF, dropoff_lat, dropoff_lng);
       return res.status(400).json({ error: OUTSIDE_SERVICE_AREA_MESSAGE });
     }
 

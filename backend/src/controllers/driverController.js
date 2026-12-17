@@ -3,7 +3,9 @@
 const jwt = require('jsonwebtoken');
 const Driver = require('../models/Driver');
 const Order = require('../models/Order');
-const { isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE } = require('../utils/geoBoundary');
+const {
+  isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, logServiceAreaRefusal, REFUSAL_KINDS,
+} = require('../utils/geoBoundary');
 const { detectRealMimeType } = require('../utils/fileSignature');
 const DriverWallet = require('../models/DriverWallet');
 const db = require('../config/database');
@@ -227,6 +229,8 @@ class DriverController {
         // signup. Requires the driver app to send its current device
         // position along with the go-online request.
         if (!isWithinNelsonMandelaBay(lat, lng)) {
+          // Rounded to ~1 km, no driver id (geoBoundary.js explains why).
+          logServiceAreaRefusal(REFUSAL_KINDS.DRIVER_ONLINE, lat, lng);
           return res.status(403).json({ error: OUTSIDE_SERVICE_AREA_MESSAGE });
         }
       }

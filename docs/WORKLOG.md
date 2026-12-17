@@ -4,6 +4,42 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-18 — Service area: a sourced polygon instead of the box (`launch/service-area-polygon`, founder-approved plan, decisions A–D)
+- **Why:** a customer in Fernglen was refused. The old box's west edge (25.55) left out the whole western city: Fernglen is at 25.5475 (OSM node 26155017), and Bethelsdorp, Missionvale, KwaDwesi, Westering, Framesby, Cleary Park, Booysen Park and others were all outside. Its north edge (-33.76) also took in the Coega hamlet. Rejected orders are not stored or logged, so which coordinate the app sent can't be known; Fernglen is outside either way.
+- **Changed (backend only):**
+  - `geoBoundary.js`:
+    - `SERVICE_AREA_POLYGON`: 17 vertices, each with its source. Sources are the founder-confirmed old box, OSM boundary nodes (Despatch, Motherwell) or a street, or a Nominatim place box labelled "approx … not a surveyed boundary" (founder decision B).
+    - A dependency-free ray-casting `pointInPolygon`.
+    - `isWithinNelsonMandelaBay(lat, lng)`, with the same signature, message and input handling.
+    - `NMB_BOUNDS` is now the polygon's outer box. Pickup constants are unchanged.
+  - Area decisions:
+    - Greenbushes and Kuyga are in (decision A).
+    - The sea side is unchanged (decision C, FI-280).
+    - Kariega, KwaNobuhle, Despatch, the Coega hamlet, Kragga Kamma Game Park and Seaview are out.
+  - **Refusal log (founder request):** `orderController.createOrder` and `driverController.setOnlineStatus` now log one line per refusal, e.g. `[ServiceArea] refused order dropoff ~-33.80,25.47`.
+    - The point is rounded to 2 decimals (~1 km).
+    - There is no user id, driver id, name, phone or address.
+    - Unusable input is logged as "(no valid coordinates)" and never echoed.
+    - Privacy note: log lines carry a timestamp, so someone with log access could link a refused go-online to the one driver who tried at that minute, placing them within ~1 km. Raised with the founder on 2026-12-18 and judged low risk, since it is less precise than the driver locations already stored. The founder can still ask for the driver line to be dropped.
+- **Effect on drivers:** drivers can now go online anywhere in the new area, including from home in the western suburbs (refused before). Drivers in Kariega or Despatch are still refused. Drivers already online are never re-checked, and matching is unchanged.
+- **Not changed:** pickup (still one store, FI-094), pricing, delivery fees, driver pay, payments, the apps, the database.
+- **Verified:**
+  - New `tests/unit/geoBoundary.test.js` covers:
+    - `pointInPolygon` on a square and a concave L;
+    - every vertex has a source, no edges cross, the polygon is frozen;
+    - 42 sourced places inside and 11 outside;
+    - a grid showing everything the old box covered south of -33.77 is still covered;
+    - bad inputs;
+    - the log line's rounding and format.
+  - New `tests/unit/serviceAreaRefusal.test.js`: a Fernglen order is accepted, a Despatch one gets 400; a Bethelsdorp driver goes online, a Kariega one gets 403; each refusal logs one rounded line with no ids or address.
+  - Outside the repo, the shipped function was run over the full OSM shapes. None of 70,047 sample points inside Despatch and none of 92,129 inside KwaNobuhle are in the area. Only the Despatch nodes the polygon shares count as "in", which is edge ambiguity.
+  - Exact suite counts are in the PR.
+- **Open:**
+  - FI-278 (checkout uses GPS silently; a money issue; the customer-app fix is the next PR, decision D).
+  - FI-279 (`stores.service_area_bounds` is never read).
+  - FI-280 (the sea is inside; the Coega SEZ is unverified).
+- **Ships:** merge → backend deploys. No app update is needed: the apps show the server's message as before.
+
 ## 2026-12-17 — Coming-soon products, PR B (`launch/coming-soon-products`, founder-approved plan D1–D5)
 - **Why:** stores want to show upcoming items before they can be sold. The schema change (v49, `flash_inventory.coming_soon`) shipped alone in #133 and was applied to production by the founder on 2026-12-17 at 01:02 SAST. This PR is the code that uses it.
 - **Server (the real gate):**
