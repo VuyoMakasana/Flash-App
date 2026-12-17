@@ -24,6 +24,7 @@ jest.mock('../../src/models/Order');
 const db = require('../../src/config/database');
 const paystackService = require('../../src/services/paystackService');
 const Payment = require('../../src/models/Payment');
+const Order = require('../../src/models/Order');
 const { sendPaymentAlertEmail } = require('../../src/services/emailService');
 const PaymentController = require('../../src/controllers/paymentController');
 
@@ -35,7 +36,12 @@ function mockRes() {
   return { status: jest.fn().mockReturnThis(), json: jest.fn() };
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // Coming-soon products: no item in these orders is coming soon unless a
+  // test says so (see the last describe).
+  Order.comingSoonItemNames.mockResolvedValue([]);
+});
 
 describe('E2: initializePayment on a paid order', () => {
   const req = (body = {}) => ({ body: { orderId: ORDER_ID, ...body }, userId: USER_ID });
@@ -209,5 +215,63 @@ describe('E6: chargeSavedCard when Paystack does not answer', () => {
     expect(res.json.mock.calls[0][0]).toMatchObject({ success: true, awaitingWebhook: true });
     expect(referenceCleared()).toBe(false);
     expect(sendPaymentAlertEmail).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Coming-soon products: payment start refuses (founder-approved) ──────────
+
+describe('coming-soon items: every payment start answers 409 ITEM_COMING_SOON before Paystack', () => {
+  const COMING_SOON = {
+    error: '"Linen dress" is coming soon and can\'t be bought yet. Please cancel this order and order again without it.',
+    code: 'ITEM_COMING_SOON',
+  };
+
+  test('card (initializePayment): 409, Paystack is never called, the check is scoped to this user', async () => {
+    db.query.mockResolvedValueOnce({ rows: [{ status: 'payment_pending', payment_status: null }] });
+    Order.comingSoonItemNames.mockResolvedValueOnce(['Linen dress']);
+    const res = mockRes();
+    await PaymentController.initializePayment({ body: { orderId: ORDER_ID }, userId: USER_ID }, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(COMING_SOON);
+    expect(Order.comingSoonItemNames).toHaveBeenCalledWith(ORDER_ID, USER_ID);
+    expect(paystackService.initializePayment).not.toHaveBeenCalled();
+  });
+
+  test('card: two coming-soon items are both named', async () => {
+    db.query.mockResolvedValueOnce({ rows: [{ status: 'payment_pending', payment_status: null }] });
+    Order.comingSoonItemNames.mockResolvedValueOnce(['Cap', 'Linen dress']);
+    const res = mockRes();
+    await PaymentController.initializePayment({ body: { orderId: ORDER_ID }, userId: USER_ID }, res);
+    expect(res.json).toHaveBeenCalledWith({
+      error: '"Cap", "Linen dress" are coming soon and can\'t be bought yet. Please cancel this order and order again without them.',
+      code: 'ITEM_COMING_SOON',
+    });
+    expect(paystackService.initializePayment).not.toHaveBeenCalled();
+  });
+
+  test('saved card: 409 under the order lock, no reference written, Paystack never called', async () => {
+    const client = savedCardSetup(UNPAID);
+    Order.comingSoonItemNames.mockResolvedValueOnce(['Linen dress']);
+    const res = mockRes();
+    await PaymentController.chargeSavedCard(savedReq(), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(COMING_SOON);
+    expect(Order.comingSoonItemNames).toHaveBeenCalledWith(ORDER_ID, USER_ID, client);
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('SET paystack_reference'))).toBe(false);
+    expect(client.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(paystackService.chargeAuthorization).not.toHaveBeenCalled();
+  });
+
+  test('cash: 409 before anything about the order changes', async () => {
+    const client = { query: jest.fn(async () => ({ rows: [] })), release: jest.fn() };
+    db.connect.mockResolvedValue(client);
+    Order.comingSoonItemNames.mockResolvedValueOnce(['Linen dress']);
+    const res = mockRes();
+    await PaymentController.cashOnDelivery({ body: { orderId: ORDER_ID }, userId: USER_ID, app: { get: () => null } }, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(COMING_SOON);
+    expect(Payment.cashOnDelivery).not.toHaveBeenCalled();
+    expect(client.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(client.release).toHaveBeenCalled();
   });
 });

@@ -1017,7 +1017,13 @@ function dropFieldsHiddenFromEdit(fields) {
 
 const STORE_FIELDS_NOT_EDITABLE = ['status', 'is_active', 'reviewed_by', 'reviewed_at', 'rejection_reason'];
 const DRIVER_FIELDS_NOT_EDITABLE = ['status'];
-const INVENTORY_FIELDS_NOT_EDITABLE = ['is_active'];
+const INVENTORY_FIELDS_NOT_EDITABLE = ['is_active', 'coming_soon'];
+// Coming-soon products (v49, founder D5 2026-12-17): the admin panel shows
+// coming_soon but can never set it, on edit OR create. Only the store
+// portal's PATCH /api/store-inventory/:id/coming-soon switches it, which
+// refuses while the product is in an unpaid order; an admin write would skip
+// that check (and could let a coming-soon item be paid for).
+const INVENTORY_FIELDS_NOT_SETTABLE_ON_CREATE = ['coming_soon'];
 
 // Refactored out of mountAdminPanel (chronological-ordering pass) so it's
 // independently testable without booting the full Express app/session --
@@ -1952,7 +1958,7 @@ function buildResources(db, components = {}) {
         // needed as orders.store_id above.
         resource: suppressReference(db.table('flash_inventory'), 'store_id'),
         options: withChronologicalDefaults({
-          listProperties: ['product_name', 'category', 'brand', 'price', 'is_active', 'created_at'],
+          listProperties: ['product_name', 'category', 'brand', 'price', 'is_active', 'coming_soon', 'created_at'],
           properties: {
             // Responsive fix (see drivers.name above).
             product_name: { isTitle: true },
@@ -1963,6 +1969,8 @@ function buildResources(db, components = {}) {
             // stock legitimately needs to see and set it).
             cost_price: { isVisible: { list: false, show: true, edit: true, filter: false } },
             is_active: { isVisible: { edit: false }, availableValues: INVENTORY_ACTIVE_VALUES },
+            // D5: read-only (shown, never in a form; dropped from every write).
+            coming_soon: { isVisible: { list: true, show: true, edit: false, filter: true } },
           },
           actions: {
             list: {},
@@ -1978,7 +1986,7 @@ function buildResources(db, components = {}) {
             // save. The edit also drops is_active (FI-116): only the
             // deactivate/reactivate actions change it.
             new: {
-              before: [prepareJsonbFields(JSONB_FIELDS.flash_inventory), nullifyEmptyNonTextFields, validateInventoryPrices],
+              before: [dropFieldsHiddenFromEdit(INVENTORY_FIELDS_NOT_SETTABLE_ON_CREATE), prepareJsonbFields(JSONB_FIELDS.flash_inventory), nullifyEmptyNonTextFields, validateInventoryPrices],
               after: [clearInventoryCacheAfter],
             },
             edit: {
@@ -2711,4 +2719,6 @@ module.exports = {
   nullifyEmptyNonTextFields, validateInventoryPrices,
   // #96, exported for unit tests.
   prepareJsonbFields, dropFieldsHiddenFromEdit, JSONB_FIELDS,
+  // Coming-soon D5, exported for unit tests.
+  INVENTORY_FIELDS_NOT_EDITABLE, INVENTORY_FIELDS_NOT_SETTABLE_ON_CREATE,
 };

@@ -180,9 +180,10 @@ describe('the hook is actually wired into flash_inventory', () => {
   // look "caught" regardless of whether it was.
   test('flash_inventory new runs validateInventoryPrices after nullifyEmptyNonTextFields', () => {
     expect(src).toMatch(
-      // #96: prepareJsonbFields now runs first (FI-115); the order that
-      // matters here, nullify then validate, is unchanged.
-      /new: \{\s*before: \[prepareJsonbFields\(JSONB_FIELDS\.flash_inventory\), nullifyEmptyNonTextFields, validateInventoryPrices\]/,
+      // #96: prepareJsonbFields now runs first (FI-115); coming-soon D5 drops
+      // coming_soon before that. The order that matters here, nullify then
+      // validate, is unchanged.
+      /new: \{\s*before: \[dropFieldsHiddenFromEdit\(INVENTORY_FIELDS_NOT_SETTABLE_ON_CREATE\), prepareJsonbFields\(JSONB_FIELDS\.flash_inventory\), nullifyEmptyNonTextFields, validateInventoryPrices\]/,
     );
   });
 

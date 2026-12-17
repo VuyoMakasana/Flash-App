@@ -29,6 +29,19 @@ const { sendPaymentAlertEmail } = require('../services/emailService');
 // the cancelled-order safety net (paymentReconciliationJob).
 const CANCELLED_ORDER_MESSAGE = 'This order was cancelled. Please place a new order.';
 
+// Coming-soon products (founder-approved payment-logic change, 2026-12-17):
+// an order holding an item that is coming soon is never paid for. Every
+// payment start (card, saved card, cash) answers 409 ITEM_COMING_SOON before
+// Paystack is called or anything is written. See Order.comingSoonItemNames
+// for why this can't happen today and is only the last line of defence.
+function comingSoonBody(names) {
+  const list = names.map((n) => `"${String(n).slice(0, 80)}"`).join(', ');
+  return {
+    error: `${list} ${names.length === 1 ? 'is' : 'are'} coming soon and can't be bought yet. Please cancel this order and order again without ${names.length === 1 ? 'it' : 'them'}.`,
+    code: 'ITEM_COMING_SOON',
+  };
+}
+
 // E2 (pre-TestFlight): the answer for an order that is already paid. A 200,
 // not an error: every app build turns an error into "Payment Failed", while
 // `awaitingWebhook: true` makes older builds check the order (and find it
@@ -84,6 +97,10 @@ class PaymentController {
       if (row && row.payment_status === 'paid') {
         return res.json(alreadyPaidBody(orderId));
       }
+      if (row) {
+        const comingSoon = await Order.comingSoonItemNames(orderId, req.userId);
+        if (comingSoon.length) return res.status(409).json(comingSoonBody(comingSoon));
+      }
       const result = await paystackService.initializePayment(orderId, req.userId, { saveCard });
       res.json(result);
     } catch (err) {
@@ -137,6 +154,13 @@ class PaymentController {
 
     try {
       await client.query('BEGIN');
+
+      // Coming-soon items: before anything about the order changes.
+      const comingSoon = await Order.comingSoonItemNames(orderId, req.userId, client);
+      if (comingSoon.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json(comingSoonBody(comingSoon));
+      }
 
       result = await Payment.cashOnDelivery(orderId, req.userId, io, client);
 
@@ -308,6 +332,14 @@ class PaymentController {
             awaitingWebhook: true,
             reference:       order.paystack_reference,
           });
+        }
+
+        // Coming-soon items: under the order lock, before any reference is
+        // written or Paystack is called.
+        const comingSoon = await Order.comingSoonItemNames(orderId, req.userId, client);
+        if (comingSoon.length) {
+          await client.query('ROLLBACK');
+          return res.status(409).json(comingSoonBody(comingSoon));
         }
 
         reference = `flash_sc_${orderId}_${crypto.randomBytes(8).toString('hex')}`;

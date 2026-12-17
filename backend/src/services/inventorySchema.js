@@ -45,9 +45,53 @@ async function hasProductPhotosColumn({ now = Date.now(), throwOnError = false, 
   return cached;
 }
 
+// Coming-soon products: is migration v49 (flash_inventory.coming_soon)
+// applied? Same rules as the v47 check above, with its own cache. Only WRITES
+// of the flag need the column (they pass { throwOnError: true, fresh: true }
+// and refuse with 409 when it is missing); every READ uses comingSoonSql
+// below, which works whether or not the column exists.
+let comingSoonCached = null;
+let comingSoonCheckedAt = 0;
+
+async function hasComingSoonColumn({ now = Date.now(), throwOnError = false, fresh = false } = {}) {
+  if (!fresh && comingSoonCached !== null && now - comingSoonCheckedAt < CACHE_MS) return comingSoonCached;
+  try {
+    const result = await pool.query(
+      `SELECT count(*)::int AS n
+       FROM pg_attribute
+       WHERE attrelid = to_regclass('public.flash_inventory')
+         AND attname = 'coming_soon'
+         AND NOT attisdropped`,
+    );
+    comingSoonCached = result.rows[0]?.n === 1;
+    comingSoonCheckedAt = now;
+  } catch (err) {
+    console.warn('[Inventory] could not check for the v49 coming_soon column:', err.message);
+    comingSoonCached = null;
+    comingSoonCheckedAt = 0;
+    if (throwOnError) throw err;
+    return false;
+  }
+  return comingSoonCached;
+}
+
+// SQL for "this product row is coming soon", given a whole-row reference
+// (the table name or its alias). It reads the row as JSON, so the query is
+// valid whether or not v49's column exists: before v49 (or after its
+// rollback) every product is simply not coming soon. That keeps checkout and
+// the catalog safe from deploy order, with no cache and no retry. A later
+// contract PR can switch to the plain column once v49 is permanent.
+function comingSoonSql(rowRef) {
+  return `COALESCE((to_jsonb(${rowRef}) ->> 'coming_soon')::boolean, false)`;
+}
+
 function resetInventorySchemaCache() {
   cached = null;
   checkedAt = 0;
+  comingSoonCached = null;
+  comingSoonCheckedAt = 0;
 }
 
-module.exports = { hasProductPhotosColumn, resetInventorySchemaCache, CACHE_MS };
+module.exports = {
+  hasProductPhotosColumn, hasComingSoonColumn, comingSoonSql, resetInventorySchemaCache, CACHE_MS,
+};
