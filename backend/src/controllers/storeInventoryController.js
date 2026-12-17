@@ -6,7 +6,9 @@ const { clearCache } = require("../middleware/cache");
 const s3Service = require("../services/s3Service");
 const { detectRealMimeType } = require("../utils/fileSignature");
 const { validateProductPrice, validateProductCostPrice } = require("../utils/helpers");
-const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../services/inventorySchema");
+const {
+  hasProductPhotosColumn, hasComingSoonColumn, comingSoonSql, resetInventorySchemaCache,
+} = require("../services/inventorySchema");
 const { MAX_PRODUCT_PHOTOS, jsonField, productPhotos } = require("../utils/productCatalog");
 
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"];
@@ -16,10 +18,63 @@ const PHOTOS_NOT_READY = {
   code: "PHOTOS_NOT_READY",
 };
 
+// Coming-soon products (v49, founder plan 2026-12-17).
+//   D1: a product can't be switched to coming soon while it is in an unpaid
+//       (payment_pending) order, so no existing order is ever affected.
+//   D4: a store can have at most MAX_COMING_SOON_PER_STORE coming-soon
+//       products, deactivated ones included (so reactivating one can never
+//       go over), checked under a lock on the store's row.
+//   D5: only this portal switches the flag (the admin panel shows it
+//       read-only), so the D1 check can't be bypassed.
+const MAX_COMING_SOON_PER_STORE = 100;
+const COMING_SOON_NOT_READY = {
+  error: "Coming soon isn't available yet. Please try again later.",
+  code: "COMING_SOON_NOT_READY",
+};
+const COMING_SOON_LIMIT = {
+  error: `A store can have at most ${MAX_COMING_SOON_PER_STORE} coming-soon products. Make some available first.`,
+  code: "COMING_SOON_LIMIT",
+};
+const IN_CHECKOUT = {
+  error: "This item is in a customer's checkout right now. Try again in a few minutes.",
+  code: "PRODUCT_IN_CHECKOUT",
+};
+
+// true / false (JSON), "true" / "false" (multipart form), or absent (null).
+// Anything else is undefined: a client error.
+function parseComingSoon(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  return undefined;
+}
+
+// Every coming-soon product of the store, deactivated ones included. Only
+// called once v49 is known to be applied.
+async function comingSoonCount(runner, storeId) {
+  const result = await runner.query(
+    `SELECT count(*)::int AS n FROM flash_inventory WHERE store_id = $1 AND coming_soon`,
+    [storeId],
+  );
+  return result.rows[0].n;
+}
+
+// D3: what a new product may be created with. Sizes are labels a customer
+// picks (stored on the order line, at most 20 characters), each listed once.
+const MAX_SIZES = 20;
+function sizesError(sizes) {
+  if (!Array.isArray(sizes) || sizes.length > MAX_SIZES) return `Add at most ${MAX_SIZES} sizes.`;
+  const labels = sizes.map((x) => (typeof x === "string" ? x.trim() : ""));
+  if (labels.some((x) => x.length === 0 || x.length > 20)) return "Each size must be 1-20 characters.";
+  if (new Set(labels).size !== labels.length) return "Each size can only be listed once.";
+  return null;
+}
+
 // The portal sees the photo list in order (cover first), whether or not v47's
-// image_urls column exists yet (before it, image_url is the only photo).
+// image_urls column exists yet (before it, image_url is the only photo), and
+// coming_soon as a real boolean (false before v49).
 function withPhotos(row) {
-  return { ...row, images: productPhotos(row) };
+  return { ...row, images: productPhotos(row), coming_soon: row.coming_soon === true };
 }
 
 // Two stock maps say the same thing when every size has the same count
@@ -89,13 +144,28 @@ class StoreInventoryController {
       const photosColumn = (await hasProductPhotosColumn()) ? ", image_urls" : "";
       const result = await db.query(
         `SELECT id, product_name, category, brand, price, cost_price, sizes,
-                stock_by_size, image_url${photosColumn}, description, is_active, created_at, updated_at
+                stock_by_size, image_url${photosColumn}, description, is_active, created_at, updated_at,
+                ${comingSoonSql("flash_inventory")} AS coming_soon
          FROM flash_inventory
          WHERE store_id = $1
          ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
         [req.storeId, limit, offset],
       );
-      res.json({ products: result.rows.map(withPhotos), page, limit });
+      // coming_soon_ready tells the portal it may offer the "Coming soon"
+      // switch: this backend knows the feature and v49 is applied. A portal
+      // talking to an older backend never gets it, so it never shows a
+      // switch that backend would silently ignore.
+      // coming_soon_count is the store's real total (deactivated included,
+      // as D4 counts them), not just the rows on this page.
+      const comingSoonReady = await hasComingSoonColumn();
+      res.json({
+        products: result.rows.map(withPhotos),
+        page,
+        limit,
+        coming_soon_ready: comingSoonReady,
+        coming_soon_limit: MAX_COMING_SOON_PER_STORE,
+        coming_soon_count: comingSoonReady ? await comingSoonCount(db, req.storeId) : 0,
+      });
     } catch (err) {
       console.error("[StoreInventory] listProducts error:", err.message);
       res.status(500).json({ error: "Failed to fetch products" });
@@ -134,6 +204,7 @@ class StoreInventoryController {
     const { product_name, category, brand, price, cost_price, description } = req.body;
     const sizes = StoreInventoryController._parseJsonField(req.body.sizes, []);
     const stock_by_size = StoreInventoryController._parseJsonField(req.body.stock_by_size, {});
+    const comingSoon = parseComingSoon(req.body.coming_soon);
     if (!product_name || price === undefined || price === null) {
       return res.status(400).json({ error: "product_name and price are required" });
     }
@@ -152,13 +223,34 @@ class StoreInventoryController {
     if (!isStockMap(stock_by_size)) {
       errors.push({ path: 'stock_by_size', msg: 'Stock must be a whole number of 0 or more for every size.' });
     }
+    const badSizes = sizesError(sizes);
+    if (badSizes) errors.push({ path: 'sizes', msg: badSizes });
+    if (description !== undefined && description !== null
+        && (typeof description !== 'string' || description.length > 2000)) {
+      errors.push({ path: 'description', msg: 'description must be at most 2000 characters' });
+    }
+    if (comingSoon === undefined) {
+      errors.push({ path: 'coming_soon', msg: 'coming_soon must be true or false.' });
+    }
     if (errors.length) return res.status(400).json({ errors });
 
     try {
+      // Coming soon: checked before the photo is uploaded, so a refusal here
+      // never leaves a stray file. Checked again under the store lock below.
+      if (comingSoon === true) {
+        if (!(await hasComingSoonColumn({ throwOnError: true, fresh: true }))) {
+          return res.status(409).json(COMING_SOON_NOT_READY);
+        }
+        if ((await comingSoonCount(db, req.storeId)) >= MAX_COMING_SOON_PER_STORE) {
+          return res.status(409).json(COMING_SOON_LIMIT);
+        }
+      }
+
       // Image is optional at creation time — real magic-byte verification,
       // not just multer's client-declared mimetype, same discipline as
       // driver documents/order photos.
       let imageUrl = null;
+      let uploadedPublicId = null;
       if (req.file) {
         const realType = detectRealMimeType(req.file.buffer);
         if (!ALLOWED_IMAGE_TYPES.includes(realType)) {
@@ -166,14 +258,21 @@ class StoreInventoryController {
         }
         const uploadResult = await s3Service.uploadPublicFile(req.file, "flash-product-images");
         imageUrl = uploadResult.url;
+        uploadedPublicId = uploadResult.publicId;
       }
 
       // After v47 the cover is also the first entry of the photo list.
       // If v47 was rolled back while "applied" is still cached, the INSERT
       // fails on the missing column before writing anything: forget the
       // cached answer and insert without it (the uploaded cover is kept).
-      const insert = (photosColumn) => db.query(
-        photosColumn
+      // A coming-soon product (only ever inserted with v47 and v49 applied:
+      // v49 requires v47) names the coming_soon column too; an available
+      // product is inserted exactly as before, so the default (false) applies.
+      const insert = (photosColumn, runner = db, asComingSoon = false) => runner.query(
+        asComingSoon
+          ? `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description, image_urls, coming_soon)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true) RETURNING *`
+          : photosColumn
           ? `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description, image_urls)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`
           : `INSERT INTO flash_inventory (store_id, product_name, category, brand, price, cost_price, sizes, stock_by_size, image_url, description)
@@ -186,24 +285,48 @@ class StoreInventoryController {
           // updateProduct and "cost unknown" through here.
           req.storeId, product_name, category || null, brand || null, priceCheck.value, costCheck.value,
           JSON.stringify(sizes), JSON.stringify(normalizeStockMap(stock_by_size)), imageUrl, description || null,
-          ...(photosColumn ? [JSON.stringify([imageUrl])] : []),
+          ...(photosColumn || asComingSoon ? [JSON.stringify(imageUrl ? [imageUrl] : [])] : []),
         ],
       );
-      const withColumn = Boolean(imageUrl) && (await hasProductPhotosColumn());
       let result;
-      try {
-        result = await insert(withColumn);
-      } catch (err) {
-        if (!withColumn || err.code !== "42703") throw err;
-        resetInventorySchemaCache();
-        result = await insert(false);
+      if (comingSoon === true) {
+        // D4 under a lock on the store's row, so two coming-soon adds (or an
+        // add and a switch) can't both slip under the limit.
+        const client = await db.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query(`SELECT id FROM stores WHERE id = $1 FOR UPDATE`, [req.storeId]);
+          if ((await comingSoonCount(client, req.storeId)) >= MAX_COMING_SOON_PER_STORE) {
+            await client.query("ROLLBACK");
+            // Definitely refused: the upload is attached to nothing.
+            if (uploadedPublicId) await discardUpload(uploadedPublicId);
+            return res.status(409).json(COMING_SOON_LIMIT);
+          }
+          result = await insert(true, client, true);
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK").catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      } else {
+        const withColumn = Boolean(imageUrl) && (await hasProductPhotosColumn());
+        try {
+          result = await insert(withColumn);
+        } catch (err) {
+          if (!withColumn || err.code !== "42703") throw err;
+          resetInventorySchemaCache();
+          result = await insert(false);
+        }
       }
       const product = result.rows[0];
       // The public customer catalog (GET /api/inventory) caches this same
       // table for 60s — a store-created product/stock change must not be
       // invisible to real customers for up to a minute.
       await clearCache("cache:*/inventory*");
-      StoreAction.log(req.storeUserId, req.storeId, "product_create", "flash_inventory", product.id);
+      StoreAction.log(req.storeUserId, req.storeId, "product_create", "flash_inventory", product.id,
+        ...(comingSoon === true ? [{ coming_soon: true }] : []));
       res.status(201).json({ product: withPhotos(product) });
     } catch (err) {
       console.error("[StoreInventory] addProduct error:", err.message);
@@ -615,6 +738,87 @@ class StoreInventoryController {
       res.status(500).json({ error: "Failed to update product" });
     } finally {
       client.release();
+    }
+  }
+
+  // PATCH /:productId/coming-soon { coming_soon: true | false }
+  //
+  // The only way the flag changes (D5: the admin panel shows it read-only).
+  // Photos, description, price, sizes and stock are never touched, so making
+  // an item available keeps everything the store entered.
+  //
+  // Switching ON is refused when:
+  //   - the product is in an unpaid (payment_pending) order (D1), 409
+  //     PRODUCT_IN_CHECKOUT: the customer can still pay for what they chose,
+  //     and an unpaid order is cancelled after 30 minutes anyway;
+  //   - the store already has MAX_COMING_SOON_PER_STORE coming-soon products
+  //     (D4), 409 COMING_SOON_LIMIT.
+  // Paid orders are not affected either way: nothing after payment reads the
+  // flag.
+  //
+  // Locks, in the same order as checkout: the store row (for D4) only when
+  // switching on, then the product row FOR UPDATE. Order.create locks the
+  // product row before it writes the order, so the payment_pending check
+  // below either sees that order or runs before it exists, and the order
+  // then sees the product as coming soon and is refused.
+  static async setComingSoon(req, res) {
+    const { productId } = req.params;
+    const want = parseComingSoon(req.body?.coming_soon);
+    if (typeof want !== "boolean") {
+      return res.status(400).json({ errors: [{ path: "coming_soon", msg: "coming_soon must be true or false." }] });
+    }
+    let client;
+    try {
+      if (!(await hasComingSoonColumn({ throwOnError: true, fresh: true }))) {
+        return res.status(409).json(COMING_SOON_NOT_READY);
+      }
+      client = await db.connect();
+      await client.query("BEGIN");
+      if (want) {
+        await client.query(`SELECT id FROM stores WHERE id = $1 FOR UPDATE`, [req.storeId]);
+      }
+      const existing = await client.query(
+        `SELECT id, coming_soon FROM flash_inventory WHERE id = $1 AND store_id = $2 FOR UPDATE`,
+        [productId, req.storeId],
+      );
+      if (!existing.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Product not found" });
+      }
+      if (want && existing.rows[0].coming_soon !== true) {
+        const inCheckout = await client.query(
+          `SELECT 1 FROM orders o
+           JOIN order_items oi ON oi.order_id = o.id
+           WHERE o.status = 'payment_pending' AND oi.product_id = $1
+           LIMIT 1`,
+          [String(productId)],
+        );
+        if (inCheckout.rows.length) {
+          await client.query("ROLLBACK");
+          return res.status(409).json(IN_CHECKOUT);
+        }
+        if ((await comingSoonCount(client, req.storeId)) >= MAX_COMING_SOON_PER_STORE) {
+          await client.query("ROLLBACK");
+          return res.status(409).json(COMING_SOON_LIMIT);
+        }
+      }
+      const result = await client.query(
+        `UPDATE flash_inventory SET coming_soon = $1, updated_at = NOW()
+         WHERE id = $2 AND store_id = $3 RETURNING *`,
+        [want, productId, req.storeId],
+      );
+      await client.query("COMMIT");
+
+      await clearCache("cache:*/inventory*");
+      StoreAction.log(req.storeUserId, req.storeId,
+        want ? "product_coming_soon_on" : "product_coming_soon_off", "flash_inventory", productId);
+      res.json({ product: withPhotos(result.rows[0]) });
+    } catch (err) {
+      if (client) await client.query("ROLLBACK").catch(() => {});
+      console.error("[StoreInventory] setComingSoon error:", err.message);
+      res.status(500).json({ error: "Failed to update the product" });
+    } finally {
+      if (client) client.release();
     }
   }
 

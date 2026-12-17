@@ -5,11 +5,35 @@ const { validateProductPrice, validateProductCostPrice } = require("../utils/hel
 const { toPublicProduct } = require("../utils/productCatalog");
 const FLASH_STORE_ID = "flash_closet";
 
+// D4 (coming-soon products, founder 2026-12-17): at most 100 products per
+// request. The limit used to be passed straight to SQL, so any caller could
+// ask for every row in one go. Out-of-range or non-numeric values fall back
+// to the old defaults rather than failing, so no existing caller breaks.
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
+function listPaging(query) {
+  const page = parseInt(query.page, 10);
+  const limit = parseInt(query.limit, 10);
+  return {
+    page: Number.isInteger(page) && page >= 1 ? page : 1,
+    limit: Number.isInteger(limit) && limit >= 1 ? Math.min(limit, MAX_LIMIT) : DEFAULT_LIMIT,
+  };
+}
+
+// D2: coming-soon products are shown only to a client that asks for them
+// (the app version that knows how to show them). Anything else = today's list.
+const asksForComingSoon = (query = {}) => query.include_coming_soon === "1" || query.include_coming_soon === "true";
+function comingSoonMode(query = {}) {
+  if (query.coming_soon === "only") return "only";
+  return asksForComingSoon(query) ? "include" : "exclude";
+}
+
 class InventoryController {
   static async getProducts(req, res) {
-    const { category, page = 1, limit = 20 } = req.query;
+    const { category } = req.query;
+    const { page, limit } = listPaging(req.query);
     try {
-      const products = await Inventory.getProducts(category, page, limit);
+      const products = await Inventory.getProducts(category, page, limit, { comingSoon: comingSoonMode(req.query) });
       // Cap drop: photos in order, and per size "in stock" plus a count only
       // when 3 or fewer are left. Exact stock counts are never returned.
       res.json({ products: products.map(toPublicProduct), storeId: FLASH_STORE_ID });
@@ -22,7 +46,7 @@ class InventoryController {
   static async getProduct(req, res) {
     const { productId } = req.params;
     try {
-      const product = await Inventory.getProduct(productId);
+      const product = await Inventory.getProduct(productId, { includeComingSoon: asksForComingSoon(req.query || {}) });
       if (!product) {
         return res.status(404).json({ error: "Product not found" });
       }

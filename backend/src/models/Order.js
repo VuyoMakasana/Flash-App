@@ -8,6 +8,7 @@ const UserBlock = require('./UserBlock');
 const { hideDriverContactUnlessActive, ORDER_ROW_FIELDS } = require('../utils/driverContact');
 const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
 const { FLASH_STORE_ADDRESS } = require('../utils/geoBoundary');
+const { comingSoonSql } = require('../services/inventorySchema');
 
 // The pickup text the driver sees: "<store name>, <store address>", from the
 // store's own row. The app's pickup_address is never used (older apps sent
@@ -68,6 +69,22 @@ function itemNoLongerAvailable(item) {
       productId: typeof item?.productId === 'string' ? item.productId.slice(0, 64) : null,
       size: typeof item?.size === 'string' ? item.size.slice(0, 20) : null,
       reason: 'unavailable',
+    }],
+  );
+}
+
+// Coming-soon products (v49) can be seen but never bought. Same code as an
+// unavailable item (ITEM_UNAVAILABLE), so app versions that predate the
+// feature already mark the line and offer to remove it; `reason` lets the
+// current app say "Coming soon" instead of "No longer available".
+function itemComingSoon(item, product) {
+  return new OrderItemsError(
+    `"${product.product_name}" is coming soon and can't be ordered yet. Please remove it from your cart.`,
+    'ITEM_UNAVAILABLE',
+    [{
+      productId: product.id,
+      size: typeof item?.size === 'string' ? item.size.slice(0, 20) : null,
+      reason: 'coming_soon',
     }],
   );
 }
@@ -212,8 +229,12 @@ class Order extends BaseModel {
         // later lines are only read (to report them too), never locked or
         // decremented: a basket known to fail must not hold up other orders.
         const failing = stockIssues.length > 0;
+        // coming_soon is read under the same lock, so a store switching the
+        // product to coming soon (which also locks this row) can't slip in
+        // between this check and the order being written.
         const invRow = await client.query(
-          `SELECT id, price, product_name, sizes, stock_by_size, store_id
+          `SELECT id, price, product_name, sizes, stock_by_size, store_id,
+                  ${comingSoonSql('flash_inventory')} AS coming_soon
            FROM flash_inventory
            WHERE id = $1 AND is_active = true
              AND EXISTS (
@@ -229,6 +250,9 @@ class Order extends BaseModel {
         }
 
         const product = invRow.rows[0];
+        if (product.coming_soon === true) {
+          throw itemComingSoon(item, product);
+        }
         inventoryStoreIds.add(String(product.store_id));
         let serverPrice = parseFloat(product.price);
         if (activeDiscountPercent > 0) {
@@ -410,6 +434,30 @@ class Order extends BaseModel {
 
       return order;
     });
+  }
+
+  // Coming-soon products (v49): the names of this order's products that are
+  // coming soon right now. Payment start (card, saved card, cash) refuses an
+  // order that has any, before Paystack is called. Today that can't happen:
+  // Order.create refuses coming-soon items, a store can't switch an item to
+  // coming soon while it is in an unpaid order (storeInventoryController
+  // .setComingSoon), and the admin panel can't change the flag. This is the
+  // last line of defence so a coming-soon item can never be paid for.
+  // Reads the flag with comingSoonSql, so it works without v49 too.
+  // Scoped to the customer's own order: anyone else's order gives [] (and the
+  // caller's normal "not found" handling), so it never reveals what is in it.
+  static async comingSoonItemNames(orderId, userId, client = null) {
+    const runner = client || this;
+    const result = await runner.query(
+      `SELECT DISTINCT fi.product_name
+       FROM orders o
+       JOIN order_items oi ON oi.order_id = o.id
+       JOIN flash_inventory fi ON fi.id::text = oi.product_id
+       WHERE o.id = $1 AND o.user_id = $2 AND ${comingSoonSql('fi')}
+       ORDER BY fi.product_name`,
+      [orderId, userId],
+    );
+    return result.rows.map((r) => r.product_name);
   }
 
   // Reverses exactly what create()'s FOR UPDATE-locked decrement removed

@@ -136,9 +136,9 @@ describe('#96: the hooks are wired into the resources that need them', () => {
     expect(names(actionsOf('stores').edit.before)).toEqual(['dropFieldsHiddenFromEdit', 'prepareJsonbFields', 'nullifyEmptyNonTextFields']);
   });
 
-  test('flash_inventory edit and new: jsonb prepared before the other hooks; edit also drops is_active', () => {
+  test('flash_inventory edit and new: jsonb prepared before the other hooks; edit drops is_active, both drop coming_soon', () => {
     expect(names(actionsOf('flash_inventory').edit.before)).toEqual(['dropFieldsHiddenFromEdit', 'prepareJsonbFields', 'nullifyEmptyNonTextFields', 'validateInventoryPrices']);
-    expect(names(actionsOf('flash_inventory').new.before)).toEqual(['prepareJsonbFields', 'nullifyEmptyNonTextFields', 'validateInventoryPrices']);
+    expect(names(actionsOf('flash_inventory').new.before)).toEqual(['dropFieldsHiddenFromEdit', 'prepareJsonbFields', 'nullifyEmptyNonTextFields', 'validateInventoryPrices']);
   });
 
   test('drivers edit: status dropped (only the approve/reject actions change it)', () => {

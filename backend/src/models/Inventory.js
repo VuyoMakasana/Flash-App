@@ -1,5 +1,5 @@
 const BaseModel = require("./BaseModel");
-const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../services/inventorySchema");
+const { hasProductPhotosColumn, resetInventorySchemaCache, comingSoonSql } = require("../services/inventorySchema");
 
 // Public-facing reads (getProducts/getProduct) must never return cost_price —
 // it's Flash's internal wholesale/margin data, not something either public
@@ -10,8 +10,12 @@ const { hasProductPhotosColumn, resetInventorySchemaCache } = require("../servic
 // Cap drop: stock_by_size is read here only so the controller can derive
 // "in stock / only N left" (utils/productCatalog.toPublicProduct); the exact
 // counts are never sent to customers. image_urls (v47) is read once it exists.
+// coming_soon (v49) is read through comingSoonSql, which works whether or not
+// the column exists (false without it).
+const IS_COMING_SOON = comingSoonSql("flash_inventory");
 const PUBLIC_COLUMNS = `id, product_name, category, brand, price, sizes,
-  stock_by_size, image_url, description, is_active, created_at, updated_at`;
+  stock_by_size, image_url, description, is_active, created_at, updated_at,
+  ${IS_COMING_SOON} AS coming_soon`;
 
 async function publicColumns() {
   return (await hasProductPhotosColumn()) ? `${PUBLIC_COLUMNS}, image_urls` : PUBLIC_COLUMNS;
@@ -40,8 +44,17 @@ const STORE_IS_LIVE = `EXISTS (
       WHERE s.id = flash_inventory.store_id AND s.is_active = true AND s.status = 'approved'
     )`;
 
+// Coming-soon products (v49). App versions released before this feature
+// don't know the flag and would offer a working "Add to Cart", so they never
+// see a coming-soon product: it is left out unless the caller asks for it.
+//   "exclude" (default): available products only, exactly today's list;
+//   "include": available products first, then coming-soon ones;
+//   "only":    coming-soon products only.
+const COMING_SOON_MODES = ["exclude", "include", "only"];
+
 class Inventory extends BaseModel {
-  static async getProducts(category, page = 1, limit = 20) {
+  static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude" } = {}) {
+    const mode = COMING_SOON_MODES.includes(comingSoon) ? comingSoon : "exclude";
     const offset = (page - 1) * limit;
     // Final admin-panel completion pass, §4 — a real, active boost
     // (Boost.activateBoost, product_id-targeted) now actually ranks its
@@ -53,16 +66,26 @@ class Inventory extends BaseModel {
       WHERE sb.product_id = flash_inventory.id AND sb.status = 'active' AND sb.expires_at > NOW()
     ) DESC`;
     const params = category ? [limit, offset, category] : [limit, offset];
+    const comingSoonFilter = {
+      exclude: ` AND NOT ${IS_COMING_SOON}`,
+      include: "",
+      only: ` AND ${IS_COMING_SOON}`,
+    }[mode];
+    // Available first, then coming soon (only matters for "include").
+    const comingSoonLast = mode === "include" ? `${IS_COMING_SOON} ASC, ` : "";
     const result = await publicQuery(this, (columns) => (category
-      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} AND category=$3 ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
-      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE} ORDER BY ${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`), params);
+      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter} AND category=$3 ORDER BY ${comingSoonLast}${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
+      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter} ORDER BY ${comingSoonLast}${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`), params);
     return result.rows;
   }
 
-  static async getProduct(productId) {
+  // A coming-soon product is "not found" unless the caller asks for it, for
+  // the same reason as the list above.
+  static async getProduct(productId, { includeComingSoon = false } = {}) {
+    const comingSoonFilter = includeComingSoon ? "" : ` AND NOT ${IS_COMING_SOON}`;
     const result = await publicQuery(
       this,
-      (columns) => `SELECT ${columns} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}`,
+      (columns) => `SELECT ${columns} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter}`,
       [productId],
     );
     return result.rows[0];

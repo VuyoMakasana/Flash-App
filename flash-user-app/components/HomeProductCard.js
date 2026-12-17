@@ -121,8 +121,15 @@ function HomeProductCard({ product, width, active, onOpen }) {
             <Text style={styles.badgeTagText}>{product.badge}</Text>
           </View>
         ) : null}
+        {/* Coming soon: visible, not buyable yet. It takes the sold-out slot
+            (a coming-soon product is never sold out). */}
+        {product.comingSoon ? (
+          <View style={[styles.soldOutTag, styles.comingSoonTag]} testID={`coming-soon-${product.id}`}>
+            <Text style={[styles.soldOutTagText, styles.comingSoonTagText]}>Coming soon</Text>
+          </View>
+        ) : null}
         {/* Sold out stays visible (the next drop restocks it), marked on the photo. */}
-        {product.soldOut ? (
+        {!product.comingSoon && product.soldOut ? (
           <View style={styles.soldOutTag} testID={`sold-out-${product.id}`}>
             <Text style={styles.soldOutTagText}>Sold out</Text>
           </View>
@@ -179,6 +186,8 @@ const styles = StyleSheet.create({
   badgeTagText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
   soldOutTag: { position: 'absolute', top: 14, right: 14, maxWidth: '45%', backgroundColor: '#fff', borderWidth: 1, borderColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
   soldOutTagText: { color: '#0a0a0a', fontSize: 11, fontWeight: '800', letterSpacing: 0.3 },
+  comingSoonTag: { backgroundColor: '#0a0a0a' },
+  comingSoonTagText: { color: '#fff' },
   dots: { position: 'absolute', bottom: 12, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 6 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#d1d5db' },
   dotActive: { width: 18, backgroundColor: '#0a0a0a' },

@@ -124,6 +124,14 @@ export const storeApi = {
   // product would blank anything the form does not render.
   updateProduct: (productId, fields) =>
     request(`/api/store-inventory/${productId}`, { method: 'PATCH', body: JSON.stringify(fields) }),
+  // Coming soon (customers see it, can't buy it) or available. The backend
+  // refuses switching ON with 409 PRODUCT_IN_CHECKOUT (in a customer's unpaid
+  // order) or COMING_SOON_LIMIT (100 per store); messages are ready to show.
+  setComingSoon: (productId, comingSoon) =>
+    request(`/api/store-inventory/${productId}/coming-soon`, {
+      method: 'PATCH',
+      body: JSON.stringify({ coming_soon: comingSoon }),
+    }),
   deactivateProduct: (productId) => request(`/api/store-inventory/${productId}/deactivate`, { method: 'PATCH' }),
   reactivateProduct: (productId) => request(`/api/store-inventory/${productId}/reactivate`, { method: 'PATCH' }),
   getStaff: () => request('/api/store-staff'),

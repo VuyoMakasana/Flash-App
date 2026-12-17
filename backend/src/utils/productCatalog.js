@@ -14,6 +14,10 @@
 // many are left only when LOW_STOCK_THRESHOLD or fewer remain ("Only 2 left").
 // A sizeless product's stock isn't tracked (Order.create caps it per order
 // instead), so it is never shown as sold out.
+//
+// COMING SOON (v49). A coming-soon product can be seen but not bought yet:
+// `coming_soon: true`, and no stock information at all (no "in stock", no
+// "Only 2 left", never "sold out"), whatever stock the store has entered.
 
 const MAX_PRODUCT_PHOTOS = 5;
 const LOW_STOCK_THRESHOLD = 3;
@@ -53,7 +57,8 @@ function publicStock(row) {
 // can never leak to customers by accident.
 function toPublicProduct(row) {
   const images = productPhotos(row);
-  const { stock, sold_out } = publicStock(row);
+  const comingSoon = row.coming_soon === true;
+  const { stock, sold_out } = comingSoon ? { stock: [], sold_out: false } : publicStock(row);
   return {
     id: row.id,
     product_name: row.product_name,
@@ -65,6 +70,7 @@ function toPublicProduct(row) {
     images,
     stock,
     sold_out,
+    coming_soon: comingSoon,
     description: row.description,
     is_active: row.is_active,
     created_at: row.created_at,

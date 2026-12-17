@@ -24,7 +24,7 @@ test('maps backend rows to the shape the screens use', async () => {
   const list = await fetchProducts();
 
   expect(list).toEqual([
-    { id: 'uuid-1', name: 'Tee', category: 'Men', price: 199, sizes: ['S', 'M'], image: 'https://x/y.jpg', images: ['https://x/y.jpg'], stock: null, soldOut: false, badge: 'Flash', description: 'Cotton', storeId: null },
+    { id: 'uuid-1', name: 'Tee', category: 'Men', price: 199, sizes: ['S', 'M'], image: 'https://x/y.jpg', images: ['https://x/y.jpg'], stock: null, comingSoon: false, soldOut: false, badge: 'Flash', description: 'Cotton', storeId: null },
     expect.objectContaining({ id: 'uuid-2', name: 'Cap', category: 'All', price: 99.5, sizes: ['One'], badge: null, description: '', storeId: null }),
   ]);
 });

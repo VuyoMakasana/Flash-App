@@ -79,3 +79,51 @@ test('fresh: true skips the cached answer', async () => {
   expect(await hasProductPhotosColumn({ fresh: true })).toBe(true);
   expect(pool.query).toHaveBeenCalledTimes(2);
 });
+
+// Coming-soon products (v49): the same check, with its own cache.
+describe('hasComingSoonColumn (v49)', () => {
+  const { hasComingSoonColumn, comingSoonSql } = require('../../src/services/inventorySchema');
+
+  test('reads pg_attribute for coming_soon', async () => {
+    pool.query.mockResolvedValue({ rows: [{ n: 1 }] });
+    await expect(hasComingSoonColumn()).resolves.toBe(true);
+    const [sql] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/pg_attribute/);
+    expect(sql).toMatch(/'coming_soon'/);
+    expect(sql).not.toMatch(/information_schema/);
+  });
+
+  test('cached separately from the v47 answer', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ n: 1 }] }).mockResolvedValueOnce({ rows: [{ n: 0 }] });
+    const t0 = 2_000_000;
+    expect(await hasProductPhotosColumn({ now: t0 })).toBe(true);
+    expect(await hasComingSoonColumn({ now: t0 })).toBe(false);
+    expect(await hasComingSoonColumn({ now: t0 + 1 })).toBe(false);
+    expect(pool.query).toHaveBeenCalledTimes(2);
+  });
+
+  test('fresh: true skips the cache (every write asks)', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ n: 1 }] }).mockResolvedValueOnce({ rows: [{ n: 0 }] });
+    expect(await hasComingSoonColumn()).toBe(true);
+    expect(await hasComingSoonColumn({ fresh: true })).toBe(false);
+  });
+
+  test('a failed check: readers get false, writers get the error, nothing cached', async () => {
+    pool.query.mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce({ rows: [{ n: 1 }] });
+    expect(await hasComingSoonColumn()).toBe(false);
+    await expect(hasComingSoonColumn({ throwOnError: true })).rejects.toThrow('down');
+    expect(await hasComingSoonColumn()).toBe(true);
+  });
+
+  test('resetInventorySchemaCache forgets it too', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [{ n: 0 }] }).mockResolvedValueOnce({ rows: [{ n: 1 }] });
+    expect(await hasComingSoonColumn()).toBe(false);
+    resetInventorySchemaCache();
+    expect(await hasComingSoonColumn()).toBe(true);
+  });
+
+  test('comingSoonSql reads the row as JSON, so it works with or without the column', () => {
+    expect(comingSoonSql('fi')).toBe("COALESCE((to_jsonb(fi) ->> 'coming_soon')::boolean, false)");
+  });
+});

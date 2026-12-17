@@ -71,7 +71,10 @@ export function normaliseProduct(p) {
     image:       images[0],
     images,
     stock:       parseStock(p.stock),
-    soldOut:     p.sold_out === true,
+    // Coming soon: shown with a label, never buyable (the server refuses it
+    // anyway). Such a product is never "sold out": it isn't on sale yet.
+    comingSoon:  p.coming_soon === true,
+    soldOut:     p.coming_soon !== true && p.sold_out === true,
     badge:       p.brand       || null,
     description: p.description || '',
     // No default here: flash_inventory has no store_id column today (it's a
@@ -83,8 +86,28 @@ export function normaliseProduct(p) {
   };
 }
 
+// Home's "Coming soon" chip. Any other chip is a category.
+export const COMING_SOON_CHIP = 'Coming soon';
+
+export function matchesChip(product, chip) {
+  if (chip === 'All') return true;
+  if (chip === COMING_SOON_CHIP) return product.comingSoon === true;
+  return product.category === chip;
+}
+
+// Available products first, then coming soon; the order within each group is
+// kept (the server's order: boosted first, then newest).
+export function comingSoonLast(list) {
+  return [...list.filter((p) => !p.comingSoon), ...list.filter((p) => p.comingSoon)];
+}
+
+// This app version knows how to show coming-soon products, so it asks for
+// them (an older version never does, and never sees them). Up to 100
+// products, the most the server sends in one list.
+export const PRODUCT_LIST_QUERY = '?include_coming_soon=1&limit=100';
+
 export async function fetchProducts() {
-  const data = await api.products.getAll();
+  const data = await api.products.getAll(PRODUCT_LIST_QUERY);
   if (!Array.isArray(data?.products)) {
     throw new Error('Unexpected product list');
   }

@@ -2,8 +2,10 @@
  * Cap drop: when checkout refuses the basket because of stock, the server
  * answers 400 with a code (OUT_OF_STOCK or ITEM_UNAVAILABLE) and one entry
  * per refused cart line:
- *   { productId, size, reason: 'sold_out' | 'not_enough' | 'unavailable',
+ *   { productId, size, reason: 'sold_out' | 'not_enough' | 'unavailable' | 'coming_soon',
  *     requested?, available? }   // `available` only when 3 or fewer are left
+ * ('coming_soon': the store moved the item to coming soon after it was added
+ * to the cart; it can't be bought until the store makes it available.)
  * These helpers turn that into what the cart shows next to each line. The
  * server's answer always wins over the (up to a minute old) product list.
  */
@@ -36,6 +38,7 @@ export function issuesFromError(err) {
 export function issueText(issue) {
   if (!issue) return null;
   if (issue.reason === 'sold_out') return 'Sold out';
+  if (issue.reason === 'coming_soon') return 'Coming soon';
   if (issue.reason === 'not_enough') {
     return issue.available ? `Only ${issue.available} left` : 'Not enough left for this quantity';
   }
@@ -58,7 +61,7 @@ export function issuesAfterQuantityChange(issues, productId, size, quantity) {
   const key = issueKey(productId, size);
   const issue = issues[key];
   if (!issue) return issues;
-  if (issue.reason === 'sold_out' || issue.reason === 'unavailable') return issues;
+  if (issue.reason === 'sold_out' || issue.reason === 'unavailable' || issue.reason === 'coming_soon') return issues;
   if (issue.available && quantity > issue.available) return issues;
   const next = { ...issues };
   delete next[key];

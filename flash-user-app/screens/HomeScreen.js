@@ -9,6 +9,7 @@ import { useFlash } from '../context/FlashContext';
 import analytics from '../services/analytics';
 import Skeleton from '../components/Skeleton';
 import HomeProductCard, { CARD_RADIUS, PHOTO_ASPECT } from '../components/HomeProductCard';
+import { COMING_SOON_CHIP, comingSoonLast, matchesChip } from '../services/products';
 
 const CATEGORIES = ['All', 'Men', 'Women', 'Sports', 'Casual'];
 
@@ -78,13 +79,19 @@ export default function HomeScreen() {
   // Build unique store list from products — 'all' is always first
   const stores = ['all', ...Array.from(new Set(products.map(p => p.storeId).filter(Boolean)))];
 
-  const filtered = products.filter(p => {
-    const matchCat = activeCategory === 'All' || p.category === activeCategory;
+  // The "Coming soon" chip appears only while there is something coming soon.
+  // If it was chosen and the last one became available, show everything.
+  const hasComingSoon = products.some(p => p.comingSoon);
+  const chips = hasComingSoon ? [...CATEGORIES, COMING_SOON_CHIP] : CATEGORIES;
+  const chip = !hasComingSoon && activeCategory === COMING_SOON_CHIP ? 'All' : activeCategory;
+
+  const filtered = comingSoonLast(products.filter(p => {
+    const matchCat = matchesChip(p, chip);
     const matchSearch = p.name.toLowerCase().includes(search.toLowerCase());
     // Filter by selected store — 'all' shows every product
     const matchStore = activeStore === 'all' || p.storeId === activeStore;
     return matchCat && matchSearch && matchStore;
-  });
+  }));
 
   // Skeleton/error only replace the grid when there is nothing real to show;
   // a pull to refresh keeps the current products on screen.
@@ -195,13 +202,13 @@ export default function HomeScreen() {
 
       {/* Categories */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cats} contentContainerStyle={styles.catsContent} testID="category-chips">
-        {CATEGORIES.map(cat => (
+        {chips.map(cat => (
           <Pressable
             key={cat}
-            style={[styles.cat, activeCategory === cat && styles.catActive]}
+            style={[styles.cat, chip === cat && styles.catActive]}
             onPress={() => setActiveCategory(cat)}
           >
-            <Text style={[styles.catText, activeCategory === cat && styles.catTextActive]}>{cat}</Text>
+            <Text style={[styles.catText, chip === cat && styles.catTextActive]}>{cat}</Text>
           </Pressable>
         ))}
       </ScrollView>
