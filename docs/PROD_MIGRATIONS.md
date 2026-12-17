@@ -270,8 +270,9 @@ Then revert the migration PR, so the committed baseline matches production again
 
 | v44 | #85 (merged `aae101a`) | **Applied 2026-11-21 14:17 SAST by the founder**; steps A–E and the v44 readiness check passed, verified 14:19 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/85#issuecomment-7063019801); [second review](https://github.com/VuyoMakasana/Flash-App/pull/85#issuecomment-7062314292)) | `689f03b4…5cf113` | `83a42d48…f9ceb001` (77,854 bytes, 68 tables) | `332926f437bf11a68f36b59810ff1f9881b1e6808ebffebfba22c6332c74d68c` = file sha; ledger `applied_at 2026-11-21 12:17:31 UTC` |
 | v45 | #92 (merged `1f36637`) | **Applied 2026-11-24 01:35 SAST by the founder**, outside the 06:45–19:45 awake window by founder decision (no traffic; `admins` lock only). Steps A–E and the v45 readiness check passed, verified 01:39 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7117592795); [second review](https://github.com/VuyoMakasana/Flash-App/pull/92#issuecomment-7116188335)) | `83a42d48…f9ceb001` | `aefbc6af…ce91ccd9` (79,132 bytes, 69 tables) | `5b341cf5c1a9abcbffc6c831c31becc490764f5856a8ea6546395be9ac841d04` = file sha; ledger `applied_at 2026-11-23 23:35:27 UTC` |
-| v46 | (this PR, #108) | *pending: second review, then the founder runs A–E plus the v46 check (§5)* | `aefbc6af…ce91ccd9` | `3c793d4b…095245bc` (80,192 bytes, 69 tables) | *pending* (file `da804b1a…2e47de`) |
-| v48 | (this PR, migration only; the code that uses it is #124, G-B) | *pending: second review; the founder runs A–E after this PR merges and BEFORE #124 merges (founder, 2026-12-11)* | `4bcf5794…6e66dd43c` | `f199d6f3…9b520ed2` (81,491 bytes, 70 tables) | *pending* (file `ca514574…0ca998e`, rollback `dce1c131…a5e5e`) |
+| v46 | #109 (merged `6bed149`) | **Applied 2026-12-03 23:08:59 SAST by the founder** (step D), outside the 06:45–19:45 awake window by founder decision (no traffic). Step E: production matched the committed AFTER; readiness OK; security advisor 23:17 SAST ([step E record](https://github.com/VuyoMakasana/Flash-App/pull/109#issuecomment-7392638661)) | `aefbc6af…ce91ccd9` | `3c793d4b…095245bc` (80,192 bytes, 69 tables) | `da804b1ae23533f871fe4f1344269b17617fc0e3bd104dbe328402829e2e47de` = file sha (ledger row per the step E record; its `applied_at` is not in the record) |
+| v47 | #117 (merged `934589c`) | **Applied 2026-12-06 23:16:41 SAST by the founder** (ledger `applied_at`). **No step E record was posted at the time** ([second review](https://github.com/VuyoMakasana/Flash-App/pull/117#issuecomment-7464192012)). Confirmed after the fact by v49 step A; see the v47 details | `3c793d4b…095245bc` | `4bcf5794…6e66dd43c` (80,420 bytes, 69 tables) | `3f948359b90c678c3edc496adb4a7cb3b1867e9b3465b72d903c9fb8aba9e292` = file sha; ledger `applied_at 2026-12-06 21:16:41 UTC` |
+| v48 | #125 (merged `bb857da`); the code that uses it is #124 (merged `916b9e0`) | **Applied 2026-12-11 18:20:47 SAST by the founder** (ledger `applied_at`). **No step E record was posted at the time** ([second review](https://github.com/VuyoMakasana/Flash-App/pull/124#issuecomment-7621783572)). Confirmed after the fact by v49 step A; see the v48 details | `4bcf5794…6e66dd43c` | `f199d6f3…9b520ed2` (81,491 bytes, 70 tables) | `ca5145742f5a741d419bdf8913964116b280a6c12bef64811e25863d90ca998e` = file sha; ledger `applied_at 2026-12-11 16:20:47 UTC` |
 | v49 | #133 (merged `50a096c`) | **Applied 2026-12-17 01:02 SAST by the founder**, outside the 06:45–19:45 awake window (rule 8). Steps A–E and the RLS readiness check passed; security advisor 01:04 SAST ([second review](https://github.com/VuyoMakasana/Flash-App/pull/133#issuecomment-7788339598)) | `f199d6f3…9b520ed2` | `3b527319…e012b7ad` (81,539 bytes, 70 tables) | `374fd06867eae5e11e1873a3bda5b48d35da34b1bb731cfbff5fa1b8530c8ea3` = file sha; ledger `applied_at 2026-12-16 23:02:02 UTC` |
 
 **v44 details (from the step E record):**
@@ -285,6 +286,29 @@ Then revert the migration PR, so the committed baseline matches production again
 - **Readiness (`R-RlsReadiness.ps1 -BackendRole postgres`):** `tables=69`, `rls_enabled=69`, `tables_with_anon_or_auth_privs=0`; `postgres`'s default ACLs list only `postgres` and `service_role`; verdict OK.
 - **Security advisor (rule 10), 2026-11-24 01:57 SAST:** no ERRORs; no WARNs; INFO `rls_enabled_no_policy` on **69** tables (was 68; the +1 is `admin_mfa_recovery_codes`, expected).
 - **No code reads the new columns or table yet.** The MFA code (PR 3) moved to the week after the 2026-11-29 real-money test (founder, 2026-11-24). Until it ships, every admin's three TOTP columns stay NULL.
+
+**v46 details (from the step E record, [#109](https://github.com/VuyoMakasana/Flash-App/pull/109#issuecomment-7392638661)):**
+- **Step D:** applied 2026-12-03 23:08:59 SAST, outside the awake window by founder decision (no traffic).
+- **Backup (step B):** `flash_public_20261203_225357_pre-v46.dump`, sha256 `881d5fa200dee80cf26c4d3fb2944dc94e37be9d48a50aac245797f65ce87ae7`, verified by step C.
+- **Step E:** production AFTER `3c793d4b651777b126ab898f6d309bf703ef28dc5900a5ecf906d96b095245bc` (80,192 bytes, 69 tables) == the committed baseline. The ledger has v46 with sha256 `da804b1ae23533f871fe4f1344269b17617fc0e3bd104dbe328402829e2e47de`.
+- **Readiness:** `tables=69`, `exempt=69`, `rls_enabled=69`, `tables_with_anon_or_auth_privs=0`; verdict OK.
+- **Security advisor (rule 10), 2026-12-03 23:17 SAST:** 0 errors, 0 warnings; INFO `rls_enabled_no_policy` on 69 tables (expected).
+
+**v47 details (no step E record was posted at the time; recorded 2026-12-17 from the production ledger and the founder's backup folder):**
+- **Ledger:** v47, sha256 `3f948359b90c678c3edc496adb4a7cb3b1867e9b3465b72d903c9fb8aba9e292` (= the file sha), `applied_at 2026-12-06 21:16:41 UTC` (23:16:41 SAST).
+- **Backup:** `flash_public_20261206_230319_pre-v47.dump` (245,479 bytes), sha256 `5bcdd695220c004d27cf6b7fed2732f3abf5e596d1ad92bc0d1fc53650802800`. A `.verified` file is present next to it (file time 2026-12-06 23:08:59).
+- **Readiness and security advisor at the time:** not recorded at the time.
+- **Confirmed after the fact:** v49 step A (2026-12-17) found production == v48 AFTER `f199d6f3…`; readiness OK and advisor 0 ERROR / 0 WARN on 2026-12-17 01:04–01:06 SAST.
+- **Second review:** [#117](https://github.com/VuyoMakasana/Flash-App/pull/117#issuecomment-7464192012). BEFORE `3c793d4b…095245bc`, AFTER `4bcf5794ec93f0124699a5731a5339060151737ea5a2a8373bf96c46e66dd43c` (80,420 bytes, 69 tables: the committed baseline at `934589c`).
+
+**v48 details (no step E record was posted at the time; recorded 2026-12-17 from the production ledger and the founder's backup folder):**
+- **Ledger:** v48, sha256 `ca5145742f5a741d419bdf8913964116b280a6c12bef64811e25863d90ca998e` (= the file sha), `applied_at 2026-12-11 16:20:47 UTC` (18:20:47 SAST).
+- **Backups:** two pre-v48 backups exist.
+  - `flash_public_20261211_175410_pre-v48.dump` (253,512 bytes), sha256 `4fad2465d55cf552056bbc3ea49e2801cc217f07e4fe522d7dc70ec45efedcac`. A `.verified` file is present next to it (file time 2026-12-11 17:59:02). This is the later of the two, taken before the apply.
+  - An earlier `flash_public_20261211_153908_pre-v48.dump` (253,512 bytes), sha256 `4a440aeec70b7c3ede24b8365186827916440240606e2d80c42dda24b7a20aac`, with no `.verified` file.
+- **Readiness and security advisor at the time:** not recorded at the time.
+- **Confirmed after the fact:** v49 step A (2026-12-17) found production == v48 AFTER `f199d6f3…`; readiness OK and advisor 0 ERROR / 0 WARN on 2026-12-17 01:04–01:06 SAST.
+- **Second review:** [#124](https://github.com/VuyoMakasana/Flash-App/pull/124#issuecomment-7621783572). BEFORE `4bcf5794…6e66dd43c`, AFTER `f199d6f337e355f4e713dbc55d32aaa15041a56537f14ce84b31398c9b520ed2` (81,491 bytes, 70 tables).
 
 **v49 details (from the step E record):**
 - **Backup (step B):** `flash_public_20261217_005136_pre-v49.dump`, sha256 `a901c623…2c0e4`, restore verified by step C.

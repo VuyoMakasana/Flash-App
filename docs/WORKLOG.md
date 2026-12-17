@@ -4,6 +4,30 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-17 — Coming-soon products, PR B (`launch/coming-soon-products`, founder-approved plan D1–D5)
+- **Why:** stores want to show upcoming items before they can be sold. The schema change (v49, `flash_inventory.coming_soon`) shipped alone in #133 and was applied to production by the founder on 2026-12-17 at 01:02 SAST. This PR is the code that uses it.
+- **Server (the real gate):**
+  - **Catalog (D2):** `GET /api/inventory` and `/:id` never return a coming-soon product unless the client asks (`?include_coming_soon=1`, or `?coming_soon=only`), so app versions released before this never see one. When asked, coming-soon products come after available ones, with no stock information. The list is capped at 100 per request (D4, FI-274).
+  - **Ordering:** `Order.create` refuses a coming-soon item under the same product-row lock it already takes: 400 `ITEM_UNAVAILABLE`, reason `coming_soon`. The whole basket is refused and no stock is taken.
+  - **Payment start:** card, saved card and cash each refuse an order holding a coming-soon item with 409 `ITEM_COMING_SOON`, before Paystack is called (founder-approved payment-logic change). The check only reads the caller's own order.
+  - **Webhook: unchanged.** A Paystack webhook for an order whose payment started before any switch is handled exactly as today, with no refund or cancel logic added. With D1 and D5 that window can't open.
+  - **Store switch:** `PATCH /api/store-inventory/:id/coming-soon` is the only way the flag changes. It locks the store row (switching on only), then the product row. It refuses with 409 `PRODUCT_IN_CHECKOUT` while the product is in a `payment_pending` order (D1), and with 409 `COMING_SOON_LIMIT` at 100 per store, deactivated ones included (D4). Paid orders are never affected.
+  - **Adding a product (D3):** with a description, several sizes with starting stock, and `coming_soon`. The limit is checked before the photo upload and again under the store lock; a refusal under the lock deletes the upload.
+  - **Readiness:** reads use `to_jsonb(row) ->> 'coming_soon'`, so nothing breaks if v49 is rolled back. Writes check the column fresh and answer 409 `COMING_SOON_NOT_READY` without it. The portal list sends `coming_soon_ready`, `coming_soon_limit` and the store's real `coming_soon_count`.
+  - **Admin panel (D5):** `coming_soon` is visible but read-only, and dropped from create and edit payloads.
+  - **FI-273 fixed:** store photo upload problems are a 400 with a clear message, not a 500.
+- **Store portal:** the add form now has a description, several sizes (each once) with starting stock, and up to 5 photos, checked in the browser (JPG/PNG, 10 MB, at most 5). The first photo goes with the product and the rest follow one by one; a later photo that fails says "Product added. 1 of 3 photos didn't upload: … Add it under Photos." A "Coming soon" tick box, a COMING SOON label, a store-wide count, and a "Mark as coming soon" / "Make available now" button with a confirmation (stock per size, plus a sold-out warning at zero stock) appear only when the backend says it is ready.
+- **Customer app:** asks for coming-soon products and up to 100 products (it previously got 20, FI-274). A COMING SOON label on the Home card, coming-soon products after the available ones, and a "Coming soon" chip while there are some. The product screen shows photos, description and sizes, with a disabled "Coming soon — can't be bought yet" button. `addToCart` refuses one, and a checkout refusal marks the cart line "Coming soon".
+- **Verified:** see the PR for exact counts.
+  - Backend unit and integration suites run on the local Docker test DB.
+  - The new `comingSoonProducts.test.js` (21 tests) uses real HTTP and a real JWT against real Postgres, with Paystack spied and never called.
+  - Customer app jest: 35 suites, 283 tests.
+  - The portal tests run in CI.
+- **Not verified:** anything on a real iPhone or in a real browser against production (checklist in the PR).
+- **Also in this PR:** `PROD_MIGRATIONS.md` rows for v46 (from the founder's step E record in #109), and v47 (the row was missing) and v48. No step E record was ever posted for v47 or v48, so those rows give only what is known: the ledger sha and `applied_at`, the backups in the founder's folder, "not recorded at the time" for readiness and advisor, and the after-the-fact confirmation from v49 step A. The AFTER fingerprints were re-checked against the committed baselines (`934589c`, `bb857da`, `6bed149`).
+- **Open:** FI-274 (paging past 100), FI-275 (the portal shows only the newest 25 products), FI-276 (a flaky integration test), FI-277 (the portal's dependency audit: 3 critical, 5 high; CI hides it with `continue-on-error`).
+- **Ships:** merge → backend deploys (the portal shows the switch only when `coming_soon_ready`) → founder tests the portal → customer OTA, runtime 1.1.0, `--environment production`.
+
 ## 2026-12-16 — Extra inboxes for admin alert emails (`launch/admin-alert-extra-emails`, founder-approved)
 - **Why:** every admin alert goes only to the `admins` table email, and that inbox is unavailable until a Google subscription is renewed. The admin account must stay unchanged.
 - **Change:** `getAdminEmails()` (`services/emailService.js`) adds the optional `ADMIN_ALERT_EXTRA_EMAILS` (comma-separated).
