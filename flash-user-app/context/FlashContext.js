@@ -282,7 +282,8 @@ export const FlashProvider = ({ children }) => {
 
   // ── Cart ──────────────────────────────────────────────────────────────────
   const addToCart = useCallback((product, size, quantity) => {
-    if (!size) return;
+    // A coming-soon product can't be bought (the server refuses it too).
+    if (!size || product?.comingSoon === true) return;
     setCart(prev => {
       const idx = prev.findIndex(i => i.productId === product.id && i.size === size);
       if (idx !== -1) {

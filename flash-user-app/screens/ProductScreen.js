@@ -9,6 +9,7 @@ import { isOneSizeLabel, sizeStock } from '../services/products';
 import useLargeText from '../hooks/useLargeText';
 
 export const SOLD_OUT_TEXT = 'Sold out — wait for the next drop';
+export const COMING_SOON_TEXT = "Coming soon — can't be bought yet";
 
 export default function ProductScreen() {
   const navigation = useNavigation();
@@ -24,10 +25,14 @@ export default function ProductScreen() {
   const largeText = useLargeText();
   const images = product.images?.length ? product.images : [product.image];
 
+  // Coming soon: shown in full (photos, description, sizes) but nothing can
+  // be chosen or added; the server refuses it anyway.
+  const comingSoon = product.comingSoon === true;
+
   // Stock as the product list last said (up to a minute old); checkout's
   // answer from the server always wins.
-  const selected = selectedSize ? sizeStock(product, selectedSize) : null;
-  const soldOut = product.soldOut === true || (selected ? !selected.inStock : false);
+  const selected = selectedSize && !comingSoon ? sizeStock(product, selectedSize) : null;
+  const soldOut = !comingSoon && (product.soldOut === true || (selected ? !selected.inStock : false));
   const left = !soldOut && selected ? selected.left : null;
   const atMax = left != null && quantity >= left;
 
@@ -42,7 +47,7 @@ export default function ProductScreen() {
   const cartCount = cart.reduce((s, i) => s + i.quantity, 0);
 
   const handleAddToCart = () => {
-    if (soldOut) return;
+    if (soldOut || comingSoon) return;
     if (!selectedSize) {
       Alert.alert('Select a size', 'Please choose a size before adding to cart.');
       return;
@@ -86,6 +91,18 @@ export default function ProductScreen() {
             <Text style={styles.oneSize} testID="single-size">
               {isOneSizeLabel(singleSize) ? 'One size · Adjustable' : `Size ${singleSize}`}
             </Text>
+          ) : comingSoon ? (
+            // The sizes it will come in, for information only.
+            <>
+              <Text style={styles.label}>Sizes</Text>
+              <View style={styles.sizes} testID="coming-soon-sizes">
+                {sizes.map(size => (
+                  <View key={size} style={styles.sizeBtn}>
+                    <Text style={styles.sizeText}>{size}</Text>
+                  </View>
+                ))}
+              </View>
+            </>
           ) : (
             <>
               <Text style={styles.label}>Select Size</Text>
@@ -112,7 +129,7 @@ export default function ProductScreen() {
           {left != null && <Text style={styles.left} testID="stock-left">Only {left} left</Text>}
 
           {/* Quantity */}
-          {!soldOut && (
+          {!soldOut && !comingSoon && (
             <>
               <Text style={styles.label}>Quantity</Text>
               <View style={styles.qtyRow}>
@@ -137,10 +154,20 @@ export default function ProductScreen() {
 
       <View style={[styles.footer, largeText && styles.footerStacked]}>
         <View>
-          <Text style={styles.totalLabel}>Total</Text>
+          <Text style={styles.totalLabel}>{comingSoon ? 'Price' : 'Total'}</Text>
           <Text style={styles.total}>R{product.price * quantity}</Text>
         </View>
-        {soldOut ? (
+        {comingSoon ? (
+          <Pressable
+            style={[styles.addBtn, styles.soldOutBtn, largeText && styles.soldOutBtnStacked]}
+            disabled
+            accessibilityRole="button"
+            accessibilityState={{ disabled: true }}
+            testID="coming-soon-button"
+          >
+            <Text style={[styles.addText, styles.soldOutText]}>{COMING_SOON_TEXT}</Text>
+          </Pressable>
+        ) : soldOut ? (
           <Pressable
             style={[styles.addBtn, styles.soldOutBtn, largeText && styles.soldOutBtnStacked]}
             disabled
