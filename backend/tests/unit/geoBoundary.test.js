@@ -5,8 +5,9 @@
  * The service area (2026-12-18): a polygon replacing the box whose west edge
  * (25.55) left out the western city, Fernglen included. Every place below
  * names its source: Wikipedia coordinates, an OpenStreetMap object (looked
- * up on Nominatim on 2026-12-18), or the founder's brief. Map data
- * © OpenStreetMap contributors, ODbL.
+ * up on Nominatim or Overpass on 2026-12-18), or the founder's brief. Map
+ * data © OpenStreetMap contributors, ODbL. The second change (FI-281: homes
+ * north of Motherwell; FI-282: the Despatch strip) added its own places.
  */
 const {
   SERVICE_AREA_POLYGON,
@@ -60,7 +61,7 @@ describe('the service-area polygon itself', () => {
   test('every vertex names its source, and every approximate one says so', () => {
     for (const v of SERVICE_AREA_POLYGON) {
       expect(typeof v.source).toBe('string');
-      expect(v.source).toMatch(/^(box:|OSM |lat: OSM |approx: Nominatim place box)/);
+      expect(v.source).toMatch(/^(box:|OSM |lat: OSM |lat: box |approx: Nominatim place box)/);
       if (v.source.startsWith('approx:')) expect(v.source).toMatch(/not a surveyed boundary/);
     }
   });
@@ -87,7 +88,14 @@ describe('the service-area polygon itself', () => {
   });
 
   test('NMB_BOUNDS is the polygon\'s outer box', () => {
-    expect(NMB_BOUNDS).toEqual({ minLat: -34.03, maxLat: -33.7699753, minLng: 25.4230152, maxLng: 25.68 });
+    expect(NMB_BOUNDS).toEqual({ minLat: -34.03, maxLat: -33.76, minLng: 25.4230152, maxLng: 25.68 });
+  });
+
+  test('the Despatch edge is the 28 points of Despatch\'s own boundary, in order (FI-282)', () => {
+    const despatch = SERVICE_AREA_POLYGON.filter((v) => v.source.startsWith('OSM way 1020410004'));
+    expect(despatch).toHaveLength(28);
+    expect(despatch.map((v) => Number(v.source.match(/ring point (\d+)/)[1])))
+      .toEqual(Array.from({ length: 28 }, (_, i) => 35 + i));
   });
 });
 
@@ -142,6 +150,15 @@ describe('inside the service area', () => {
     ['Swartkops', -33.86444, 25.60167, 'OSM node 30274173'],
     ['Amsterdamhoek', -33.85325, 25.6127, 'OSM way 314483017'],
     ['Markman Industrial Park', -33.79552, 25.63573, 'OSM way 86428741'],
+    // FI-281: homes just north of Motherwell (Ward 56) that the first
+    // polygon cut off. Building centres from Overpass.
+    ['Ward 56 home, northernmost', -33.7666332, 25.5918999, 'OSM way 1487358766 (building)'],
+    ['Ward 56 home, westernmost', -33.7698738, 25.5781981, 'OSM way 1487892465 (building)'],
+    ['Ward 56 home, easternmost', -33.7697034, 25.592309, 'OSM way 1488822320 (building)'],
+    // FI-282: the far ends of two streets on our side of Despatch, which the
+    // first polygon left in a strip that was in neither.
+    ['J. Ndwanya Drive, north end', -33.8158365, 25.485073, 'OSM node 6100976745 (way 650310669)'],
+    ["Hlab'Ilawu Street, north end", -33.815871, 25.4842472, 'OSM node 6100976751 (way 650310671)'],
   ];
 
   test.each(INSIDE)('%s is inside', (name, lat, lng) => {
@@ -156,13 +173,27 @@ describe('inside the service area', () => {
     expect(isWithinNelsonMandelaBay('-33.9477778', '25.5475')).toBe(true);
   });
 
-  test('everything the old box covered south of -33.77 is still covered', () => {
+  test('everything the old box covered is still covered, except the Coega corner', () => {
     // A grid over the old box (south -34.03, north -33.76, west 25.55,
-    // east 25.68), kept off its edges. Only the strip north of -33.77 was
-    // dropped, on purpose (see the Coega hamlet below).
-    for (let lat = -34.0275; lat <= -33.7725; lat += 0.005) {
+    // east 25.68), kept off its edges. Only its north-east corner (north of
+    // -33.7699753 and east of Motherwell, 25.6217171) is dropped, on purpose:
+    // that is the Coega hamlet and Salnova (FI-281).
+    let checked = 0;
+    for (let lat = -34.0275; lat <= -33.7625; lat += 0.005) {
       for (let lng = 25.5525; lng <= 25.6775; lng += 0.005) {
+        const coegaCorner = lat > -33.7705 && lng > 25.621;
+        if (coegaCorner) continue;
+        checked++;
         if (!isWithinNelsonMandelaBay(lat, lng)) throw new Error(`old-box point ${lat},${lng} is outside`);
+      }
+    }
+    expect(checked).toBeGreaterThan(1300);
+  });
+
+  test('the Coega corner of the old box is out', () => {
+    for (let lat = -33.7695; lat <= -33.7605; lat += 0.001) {
+      for (let lng = 25.623; lng <= 25.679; lng += 0.004) {
+        if (isWithinNelsonMandelaBay(lat, lng)) throw new Error(`Coega-corner point ${lat},${lng} is inside`);
       }
     }
   });
@@ -174,9 +205,13 @@ describe('outside the service area', () => {
     ['Kariega', -33.7678979, 25.3978174, 'OSM node 946025154'],
     ['KwaNobuhle (Kariega)', -33.808, 25.39455, 'OSM way 1020247683, centre'],
     ['Despatch', -33.798352, 25.4687529, 'OSM way 1020410004, centre'],
-    ['Despatch boundary, its northward bulge', -33.8135196, 25.4715121, 'OSM way 1020410004, node'],
-    ['Despatch boundary, its northward bulge (2)', -33.8067177, 25.4842343, 'OSM way 1020410004, node'],
+    // Inside Despatch, near the stretch where the edge now follows its
+    // boundary (about 800 m in from it).
+    ['Despatch, Holland Street', -33.8000557, 25.476398, 'OSM node 955982232 (way 81982734)'],
+    ['Despatch, Church Street', -33.802244, 25.4712546, 'OSM node 955167864 (way 82084586)'],
     ['Coega hamlet (inside the old box)', -33.7602778, 25.6472222, 'OSM node 262704704'],
+    ['Salnova (inside the old box)', -33.7661112, 25.6672221, 'OSM node 262715734'],
+    ['Coega-area building (inside the old box)', -33.7604475, 25.6462952, 'OSM way 602668080 (building)'],
     ['Kragga Kamma Game Park', -33.98823, 25.45713, 'OSM way 414283439'],
     ['Greenbushes halt (farmland, west of the suburb)', -33.93541, 25.41987, 'OSM node 27244867'],
     ['Seaview', -34.01185, 25.35387, 'OSM node 26730447'],
