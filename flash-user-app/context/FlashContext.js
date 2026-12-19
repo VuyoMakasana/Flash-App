@@ -329,8 +329,10 @@ export const FlashProvider = ({ children }) => {
   }, []);
 
   // ── Orders ────────────────────────────────────────────────────────────────
+  // FI-278: no delivery fee or total is sent. The server works both out (the
+  // fee from the dropoff point) and never read the client's values anyway.
   const placeOrder = useCallback(async ({
-    deliveryMode, timeSlot, subtotal, deliveryFee, total,
+    deliveryMode, timeSlot, subtotal,
     pickupAddress, dropoffAddress,
     requestedDriverId, storeId,
     pickupLat, pickupLng, dropoffLat, dropoffLng,
@@ -340,8 +342,6 @@ export const FlashProvider = ({ children }) => {
       delivery_mode:       deliveryMode,
       time_slot:           timeSlot || 'ASAP',
       subtotal,
-      delivery_fee:        deliveryFee,
-      total,
       pickup_address:      pickupAddress  || 'Store Address',
       dropoff_address:     dropoffAddress || profile.address || 'Customer Address',
       preferred_driver_id: requestedDriverId || null,
@@ -370,7 +370,7 @@ export const FlashProvider = ({ children }) => {
     setCart([]);
     analytics.orderPlaced({
       orderId: data.order?.id,
-      orderValue: total,
+      orderValue: Number(data.order?.total) || 0,
       itemCount: cart.reduce((sum, i) => sum + (i.quantity || 1), 0),
       storeId: storeId || null,
       deliveryType: timeSlot && timeSlot !== 'ASAP' ? 'scheduled' : 'immediate',
