@@ -4,6 +4,29 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-18 — Checkout: the customer confirms the drop-off point; only the server's fee is shown (`launch/checkout-dropoff-confirm`, FI-278, founder decisions D–G)
+- **Why (FI-278):** when no saved address with coordinates was selected, checkout silently sent the phone's GPS position as the drop-off point. The server checks the service area, prices the delivery (R90 within 5 km of the store, R180 beyond) and routes the driver from that point, so a customer at work ordering to home was priced, checked and routed from work. Checkout also showed an estimated fee (R90 default, or a pick-a-driver "quote" the server never charged, FI-284).
+- **Changed (customer app only, no backend, pricing or payment change):**
+  - New `services/dropoffPoint.js` (pure rules) and `components/DropoffPinModal.js` (map with a fixed centre pin, "Deliver here" / "Cancel"; Apple Maps on iPhone, as TrackingScreen).
+  - `CheckoutScreen.js`:
+    - A selected saved address with lat/lng is used as is (no lookup, no GPS, no location permission needed), but only while the address field still shows its text. Otherwise the shown text is looked up, so the point always belongs to the address the customer sees (this also closes an older race where a restored draft landed after the default address was selected and was sent with the default's coordinates).
+    - Anything else is geocoded with ", Gqeberha, South Africa" added when no metro city was typed (G), then confirmed on the pin for every typed address (E).
+    - Not found (or geocoder error): an alert offers "Edit address" (no order) or "Use my current location". Permission is asked only then, and that point is also confirmed on the pin. GPS is never read silently.
+    - A restored draft whose text is exactly one saved address is re-linked to it.
+    - The old up-front location-permission block is gone.
+    - No estimated fee or total: Delivery reads "Worked out from your confirmed address", Total "Shown before you pay". The driver-card fee is removed (FI-284). No total is passed to Payment.
+  - `PaymentScreen.js`: shows only the server's order figures (subtotal, delivery fee, Premium discount when there is one, total). "Getting your total…" while loading; on failure, a message and "Try again". Pay (and cash Confirm) stays disabled until the order has loaded. Any `total` in the route params is ignored.
+  - `FlashContext.js`: `placeOrder` no longer sends `delivery_fee` / `total` (the server never read them: `createOrder` doesn't destructure them, and `Order.create` computes `finalTotal`). The `order_placed` analytics value is now the server's `order.total`.
+- **Fee, as asked by the founder:** the fee is calculated server-side only (`Order.calculateDeliveryFee`, from the submitted dropoff point, which is now the confirmed point). The amount charged is always the DB `order.total`: card initialize (`paystackService`) and saved card (`paymentController`) both read it from the order; cash takes no amount from the app. So no backend or pricing change was needed.
+- **react-native-maps in the 1.1.0 native build:** confirmed from the EAS logs of the only 1.1.0 iOS build (build 3, commit 7efbdd3), whose package.json and TrackingScreen already use it. Safe to ship as an OTA on runtime 1.1.0.
+- **Not done (founder decision F):** the confirmed point is not saved back to the saved address. Saved addresses' coordinates were geocoded at save time and never confirmed, so they can be wrong too: FI-283 (later fix: a confirm-pin step in AddressScreen).
+- **Tests (local, jest-expo):**
+  - New `dropoffPoint.test.js` (pure rules), `CheckoutDropoff.test.js` (16 flows: saved coords, permission refused, typed + moved pin, typed unmoved, cancel, a new lookup after a cancelled pin starts from its own point, saved without coords, not found + Edit / dismissed / current location / permission refused / no fix, draft re-link, draft landing after the default address, edit after picking), `PaymentScreenServerTotal.test.js` (7: loading, server figures with Premium, no discount row, failure + Try again, empty answer, no real total, Pay), `FlashContextPlaceOrder.test.js` (1).
+  - Full user-app suite: 39 suites / 342 tests passed (339 passed twice in a row before the last three tests were added) (it was 35 / 283 before; earlier on this branch one run caught the pin-reset race fixed in `DropoffPinModal`). CI does not run the mobile tests (its mobile job only installs dependencies), so these local runs are the test evidence.
+  - Not tested on a phone: the map, the pin and Apple's geocoder were checked only through mocks. Worth a TestFlight check after the OTA.
+- **Ship:** customer OTA, runtime 1.1.0, `eas update --environment production`, published by the founder after merge. No backend deploy needed.
+- **Docs conflict note:** #137 also adds rows to FOUND_ISSUES section W and a WORKLOG entry at the top; whichever PR merges second needs main merged in (docs only).
+
 ## 2026-12-18 — Service area: a sourced polygon instead of the box (`launch/service-area-polygon`, founder-approved plan, decisions A–D)
 - **Why:** a customer in Fernglen was refused. The old box's west edge (25.55) left out the whole western city: Fernglen is at 25.5475 (OSM node 26155017), and Bethelsdorp, Missionvale, KwaDwesi, Westering, Framesby, Cleary Park, Booysen Park and others were all outside. Its north edge (-33.76) also took in the Coega hamlet. Rejected orders are not stored or logged, so which coordinate the app sent can't be known; Fernglen is outside either way.
 - **Changed (backend only):**
