@@ -12,6 +12,23 @@ import api from '../services/api';
 import { alertActionFailed } from '../services/networkError';
 import analytics from '../services/analytics';
 import { isStockError, issuesFromError, issueSummary } from '../services/stockIssues';
+import { dropoffPlan, findAddressPoint, matchSavedAddress } from '../services/dropoffPoint';
+import DropoffPinModal from '../components/DropoffPinModal';
+
+// FI-278: what the customer is told instead of an estimated fee. The server
+// works out the fee from the confirmed delivery point when the order is
+// created, and the next screen shows that figure before anything is paid.
+export const FEE_TEXT = {
+  delivery: 'Worked out from your confirmed address',
+  total: 'Shown before you pay',
+};
+
+export const NOT_FOUND_TEXT = {
+  title: "We couldn't find this address on the map",
+  message: 'Check the address, or use your current location as the delivery point. You will confirm the exact spot on a map.',
+  edit: 'Edit address',
+  useLocation: 'Use my current location',
+};
 
 const TIME_SLOTS = ['ASAP', '10:00 - 12:00', '12:00 - 14:00', '17:00 - 19:00'];
 
@@ -39,18 +56,78 @@ export default function CheckoutScreen() {
   const [savedAddresses, setSavedAddresses] = useState([]);
   const [selectedAddressId, setSelectedAddressId] = useState(null);
 
+  // FI-278: one open "confirm the pin" request at a time; resolve() gets the
+  // confirmed point, or null when the customer cancels.
+  const [pinRequest, setPinRequest] = useState(null);
+
+  // FI-278: no delivery fee is estimated here any more. The old R90 default
+  // (and a pick-a-driver "quote" the server never charged) could differ from
+  // what the server works out from the confirmed point, which is the only
+  // figure shown before payment (PaymentScreen) and the only one charged.
   const subtotal    = useMemo(() => cart.reduce((s, i) => s + i.price * i.quantity, 0), [cart]);
-  const selectedDrv = realDrivers.find(d => d.id === selectedDriverId);
-  const deliveryFee = useMemo(() => {
-    if (!cart.length) return 0;
-    // Pick-a-driver mode: use the fee the driver quoted (comes from Driver.getNearby)
-    if (deliveryMode === 'pick' && selectedDrv) return selectedDrv.estimated_fee || 90;
-    // Fleet mode: backend charges R90 (same mall) or R180 (different mall).
-    // We default to R90 here — the actual fee is confirmed on the server and
-    // returned in order.delivery_fee after the order is created.
-    return 90;
-  }, [cart.length, deliveryMode, selectedDrv]);
-  const total = subtotal + deliveryFee;
+
+  // FI-278: a restored draft whose text is exactly one saved address uses that
+  // address (and its coordinates) again, instead of a fresh map lookup.
+  useEffect(() => {
+    if (selectedAddressId) return;
+    const match = matchSavedAddress(address, savedAddresses);
+    if (match) setSelectedAddressId(match.id);
+  }, [address, savedAddresses, selectedAddressId]);
+
+  const askToConfirmPin = (initialPoint, addressText, source) => new Promise((resolve) => {
+    setPinRequest({ initialPoint, addressText, source, resolve });
+  });
+
+  const askWhenNotFound = () => new Promise((resolve) => {
+    Alert.alert(NOT_FOUND_TEXT.title, NOT_FOUND_TEXT.message, [
+      { text: NOT_FOUND_TEXT.edit, style: 'cancel', onPress: () => resolve('edit') },
+      { text: NOT_FOUND_TEXT.useLocation, onPress: () => resolve('location') },
+    ], { cancelable: true, onDismiss: () => resolve('edit') });
+  });
+
+  // The customer's current position, only after they chose it. Null when
+  // permission is refused (they are told why) or the phone can't get a fix.
+  const currentLocationPoint = async () => {
+    const { status: existingStatus } = await Location.getForegroundPermissionsAsync();
+    let permStatus = existingStatus;
+    if (permStatus !== 'granted') {
+      const req = await Location.requestForegroundPermissionsAsync();
+      permStatus = req.status;
+    }
+    if (permStatus !== 'granted') {
+      Alert.alert('Location needed', 'Allow location access to use where you are now, or edit the address instead.');
+      return null;
+    }
+    try {
+      const position = await Location.getCurrentPositionAsync({});
+      return { latitude: position.coords.latitude, longitude: position.coords.longitude };
+    } catch (_) {
+      Alert.alert('Location unavailable', "We couldn't get your current location. Please edit the address and try again.");
+      return null;
+    }
+  };
+
+  /**
+   * FI-278: the delivery point for this order, or null when the customer
+   * stopped (edited, cancelled, refused location). Never the phone's GPS
+   * unless the customer chose it, and never without confirming the pin,
+   * except a saved address with coordinates.
+   */
+  const resolveDropoffPoint = async () => {
+    const selectedAddress = savedAddresses.find(a => a.id === selectedAddressId) || null;
+    const plan = dropoffPlan({ selectedAddress, typedText: address });
+    if (plan.kind === 'saved') return plan.point;
+
+    const found = await findAddressPoint(plan.text, Location.geocodeAsync);
+    if (found.status === 'found') {
+      return askToConfirmPin(found.point, plan.text, 'address');
+    }
+    const choice = await askWhenNotFound();
+    if (choice !== 'location') return null;
+    const here = await currentLocationPoint();
+    if (!here) return null;
+    return askToConfirmPin(here, plan.text, 'location');
+  };
 
   // Restore checkout draft on mount — recover state if app was killed mid-checkout
   useEffect(() => {
@@ -87,9 +164,9 @@ export default function CheckoutScreen() {
   // ── Fetch saved addresses so the delivery-address field can be picked
   // instead of retyped every time (Home/Work/Other, per AddressScreen.js).
   // The typed/selected text is the label sent to the driver; the actual
-  // dropoff_lat/dropoff_lng resolution (selected address's own geocoded
-  // coordinates when available, live GPS as fallback) happens in
-  // handleProceedToPayment below.
+  // dropoff_lat/dropoff_lng resolution (the selected address's own
+  // coordinates, otherwise a map lookup the customer confirms on a pin,
+  // FI-278) happens in resolveDropoffPoint above.
   useEffect(() => {
     const loadSavedAddresses = async () => {
       try {
@@ -173,29 +250,14 @@ export default function CheckoutScreen() {
 
     setLoading(true);
     try {
-      // Flash only delivers within Nelson Mandela Bay — the backend rejects
-      // orders outside the service area, but it needs a real dropoff
-      // coordinate to check against, not the typed address text alone.
-      // A selected saved address now carries its own geocoded lat/lng (set
-      // at save time on AddressScreen) and that's used when one's picked —
-      // otherwise falls back to the device's current position, same as
-      // before this fix (previously used live GPS unconditionally, even
-      // when a saved address had been tapped, silently ignoring which one).
-      const { status: existingStatus } = await Location.getForegroundPermissionsAsync();
-      let permStatus = existingStatus;
-      if (permStatus !== 'granted') {
-        const req = await Location.requestForegroundPermissionsAsync();
-        permStatus = req.status;
-      }
-      if (permStatus !== 'granted') {
-        Alert.alert('Location needed', 'Please allow location access to confirm your delivery is within our service area.');
-        setLoading(false);
-        return;
-      }
-      const position = await Location.getCurrentPositionAsync({});
-      const selectedAddr = savedAddresses.find(a => a.id === selectedAddressId);
-      const dropoffLat = selectedAddr?.lat  != null ? selectedAddr.lat  : position.coords.latitude;
-      const dropoffLng = selectedAddr?.lng  != null ? selectedAddr.lng  : position.coords.longitude;
+      // FI-278: the server checks the service area, works out the fee and
+      // routes the driver from this point, so it must be the customer's real
+      // delivery point: a saved address's coordinates, or a point the
+      // customer confirmed on the map. Never the phone's GPS by itself.
+      const point = await resolveDropoffPoint();
+      if (!point) return; // the customer chose to edit, cancelled, or refused location
+      const dropoffLat = point.latitude;
+      const dropoffLng = point.longitude;
 
       await updateProfile({
         name: name.trim(),
@@ -208,8 +270,6 @@ export default function CheckoutScreen() {
         deliveryMode,
         timeSlot:       slot,
         subtotal,
-        deliveryFee,
-        total,
         dropoffAddress: address.trim(),
         dropoffLat,
         dropoffLng,
@@ -217,9 +277,10 @@ export default function CheckoutScreen() {
       });
       // Clear checkout draft after successful order — no longer needed
       await AsyncStorage.removeItem(CHECKOUT_DRAFT_KEY).catch(() => {});
+      // FI-278: no total is passed on. PaymentScreen shows only the server's
+      // figures for this order.
       navigation.navigate('Payment', {
         orderId: order.id,
-        total,
         requestedDriverId: deliveryMode === 'pick' ? selectedDriverId : null,
       });
     } catch (err) {
@@ -432,10 +493,9 @@ export default function CheckoutScreen() {
                       </Text>
                     </View>
 
-                    {/* Fee */}
-                    <Text style={[styles.driverFee, active && styles.driverFeeActive]}>
-                      R{d.estimated_fee}
-                    </Text>
+                    {/* FI-278: no per-driver fee. estimated_fee (35 + 2 per km)
+                        was never what the server charges; the real fee comes
+                        from the confirmed delivery point (FI-284). */}
 
                     {/* Busy overlay */}
                     {d.is_busy && (
@@ -491,11 +551,11 @@ export default function CheckoutScreen() {
         </View>
         <View style={styles.summaryRow}>
           <Text style={styles.summaryLabel}>Delivery</Text>
-          <Text style={styles.summaryValue}>R{deliveryFee}</Text>
+          <Text style={[styles.summaryValue, styles.summaryNote]}>{FEE_TEXT.delivery}</Text>
         </View>
         <View style={[styles.summaryRow, { marginTop: 4 }]}>
           <Text style={[styles.summaryLabel, styles.totalLabel]}>Total</Text>
-          <Text style={[styles.summaryValue, styles.totalLabel]}>R{total}</Text>
+          <Text style={[styles.summaryValue, styles.summaryNote]}>{FEE_TEXT.total}</Text>
         </View>
 
         <Pressable
@@ -513,6 +573,16 @@ export default function CheckoutScreen() {
           )}
         </Pressable>
       </View>
+
+      {/* FI-278: the customer confirms the exact delivery point. */}
+      <DropoffPinModal
+        visible={!!pinRequest}
+        initialPoint={pinRequest?.initialPoint}
+        addressText={pinRequest?.addressText}
+        source={pinRequest?.source}
+        onConfirm={(point) => { const r = pinRequest; setPinRequest(null); r?.resolve(point); }}
+        onCancel={() => { const r = pinRequest; setPinRequest(null); r?.resolve(null); }}
+      />
     </ScrollView>
   );
 }
@@ -557,8 +627,6 @@ const styles = StyleSheet.create({
   driverStats:      { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 2 },
   driverStatText:   { color: '#374151', fontSize: 11, fontWeight: '600' },
   driverStatSep:    { color: '#d1d5db', fontSize: 11 },
-  driverFee:        { fontWeight: '800', color: '#111827', fontSize: 15, marginTop: 4 },
-  driverFeeActive:  { color: '#fff' },
   busyBadge:        { position: 'absolute', top: 8, right: 8, backgroundColor: '#ef4444', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
   busyBadgeText:    { color: '#fff', fontSize: 10, fontWeight: '700' },
   checkIcon:        { position: 'absolute', top: 8, right: 8 },
@@ -576,6 +644,7 @@ const styles = StyleSheet.create({
   summaryLabel:     { color: '#6b7280', fontWeight: '600', flexShrink: 1, marginRight: 12 },
   summaryValue:     { color: '#111827', fontWeight: '700', flexShrink: 0 },
   totalLabel:       { fontSize: 16, color: '#111827', fontWeight: '800' },
+  summaryNote:      { color: '#6b7280', fontWeight: '500', flexShrink: 1, textAlign: 'right', marginLeft: 12 },
   cta:              { backgroundColor: '#0a0a0a', paddingVertical: 16, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 },
   ctaText:          { color: '#fff', fontWeight: '800', fontSize: 16 },
   empty:            { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: '#f7f7f7', padding: 24 },

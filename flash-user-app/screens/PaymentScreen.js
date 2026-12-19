@@ -34,10 +34,20 @@ export const SAVE_CARD_ENABLED = false;
 // changes it.
 export const paymentScreenFlags = { saveCardEnabled: SAVE_CARD_ENABLED };
 
+// FI-278: shown while the server's total is loading or couldn't be loaded.
+export const TOTAL_TEXT = {
+  loading: 'Getting your total…',
+  failed: "We couldn't load your total. Check your connection and try again.",
+  retry: 'Try again',
+  payWaiting: 'Waiting for your total',
+};
+
 export default function PaymentScreen() {
   const navigation = useNavigation();
   const route      = useRoute();
-  const { orderId, total: estimatedTotal, requestedDriverId } = route.params || {};
+  // FI-278: any `total` in the route params is ignored. Only the server's
+  // figures for this order are ever shown (see confirmedOrder below).
+  const { orderId, requestedDriverId } = route.params || {};
 
   const [selected, setSelected] = useState('card');
   const [loading,  setLoading]  = useState(false);
@@ -58,14 +68,31 @@ export default function PaymentScreen() {
   const showSaveCard = paymentScreenFlags.saveCardEnabled && payingWithNewCard;
 
   useFocusEffect(useCallback(() => { analytics.screenViewed('Payment'); }, []));
-  // The checkout screen's total is a client-side estimate (fleet mode
-  // defaults to R90 same-mall and only learns the real R180 cross-mall fee
-  // after the order is created) — what Paystack actually charges is
-  // order.total from the server. Fetching the confirmed order here so the
-  // amount shown is guaranteed to match the amount charged, not an estimate
-  // that could turn out wrong.
+  // What Paystack charges is order.total from the server. The order is
+  // fetched here so the amount shown is the amount charged.
+  // FI-278: checkout no longer shows an estimate and there is no fallback to
+  // one here. Until the server's order has loaded, no amount is shown and Pay
+  // (and cash Confirm) stay disabled; if it can't be loaded, the customer gets
+  // "Try again". The server worked the fee out from the delivery point the
+  // customer confirmed at checkout.
   const [confirmedOrder, setConfirmedOrder] = useState(null);
-  const total = confirmedOrder ? parseFloat(confirmedOrder.total) : estimatedTotal;
+  const [orderLoadFailed, setOrderLoadFailed] = useState(false);
+  const total = confirmedOrder ? parseFloat(confirmedOrder.total) : null;
+  const premiumDiscount = confirmedOrder ? parseFloat(confirmedOrder.premium_discount_applied || 0) : 0;
+
+  const loadOrder = useCallback(async () => {
+    if (!orderId) return;
+    setOrderLoadFailed(false);
+    try {
+      const data = await api.orders.getOrder(orderId);
+      // An order without a real total is treated as not loaded, so no
+      // "RNaN" amount and no Pay.
+      if (data?.order && Number.isFinite(parseFloat(data.order.total))) setConfirmedOrder(data.order);
+      else setOrderLoadFailed(true);
+    } catch (_) {
+      setOrderLoadFailed(true);
+    }
+  }, [orderId]);
 
   useEffect(() => {
     const loadCards = async () => {
@@ -80,21 +107,9 @@ export default function PaymentScreen() {
       }
     };
 
-    const loadOrder = async () => {
-      if (!orderId) return;
-      try {
-        const data = await api.orders.getOrder(orderId);
-        if (data?.order) setConfirmedOrder(data.order);
-      } catch (_) {
-        // Falls back to the estimated total passed via navigation — payment
-        // itself is still charged server-side against the real order.total
-        // regardless of what this screen manages to display.
-      }
-    };
-
     loadCards();
     loadOrder();
-  }, [orderId]);
+  }, [orderId, loadOrder]);
 
   const goToOrderStatus = async (oid) => {
     try {
@@ -254,7 +269,21 @@ export default function PaymentScreen() {
 
       <View style={s.amountCard}>
         <Text style={s.amountLabel}>Order Total</Text>
-        <Text style={s.amount}>R{parseFloat(total || 0).toFixed(2)}</Text>
+        {confirmedOrder ? (
+          <Text style={s.amount}>R{total.toFixed(2)}</Text>
+        ) : orderLoadFailed ? (
+          <View style={s.totalProblem}>
+            <Text style={s.totalProblemText}>{TOTAL_TEXT.failed}</Text>
+            <Pressable style={s.retryBtn} accessibilityRole="button" onPress={loadOrder}>
+              <Text style={s.retryBtnText}>{TOTAL_TEXT.retry}</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={s.totalProblem}>
+            <ActivityIndicator color="#fff" />
+            <Text style={s.totalProblemText}>{TOTAL_TEXT.loading}</Text>
+          </View>
+        )}
         <Text style={s.orderId}>Order #{orderId?.slice(-8)?.toUpperCase()}</Text>
 
         {/* Itemized breakdown — sourced from the server-confirmed order once
@@ -270,6 +299,14 @@ export default function PaymentScreen() {
               <Text style={s.breakdownLabel}>Delivery fee</Text>
               <Text style={s.breakdownValue}>R{parseFloat(confirmedOrder.delivery_fee || 0).toFixed(2)}</Text>
             </View>
+            {/* FI-278: Premium's 25% off the delivery fee, so the lines add
+                up to the total the server charges. */}
+            {premiumDiscount > 0 && (
+              <View style={s.breakdownRow}>
+                <Text style={s.breakdownLabel}>Premium discount</Text>
+                <Text style={s.breakdownValue}>-R{premiumDiscount.toFixed(2)}</Text>
+              </View>
+            )}
             <View style={[s.breakdownRow, s.breakdownTotalRow]}>
               <Text style={s.breakdownTotalLabel}>Total</Text>
               <Text style={s.breakdownTotalValue}>R{parseFloat(confirmedOrder.total || 0).toFixed(2)}</Text>
@@ -439,9 +476,9 @@ export default function PaymentScreen() {
       </View>
 
       <Pressable
-        style={[s.payBtn, (loading || waitingForPayment) && s.payBtnDisabled]}
+        style={[s.payBtn, (loading || waitingForPayment || !confirmedOrder) && s.payBtnDisabled]}
         onPress={handlePayment}
-        disabled={loading || waitingForPayment}
+        disabled={loading || waitingForPayment || !confirmedOrder}
       >
         {loading
           ? <ActivityIndicator color="#fff" />
@@ -449,7 +486,7 @@ export default function PaymentScreen() {
               <Text style={s.payBtnText}>
                 {selected === 'cash'
                   ? 'Confirm Order (Pay on Delivery)'
-                  : `Pay R${parseFloat(total || 0).toFixed(2)}`}
+                  : confirmedOrder ? `Pay R${total.toFixed(2)}` : TOTAL_TEXT.payWaiting}
               </Text>
               <Ionicons name="flash" size={18} color="#fff" />
             </>
@@ -466,6 +503,10 @@ const s = StyleSheet.create({
   amountLabel:      { color: '#9ca3af', fontWeight: '600' },
   amount:           { color: '#fff', fontSize: 36, fontWeight: '900' },
   orderId:          { color: '#6b7280', fontSize: 12, marginTop: 4 },
+  totalProblem:     { alignItems: 'center', gap: 10, paddingVertical: 8 },
+  totalProblemText: { color: '#d1d5db', fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  retryBtn:         { backgroundColor: '#fff', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 20 },
+  retryBtnText:     { color: '#0a0a0a', fontWeight: '800' },
   breakdown:        { width: '100%', marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: '#27272a', gap: 8 },
   breakdownRow:     { flexDirection: 'row', justifyContent: 'space-between' },
   breakdownLabel:   { color: '#9ca3af', fontSize: 13, flexShrink: 1, marginRight: 12 },
