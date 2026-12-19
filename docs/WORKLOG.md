@@ -4,6 +4,31 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-18 — Service area, second change: homes north of Motherwell and the Despatch strip (`launch/service-area-north-fix`, founder-approved)
+- **Why:** the founder asked for a check of the merged polygon (#136) against the full Motherwell boundary and the strip next to Despatch.
+  - **Motherwell itself was fully inside** (0 of 227,852 sample points outside).
+  - **FI-281 (High):** #136's north edge cut off 56 OSM-mapped buildings just north of Motherwell (Ward 56) that the old box covered. I had checked only for named places, not buildings.
+  - **FI-282 (Low):** the straight edge across Despatch's bulge left a strip in neither area, where two streets on our side end.
+- **Changed:** `geoBoundary.js`, from 17 to 42 vertices, every one sourced.
+  - Vertex 17 becomes three: (-33.76, 25.55) is the old box's north-west corner; (-33.76, 25.6217171) uses Motherwell's easternmost boundary point; (-33.7699753, 25.6217171).
+  - Vertices 11-15 become Despatch's 28 consecutive boundary points (OSM way 1020410004, ring points 35-62), generated from the downloaded geometry rather than typed.
+  - `NMB_BOUNDS.maxLat` is -33.76 again.
+  - No other code changed: the refusal log, the message and the controllers are as in #136.
+- **Verified:**
+  - `geoBoundary.test.js` additions:
+    - three of the cut-off homes and both street ends are now inside;
+    - Salnova and a Coega-area building are outside;
+    - the Despatch edge must be exactly ring points 35-62, in order;
+    - the old-box grid now covers everything except its Coega corner, and a second grid proves that corner is out.
+  - The two tests that used Despatch boundary points as "outside" now use streets inside Despatch (Holland Street, Church Street), because boundary points are now edge points.
+  - Run outside the repo against the branch file:
+    - Despatch: 0 of 70,047 interior points in the area.
+    - KwaNobuhle: 0 of 92,129.
+    - Motherwell: all 48 boundary points inside.
+    - The only buildings the old box covered that are still outside are the 18 around the Coega hamlet and Salnova (intended).
+  - Exact suite counts are in the PR.
+- **Ships:** merge → backend deploys. No app change.
+
 ## 2026-12-18 — Service area: a sourced polygon instead of the box (`launch/service-area-polygon`, founder-approved plan, decisions A–D)
 - **Why:** a customer in Fernglen was refused. The old box's west edge (25.55) left out the whole western city: Fernglen is at 25.5475 (OSM node 26155017), and Bethelsdorp, Missionvale, KwaDwesi, Westering, Framesby, Cleary Park, Booysen Park and others were all outside. Its north edge (-33.76) also took in the Coega hamlet. Rejected orders are not stored or logged, so which coordinate the app sent can't be known; Fernglen is outside either way.
 - **Changed (backend only):**

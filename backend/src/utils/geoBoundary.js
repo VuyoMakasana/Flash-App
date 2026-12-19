@@ -29,9 +29,21 @@
  *     reproducible, but it is a convention, not a surveyed boundary.
  * Map data © OpenStreetMap contributors, ODbL (openstreetmap.org/copyright).
  *
- * Kept OUT on purpose: Kariega (incl. KwaNobuhle), Despatch (vertices 11-15
- * are nodes of its own OSM boundary, so the area stops where Despatch
- * starts), the Coega hamlet, Kragga Kamma Game Park and the farmland west of
+ * 2026-12-18, second change (FI-281, FI-282):
+ *   - North: the first polygon's north edge (-33.7699753, Motherwell's
+ *     northernmost point) cut off homes just north of Motherwell (Ward 56)
+ *     that the old box covered. From the west edge to Motherwell's
+ *     easternmost point (25.6217171) the edge is back at the old box's
+ *     -33.76; east of that it stays at -33.7699753, so the Coega hamlet and
+ *     Salnova stay out.
+ *   - Despatch: vertices 11-38 are the 28 consecutive points of Despatch's
+ *     own OSM boundary (ring points 35-62), so the area stops exactly where
+ *     Despatch starts. The first polygon cut straight across a northward
+ *     bulge, leaving a strip that was in neither, where two streets on our
+ *     side end.
+ *
+ * Kept OUT on purpose: Kariega (incl. KwaNobuhle), Despatch, the Coega
+ * hamlet and Salnova, Kragga Kamma Game Park and the farmland west of
  * Greenbushes. A point exactly on an edge may fall either side (ray casting);
  * every edge runs over empty land, the sea or the Despatch boundary.
  *
@@ -50,13 +62,38 @@ const SERVICE_AREA_POLYGON = Object.freeze([
   { lat: -33.9390005, lng: 25.4230152, source: 'approx: Nominatim place box (±0.02°), not a surveyed boundary: Greenbushes, OSM node 14201884150, SW corner' },
   { lat: -33.8990005, lng: 25.4230152, source: 'approx: Nominatim place box (±0.02°), not a surveyed boundary: Greenbushes, OSM node 14201884150, NW corner' },
   { lat: -33.8495063, lng: 25.4587809, source: 'approx: Nominatim place box (±0.01°), not a surveyed boundary: Booysen Park, OSM node 262719389, NW corner' },
-  { lat: -33.8291847, lng: 25.4547283, source: 'OSM way 1020410004 (Despatch boundary), its southernmost node' },
-  { lat: -33.8266432, lng: 25.4591292, source: 'OSM way 1020410004 (Despatch boundary), node' },
-  { lat: -33.8213150, lng: 25.4641535, source: 'OSM way 1020410004 (Despatch boundary), node' },
-  { lat: -33.8159598, lng: 25.4692619, source: 'OSM way 1020410004 (Despatch boundary), node' },
-  { lat: -33.8159239, lng: 25.5047196, source: 'OSM way 1020410004 (Despatch boundary), its south-east node' },
+  { lat: -33.8291847, lng: 25.4547283, source: 'OSM way 1020410004 (Despatch boundary), ring point 35 (Nominatim geometry, counted from 0), its southernmost vertex' },
+  { lat: -33.8266432, lng: 25.4591292, source: 'OSM way 1020410004 (Despatch boundary), ring point 36 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8213150, lng: 25.4641535, source: 'OSM way 1020410004 (Despatch boundary), ring point 37 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8159598, lng: 25.4692619, source: 'OSM way 1020410004 (Despatch boundary), ring point 38 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8135196, lng: 25.4715121, source: 'OSM way 1020410004 (Despatch boundary), ring point 39 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8144518, lng: 25.4728198, source: 'OSM way 1020410004 (Despatch boundary), ring point 40 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8144168, lng: 25.4747102, source: 'OSM way 1020410004 (Despatch boundary), ring point 41 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8140300, lng: 25.4750352, source: 'OSM way 1020410004 (Despatch boundary), ring point 42 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8085324, lng: 25.4753707, source: 'OSM way 1020410004 (Despatch boundary), ring point 43 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8083721, lng: 25.4761977, source: 'OSM way 1020410004 (Despatch boundary), ring point 44 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8080854, lng: 25.4771768, source: 'OSM way 1020410004 (Despatch boundary), ring point 45 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8076751, lng: 25.4783804, source: 'OSM way 1020410004 (Despatch boundary), ring point 46 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8072921, lng: 25.4795293, source: 'OSM way 1020410004 (Despatch boundary), ring point 47 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8069639, lng: 25.4807056, source: 'OSM way 1020410004 (Despatch boundary), ring point 48 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8068271, lng: 25.4818545, source: 'OSM way 1020410004 (Despatch boundary), ring point 49 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8067450, lng: 25.4831402, source: 'OSM way 1020410004 (Despatch boundary), ring point 50 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8067177, lng: 25.4842343, source: 'OSM way 1020410004 (Despatch boundary), ring point 51 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8069092, lng: 25.4854653, source: 'OSM way 1020410004 (Despatch boundary), ring point 52 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8072101, lng: 25.4867783, source: 'OSM way 1020410004 (Despatch boundary), ring point 53 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8076204, lng: 25.4877084, source: 'OSM way 1020410004 (Despatch boundary), ring point 54 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8077061, lng: 25.4878798, source: 'OSM way 1020410004 (Despatch boundary), ring point 55 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8080581, lng: 25.4885837, source: 'OSM way 1020410004 (Despatch boundary), ring point 56 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8087419, lng: 25.4898694, source: 'OSM way 1020410004 (Despatch boundary), ring point 57 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8094531, lng: 25.4913739, source: 'OSM way 1020410004 (Despatch boundary), ring point 58 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8100276, lng: 25.4925775, source: 'OSM way 1020410004 (Despatch boundary), ring point 59 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8122079, lng: 25.4968269, source: 'OSM way 1020410004 (Despatch boundary), ring point 60 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8138610, lng: 25.5002470, source: 'OSM way 1020410004 (Despatch boundary), ring point 61 (Nominatim geometry, counted from 0)' },
+  { lat: -33.8159239, lng: 25.5047196, source: 'OSM way 1020410004 (Despatch boundary), ring point 62 (Nominatim geometry, counted from 0), its south-east vertex' },
   { lat: -33.8159239, lng: 25.55, source: 'lat: OSM way 1020410004 (Despatch boundary), south-east node; lng: box west edge' },
-  { lat: -33.7699753, lng: 25.55, source: 'lat: OSM way 1021989634 (Motherwell boundary), its northernmost node; lng: box west edge' },
+  { lat: -33.76, lng: 25.55, source: 'box: north-west corner (restored, FI-281)' },
+  { lat: -33.76, lng: 25.6217171, source: 'lat: box north edge; lng: OSM way 1021989634 (Motherwell boundary), its easternmost vertex (FI-281)' },
+  { lat: -33.7699753, lng: 25.6217171, source: 'lat: OSM way 1021989634 (Motherwell boundary), its northernmost vertex; lng: its easternmost vertex (FI-281)' },
 ].map((v) => Object.freeze(v)));
 
 /**
