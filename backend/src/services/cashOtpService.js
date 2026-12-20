@@ -90,11 +90,11 @@ async function getPlainOtp(orderId) {
 
   const row = result.rows[0];
   if (!row.cash_otp_plain || !row.cash_otp_expires_at) {
-    throw new Error("No cash OTP has been requested for this order yet");
+    throw new Error("Your driver hasn't asked for your code yet");
   }
 
   if (new Date(row.cash_otp_expires_at).getTime() < Date.now()) {
-    throw new Error("Your cash OTP has expired — ask your driver to resend it");
+    throw new Error("Your code has expired. Ask your driver to send a new one.");
   }
 
   return { otp: row.cash_otp_plain, expiresAt: row.cash_otp_expires_at };
