@@ -48,6 +48,25 @@ function getReturnEligibility(order) {
   return { canRequest: true, message: null };
 }
 
+// FI-291: which delivery code the customer can view for this order, or null.
+// The driver completes every order (cash and card) with a one-time code the
+// customer reads out, so the button is needed for both:
+//   - cash: while the cash is still to be collected (pending_cash);
+//   - card: once paid.
+// Only while the driver could be asking for it (in transit or delivered), and
+// never for a return order (it ends at the store, with no customer code).
+export function deliveryCodeKind(order) {
+  if (!order || order.is_return_order) return null;
+  if (!['in_transit', 'delivered'].includes(order.status)) return null;
+  if (order.is_cash_delivery) return order.payment_status === 'pending_cash' ? 'cash' : null;
+  return order.payment_status === 'paid' ? 'card' : null;
+}
+
+export const DELIVERY_CODE_TEXT = {
+  cash: { button: 'View My Cash Code', title: 'Your Cash Code' },
+  card: { button: 'View Delivery Code', title: 'Your Delivery Code' },
+};
+
 export default function OrderStatusScreen() {
   const navigation  = useNavigation();
   const route       = useRoute();
@@ -173,12 +192,13 @@ export default function OrderStatusScreen() {
   // (lock-screen visibility, consistent with how this code is handled
   // everywhere else in the app) — this is the only place a customer can
   // actually see it, fetched fresh on tap so it's never stale.
+  const codeKind = deliveryCodeKind(order);
   const handleViewCashCode = async () => {
     setFetchingCashOtp(true);
     try {
       const data = await api.payments.getCashOtp(order.id);
       Alert.alert(
-        'Your Cash Code',
+        DELIVERY_CODE_TEXT[codeKind === 'cash' ? 'cash' : 'card'].title,
         `${data.otp}\n\nGive this code to your driver to confirm you received your order.`,
       );
     } catch (e) {
@@ -362,13 +382,15 @@ export default function OrderStatusScreen() {
         </Pressable>
       )}
 
-      {/* View cash confirmation code — shown whenever a driver could plausibly
-          have requested one; getCashOtp itself returns a clear "not
+      {/* View the delivery confirmation code — shown whenever a driver could
+          plausibly have requested one; getCashOtp itself returns a clear "not
           requested yet" error if not, so this doesn't need to track that
-          state separately. */}
-      {order.is_cash_delivery && order.payment_status === 'pending_cash' &&
-        ['in_transit', 'delivered'].includes(order.status) && (
+          state separately. Card orders need it too (FI-291): the driver
+          completes every order with this code, and before this the button
+          only existed for cash, so no card order could be completed. */}
+      {codeKind && (
         <Pressable
+          testID="view-delivery-code"
           style={[styles.trackBtn, styles.cashCodeBtn]}
           onPress={handleViewCashCode}
           disabled={fetchingCashOtp}
@@ -377,7 +399,7 @@ export default function OrderStatusScreen() {
             ? <ActivityIndicator color="#fff" size="small" />
             : <>
                 <Ionicons name="key" size={18} color="#fff" />
-                <Text style={styles.trackText}>View My Cash Code</Text>
+                <Text style={styles.trackText}>{DELIVERY_CODE_TEXT[codeKind].button}</Text>
               </>
           }
         </Pressable>

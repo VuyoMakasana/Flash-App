@@ -600,7 +600,9 @@ class PaymentController {
         io.to(`user:${order.user_id}`).emit('cash_otp_requested', {
           orderId,
           expiresAt: otpResult.order.cash_otp_expires_at,
-          message:   'Your Flash driver requested a cash confirmation OTP.',
+          message:   isCash
+            ? 'Your Flash driver requested a cash confirmation OTP.'
+            : 'Your Flash driver asked for your delivery code.',
         });
       }
 
@@ -616,8 +618,12 @@ class PaymentController {
           // G-C: sent in the background, never holds up the response.
           pushInBackground({
             tokens: pushToken,
-            title:  'Cash Confirmation Code',
-            body:   'Open Flash to view your code and give it to your driver.',
+            // FI-291: card orders use the same code to confirm delivery;
+            // "cash" there would confuse a customer who paid by card.
+            title:  isCash ? 'Cash Confirmation Code' : 'Your Delivery Code',
+            body:   isCash
+              ? 'Open Flash to view your code and give it to your driver.'
+              : 'Open your order in Flash, tap View Delivery Code and read it to your driver.',
             data:   { type: 'cash_otp_requested', orderId },
           }, { orderId, userId: order.user_id, notificationType: 'cash_otp_requested' });
         }

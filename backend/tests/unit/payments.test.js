@@ -187,4 +187,60 @@ describe('PaymentController.sendCashOtp', () => {
     await PaymentController.sendCashOtp(req, res);
     expect(res.status).toHaveBeenCalledWith(409);
   });
+
+  // FI-291: card orders are completed with the same code. Their customer must
+  // be told about a delivery code, not a "cash" one, and the push must still
+  // go out (it is the customer's cue to open the order and read the code).
+  describe('wording by payment type', () => {
+    const { pushInBackground } = require('../../src/services/notificationService');
+
+    function setup(order) {
+      db.query
+        .mockResolvedValueOnce({ rows: [order] })                       // the order
+        .mockResolvedValueOnce({ rows: [{ push_token: 'ExponentPushToken[x]' }] }); // the customer's token
+      cashOtpService.generateOtp.mockResolvedValue({
+        otp: '123456', order: { cash_otp_expires_at: '2026-12-20T06:00:00Z' },
+      });
+      const emit = jest.fn();
+      const io = { to: jest.fn(() => ({ emit })) };
+      return { io, emit };
+    }
+
+    test('card order (paid, delivered): sent, with "delivery code" wording', async () => {
+      const { io, emit } = setup({
+        id: 'order-002', user_id: 'user-002', driver_id: 'driver-001',
+        payment_method: 'card', payment_status: 'paid', status: 'delivered',
+      });
+      const req = { body: { orderId: 'order-002' }, userId: 'driver-001', app: { get: () => io } };
+      const res = mockRes();
+
+      await PaymentController.sendCashOtp(req, res);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.json.mock.calls[0][0]).toMatchObject({ success: true, orderId: 'order-002' });
+      expect(emit.mock.calls[0][1].message).toBe('Your Flash driver asked for your delivery code.');
+      const push = pushInBackground.mock.calls[0][0];
+      expect(push.title).toBe('Your Delivery Code');
+      expect(push.body).toMatch(/View Delivery Code/);
+      expect(JSON.stringify(push)).not.toMatch(/123456/); // the code itself never goes in a push
+      expect(push.title).not.toMatch(/cash/i);
+    });
+
+    test('cash order (pending_cash, in transit): unchanged cash wording', async () => {
+      const { io, emit } = setup({
+        id: 'order-003', user_id: 'user-003', driver_id: 'driver-001',
+        payment_method: 'cash', payment_status: 'pending_cash', status: 'in_transit',
+      });
+      const req = { body: { orderId: 'order-003' }, userId: 'driver-001', app: { get: () => io } };
+      const res = mockRes();
+
+      await PaymentController.sendCashOtp(req, res);
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(emit.mock.calls[0][1].message).toBe('Your Flash driver requested a cash confirmation OTP.');
+      const push = pushInBackground.mock.calls[0][0];
+      expect(push.title).toBe('Cash Confirmation Code');
+      expect(JSON.stringify(push)).not.toMatch(/123456/);
+    });
+  });
 });
