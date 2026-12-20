@@ -1,8 +1,30 @@
 const Feed = require("../models/Feed");
 
+// FI-297: at most 20 posts per page. `limit` used to go straight into the SQL,
+// so ?limit=100000 asked the database for everything in one request. A bad,
+// missing or out-of-range value falls back to the default instead of failing:
+// the apps only ever send ?page=N.
+const FEED_PAGE_SIZE = 20;
+
+function toPositiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
+// FI-296: customers can't post to the Feed (founder decision, Feed phase 1:
+// stores post first, customer posts come later and separately). The open
+// endpoint accepted any image link from any signed-in customer and showed it
+// to everyone, with no moderation. No app version can post (the composer only
+// ever showed an alert), so nothing that works today stops working.
+const POSTING_OFF = Object.freeze({
+  error: "Posting to the Feed isn't available yet.",
+  code: "FEED_POSTING_OFF",
+});
+
 class FeedController {
   static async getFeed(req, res) {
-    const { page = 1, limit = 20 } = req.query;
+    const page = toPositiveInt(req.query.page, 1);
+    const limit = Math.min(toPositiveInt(req.query.limit, FEED_PAGE_SIZE), FEED_PAGE_SIZE);
     try {
       const result = await Feed.getFeed(req.userId, page, limit);
       res.json(result);
@@ -13,23 +35,7 @@ class FeedController {
   }
 
   static async createPost(req, res) {
-    const { image_url, caption, tagged_products } = req.body;
-    if (!image_url) {
-      return res.status(400).json({ error: "Image URL required" });
-    }
-
-    try {
-      const post = await Feed.createPost(
-        req.userId,
-        image_url,
-        caption,
-        tagged_products,
-      );
-      res.status(201).json({ post });
-    } catch (err) {
-      console.error("[Feed] createPost error:", err.message);
-      res.status(500).json({ error: "Failed to create post" });
-    }
+    return res.status(403).json(POSTING_OFF);
   }
 
   static async likePost(req, res) {

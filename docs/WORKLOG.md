@@ -4,6 +4,13 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-20 — Feed hotfix (0): customers can't post; at most 20 posts per page (`fix/feed-posting-off`, FI-296, FI-297)
+- **Why:** step 0 of the approved Feed phase 1 plan (founder, 2026-12-20). `POST /api/feed` let any signed-in customer create a post with any image link, shown to every customer, with no moderation (FI-296, High). `GET /api/feed` put `?limit=` straight into the SQL (FI-297).
+- **Changed (backend only, `feedController.js`):** `createPost` always answers 403 `FEED_POSTING_OFF` ("Posting to the Feed isn't available yet.") and writes nothing. `getFeed` returns at most 20 per page; a bad `limit` / `page` falls back to 20 / 1 (no new 400s, since the apps only send `?page=N`). Routes, model, likes, comments, delete, DB and apps unchanged. Production had 0 feed posts, comments and likes (founder's read-only check).
+- **Tests:** new `tests/unit/feedController.test.js`, 20 tests; 17 of them fail against the old controller. Full backend unit suite locally: 104 of 105 suites, 1,925 of 1,927 tests passed; the 2 failures were in `generalLimiter.test.js` (335 s in the full run; it has nothing to do with the Feed), which then passed 16/16 on its own. The failure text was not captured, so the cause is not confirmed (likely its 240 s timeouts on hundreds of requests under load). CI result in the PR.
+- **Ship:** backend deploy on merge. No migration, no OTA.
+- **Next:** PR 1 (v50 migration), which stops for the second review and A–E.
+
 ## 2026-12-18 — Checkout: the customer confirms the drop-off point; only the server's fee is shown (`launch/checkout-dropoff-confirm`, FI-278, founder decisions D–G)
 - **Why (FI-278):** when no saved address with coordinates was selected, checkout silently sent the phone's GPS position as the drop-off point. The server checks the service area, prices the delivery (R90 within 5 km of the store, R180 beyond) and routes the driver from that point, so a customer at work ordering to home was priced, checked and routed from work. Checkout also showed an estimated fee (R90 default, or a pick-a-driver "quote" the server never charged, FI-284).
 - **Changed (customer app only, no backend, pricing or payment change):**
