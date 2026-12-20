@@ -261,7 +261,11 @@ d('card order delivery code (real database, real HTTP)', () => {
       title: 'Your Delivery Code',
       data: { type: 'cash_otp_requested', orderId },
     }));
-    expect(JSON.stringify(notificationService.pushInBackground.mock.calls[0][0])).not.toMatch(/\d{6}/);
+    // The push never carries the code. (It used to check "no 6 digits in a
+    // row", which failed whenever the random order UUID in the push happened
+    // to contain 6 digits in a row, e.g. fe903678-...: CI on #142.)
+    expect(sent.body.devOtp).toMatch(/^\d{6}$/);
+    expect(JSON.stringify(notificationService.pushInBackground.mock.calls[0][0])).not.toContain(sent.body.devOtp);
 
     // Only the order's customer can read it.
     expect((await viewCode(orderId, otherCustomerToken)).statusCode).toBe(403);
