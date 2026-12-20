@@ -1263,6 +1263,9 @@ module.exports = {
   offerRequeuedOrder,
   emitOrderUpdate,
   notifyOrderStatusChange,
+  // FI-292: confirmCashReceived joins updateOrderStatus's transaction
+  // (externalClient), so it fires this side effect itself after COMMIT.
+  notifyReturnAwaitingReview,
   cancelAbandonedPaymentPendingOrders,
   cancelStalePreparingOrders,
   recoverStuckPaidOrders,

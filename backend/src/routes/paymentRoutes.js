@@ -12,7 +12,7 @@ const router            = express.Router();
 const { authenticate, requireRole, requireApprovedDriver } = require('../middleware/auth');
 const { validateId } = require('../middleware/validation');
 const PaymentController = require('../controllers/paymentController');
-const { otpLimiter, paymentLimiter } = require('../middleware/rateLimiter');
+const { deliveryCodeSendLimiter, deliveryCodeConfirmLimiter, cashFailLimiter, paymentLimiter } = require('../middleware/rateLimiter');
 const { requireFeature } = require('../middleware/requireFeature');
 
 router.post(
@@ -80,7 +80,8 @@ router.post(
   requireRole('driver'),
   // FI-025 (#54): onboarding drivers can sign in now; this stays approved-only.
   requireApprovedDriver,
-  otpLimiter,
+  // FI-295: after authenticate, so it counts per driver.
+  deliveryCodeSendLimiter,
   PaymentController.sendCashOtp,
 );
 
@@ -97,7 +98,8 @@ router.post(
   authenticate,
   requireRole('driver'),
   requireApprovedDriver,
-  otpLimiter,
+  // FI-295: after authenticate, so it counts per driver.
+  deliveryCodeConfirmLimiter,
   PaymentController.confirmCashReceived,
 );
 
@@ -106,7 +108,8 @@ router.post(
   authenticate,
   requireRole('driver'),
   requireApprovedDriver,
-  otpLimiter,
+  // FI-295: after authenticate, so it counts per driver.
+  cashFailLimiter,
   PaymentController.markCashFailed,
 );
 

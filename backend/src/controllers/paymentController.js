@@ -15,12 +15,47 @@ const Payment           = require('../models/Payment');
 const Order             = require('../models/Order');
 const paystackService   = require('../services/paystackService');
 const db                = require('../config/database');
-const { updateOrderStatus, emitOrderUpdate, notifyOrderStatusChange, notifyAdminNewOrderPendingAcceptance } = require('../services/orderStateMachineService');
+const { updateOrderStatus, emitOrderUpdate, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance } = require('../services/orderStateMachineService');
 const cashOtpService               = require('../services/cashOtpService');
 const { pushInBackground } = require('../services/notificationService');
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
 const { recordCashCommission, checkCommissionBlock } = require('../services/driverCommissionService');
-const { sendPaymentAlertEmail } = require('../services/emailService');
+const { sendPaymentAlertEmail, sendAdminAlertEmail } = require('../services/emailService');
+const { UUID_RE } = require('../middleware/validation');
+
+// FI-292 (founder-approved wording, 2026-12-20). The driver app shows the
+// server's `error` text as is, so no driver-app update is needed. The
+// wrong-code text ("That code is wrong. N tries left.") is built where used.
+const DELIVERY_CODE_MESSAGES = Object.freeze({
+  required:  'Enter the code the customer reads out.',
+  format:    'Enter the 6-digit code the customer reads out.',
+  cancelled: 'Too many wrong codes. Send the customer a new code.',
+  expired:   'This code has expired. Send the customer a new code.',
+  missing:   'There is no active code for this order. Send the customer a new code.',
+  failed:    "Couldn't confirm the delivery. Please try again. Nothing was charged or paid out.",
+});
+
+// FI-292 decision C: both admin addresses (#132) are emailed when a code is
+// cancelled after 5 wrong tries: a typo streak, or someone guessing. Only the
+// order number, order ID, driver ID and payment method are sent; never the
+// code or anything about the customer. Never awaited: it must not delay or
+// change the driver's answer, and a failure is only logged.
+function alertAdminsCodeCancelled(order) {
+  try {
+    sendAdminAlertEmail({
+      subject: 'a delivery code was cancelled after 5 wrong tries',
+      lines: [
+        `Order: ${order.order_number || '(no number)'}`,
+        `Order ID: ${order.id}`,
+        `Driver ID: ${order.driver_id}`,
+        `Payment: ${order.payment_method === 'cash' ? 'cash' : 'card'}`,
+        'The driver must send the customer a new code to complete this order. Five wrong codes in a row can be a typo streak, or someone guessing. Check the order before it is completed.',
+      ],
+    }).catch((e) => console.error('[Payment] code-cancelled alert email failed:', e.message));
+  } catch (e) {
+    console.error('[Payment] code-cancelled alert email failed:', e.message);
+  }
+}
 
 // FI-187 follow-up (CodeRabbit on #118): an unpaid order is cancelled after
 // 30 minutes and its stock goes back. A customer still on the payment screen
@@ -463,23 +498,52 @@ class PaymentController {
   // order paid + completed; card orders are already paid, so this only
   // verifies the OTP and completes the order — updateOrderStatus's existing
   // 'completed' branch already releases the full payout for non-cash orders.
+  //
+  // FI-292 / FI-294 (founder-approved 2026-12-20): ONE transaction, in this
+  // order, so nothing is half done:
+  //   1. lock the order; it must be this driver's (403), in the right payment
+  //      state (409) and marked delivered (409). Until all of that passes the
+  //      code is not even looked at: a stranger can't use it up or lock it,
+  //      and confirming too early doesn't burn it.
+  //   2. check the code under the same lock (cashOtpService.
+  //      checkOtpInTransaction). A wrong code is COMMITTED as one wrong try;
+  //      the 5th wrong try cancels the code and emails the admins.
+  //   3. right code: the cash steps (paid + commission) AND the completion
+  //      (updateOrderStatus with externalClient: the card payout release and
+  //      the store commission) commit together. If anything fails, everything
+  //      rolls back, the same code still works, and nothing was paid twice.
+  //      Before, the code and the cash steps committed first and the
+  //      completion ran after: if it failed, a cash order was left paid but
+  //      never completed, with no way for the driver to retry.
+  //   4. socket and push side effects only after COMMIT (what
+  //      updateOrderStatus itself does when it owns the transaction).
+  // A repeat call by the same driver on an order that is already completed
+  // (e.g. the first answer was lost on a bad connection) answers success
+  // and moves nothing.
   // ─────────────────────────────────────────────────────────────────────────
   static async confirmCashReceived(req, res) {
-    const { orderId, otp } = req.body;
+    const { orderId } = req.body;
+    const otp = typeof req.body.otp === 'string' || typeof req.body.otp === 'number'
+      ? String(req.body.otp).trim()
+      : '';
     const io = req.app.get('io');
 
     if (!orderId) return res.status(400).json({ error: 'orderId is required' });
-    if (!otp)     return res.status(400).json({ error: 'OTP confirmation is required' });
+    if (!UUID_RE.test(String(orderId))) return res.status(400).json({ error: 'Invalid orderId' });
+    if (!otp)     return res.status(400).json({ error: DELIVERY_CODE_MESSAGES.required });
+    // A code that can't be right isn't counted as a wrong try (a typo of the
+    // wrong length shouldn't cost one of the five).
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: DELIVERY_CODE_MESSAGES.format, code: 'DELIVERY_CODE_FORMAT' });
+    }
 
     const client = await db.connect();
-    let isCash;
+    let committed = false;
     try {
-      await cashOtpService.verifyOtp(orderId, otp);
-
       await client.query('BEGIN');
 
       const result = await client.query(
-        `SELECT id, driver_id, user_id, payment_method, payment_status, status
+        `SELECT id, order_number, driver_id, user_id, payment_method, payment_status, status
          FROM orders WHERE id = $1 FOR UPDATE`,
         [orderId],
       );
@@ -490,11 +554,17 @@ class PaymentController {
       }
 
       const order = result.rows[0];
-      isCash = order.payment_method === 'cash';
+      const isCash = order.payment_method === 'cash';
 
-      if (order.driver_id !== req.userId) {
+      if (String(order.driver_id) !== String(req.userId)) {
         await client.query('ROLLBACK');
         return res.status(403).json({ error: 'Not your order' });
+      }
+      if (order.status === 'completed') {
+        await client.query('ROLLBACK');
+        return res.json({
+          success: true, payment_status: order.payment_status, status: 'completed', already_completed: true,
+        });
       }
       if (isCash && order.payment_status !== 'pending_cash') {
         await client.query('ROLLBACK');
@@ -509,6 +579,28 @@ class PaymentController {
         return res.status(409).json({ error: 'Delivery can only be confirmed after the order is marked delivered' });
       }
 
+      const check = await cashOtpService.checkOtpInTransaction(client, orderId, otp);
+      if (check.status === 'wrong') {
+        // Persist the wrong try (FI-292); nothing else changed.
+        await client.query('COMMIT');
+        if (check.cancelled) {
+          alertAdminsCodeCancelled(order);
+          return res.status(400).json({ error: DELIVERY_CODE_MESSAGES.cancelled, code: 'DELIVERY_CODE_CANCELLED' });
+        }
+        const n = check.triesLeft;
+        return res.status(400).json({
+          error: `That code is wrong. ${n} ${n === 1 ? 'try' : 'tries'} left.`,
+          code: 'DELIVERY_CODE_WRONG',
+          triesLeft: n,
+        });
+      }
+      if (check.status !== 'valid') {
+        await client.query('ROLLBACK');
+        return check.status === 'expired'
+          ? res.status(400).json({ error: DELIVERY_CODE_MESSAGES.expired, code: 'DELIVERY_CODE_EXPIRED' })
+          : res.status(400).json({ error: DELIVERY_CODE_MESSAGES.missing, code: 'DELIVERY_CODE_MISSING' });
+      }
+
       let commissionAmount;
       if (isCash) {
         await client.query(
@@ -520,25 +612,44 @@ class PaymentController {
         commissionAmount = await recordCashCommission(client, order.driver_id, orderId);
       }
 
-      await client.query('COMMIT');
-
-      await updateOrderStatus(orderId, 'completed', {
+      const completedOrder = await updateOrderStatus(orderId, 'completed', {
         actorId:   req.userId,
         actorRole: 'driver',
         io,
+        externalClient: client,
       });
+
+      await client.query('COMMIT');
+      committed = true;
+
+      // Joined the transaction, so these are ours to fire, after COMMIT only
+      // (updateOrderStatus does exactly this when it owns the transaction).
+      // From here on the order IS completed: a failure below is logged and
+      // never turns into an error answer.
+      try {
+        emitOrderUpdate(io, orderId, completedOrder.user_id, completedOrder.status);
+        await notifyOrderStatusChange(completedOrder, 'completed');
+        await notifyReturnAwaitingReview(completedOrder);
+      } catch (sideErr) {
+        console.warn('[Payment] confirmCashReceived: completed, but a notification failed:', sideErr.message);
+      }
 
       if (!isCash) {
         return res.json({ success: true, payment_status: 'paid', status: 'completed' });
       }
 
-      const commissionStatus = await checkCommissionBlock(order.driver_id);
-      if (commissionStatus.blocked && io) {
-        io.to(`driver:${order.driver_id}`).emit('commission_blocked', {
-          message:           `You have been blocked due to R${commissionStatus.debtAmount.toFixed(2)} outstanding commission debt. Pay to go back online.`,
-          debtAmount:        commissionStatus.debtAmount,
-          unpaidDeliveries:  commissionStatus.unpaidDeliveries,
-        });
+      let commissionStatus = { blocked: false };
+      try {
+        commissionStatus = await checkCommissionBlock(order.driver_id);
+        if (commissionStatus.blocked && io) {
+          io.to(`driver:${order.driver_id}`).emit('commission_blocked', {
+            message:           `You have been blocked due to R${commissionStatus.debtAmount.toFixed(2)} outstanding commission debt. Pay to go back online.`,
+            debtAmount:        commissionStatus.debtAmount,
+            unpaidDeliveries:  commissionStatus.unpaidDeliveries,
+          });
+        }
+      } catch (blockErr) {
+        console.warn('[Payment] confirmCashReceived: completed, but the commission-block check failed:', blockErr.message);
       }
 
       return res.json({
@@ -552,9 +663,17 @@ class PaymentController {
         },
       });
     } catch (err) {
+      if (committed) {
+        // Can't happen with the guards above; never report a completed
+        // order as failed.
+        console.error('[Payment] confirmCashReceived: error after COMMIT:', err.message);
+        return res.json({ success: true, status: 'completed' });
+      }
+      // Every expected refusal returned above; this is a real failure. The
+      // whole confirmation rolled back, so the same code works on a retry.
       await client.query('ROLLBACK').catch(() => {});
       console.error('[Payment] confirmCashReceived error:', err.message);
-      return res.status(400).json({ error: err.message || 'Failed to confirm cash' });
+      return res.status(500).json({ error: DELIVERY_CODE_MESSAGES.failed });
     } finally {
       client.release();
     }
