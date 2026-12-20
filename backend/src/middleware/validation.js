@@ -54,4 +54,4 @@ const validatePagination = (req, res, next) => {
   next();
 };
 
-module.exports = { validate, validateId, validatePagination };
+module.exports = { validate, validateId, validatePagination, UUID_RE };

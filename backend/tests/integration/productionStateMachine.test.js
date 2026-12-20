@@ -65,11 +65,12 @@ jest.mock("../../src/services/orderStateMachineService", () => ({
   normalizeState: jest.fn((s) => s),
   emitOrderUpdate: jest.fn(),
   notifyOrderStatusChange: jest.fn(async () => {}),
+  notifyReturnAwaitingReview: jest.fn(async () => {}),
 }));
 
 jest.mock("../../src/services/cashOtpService", () => ({
   generateOtp: jest.fn(),
-  verifyOtp: jest.fn(),
+  checkOtpInTransaction: jest.fn(),
 }));
 
 // recordCashCommission/checkCommissionBlock each run several of their own
@@ -165,12 +166,16 @@ describe("Production state machine API integration", () => {
     expect(res.body).toEqual({ success: true, status: "driver_arrived_store" });
   });
 
+  // FI-292: confirm now refuses an orderId that isn't a UUID (it used to
+  // reach the database and fail there).
+  const CASH_ORDER_ID = "33333333-3333-4333-8333-333333333333";
+
   test("cash OTP send + confirm completes order only after OTP verification", async () => {
     // sendCashOtp reads the order via the top-level db.query(...).
     db.query.mockResolvedValueOnce({
       rows: [
         {
-          id: "order-cash-1",
+          id: CASH_ORDER_ID,
           user_id: "user-1",
           driver_id: "driver-1",
           payment_method: "cash",
@@ -188,7 +193,7 @@ describe("Production state machine API integration", () => {
         .mockResolvedValueOnce({ rows: [] }) // BEGIN
         .mockResolvedValueOnce({
           rows: [{
-            id: "order-cash-1",
+            id: CASH_ORDER_ID,
             driver_id: "driver-1",
             user_id: "user-1",
             payment_method: "cash",
@@ -197,7 +202,7 @@ describe("Production state machine API integration", () => {
           }],
         }) // SELECT ... FOR UPDATE
         .mockResolvedValueOnce({ rows: [] }) // UPDATE orders SET payment_status='paid'
-        .mockResolvedValueOnce({ rows: [] }), // COMMIT
+        .mockResolvedValueOnce({ rows: [] }), // COMMIT (after the completion, FI-292)
       release: jest.fn(),
     });
 
@@ -205,30 +210,32 @@ describe("Production state machine API integration", () => {
       otp: "123456",
       order: { cash_otp_expires_at: new Date().toISOString() },
     });
-    cashOtpService.verifyOtp.mockResolvedValue({ valid: true });
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: "valid" });
     updateOrderStatus.mockResolvedValue({ status: "completed" });
 
     const sendOtp = await request(app)
       .post("/api/payments/cash/send-otp")
       .set("x-user-id", "driver-1")
       .set("x-user-role", "driver")
-      .send({ orderId: "order-cash-1" });
+      .send({ orderId: CASH_ORDER_ID });
 
     expect(sendOtp.statusCode).toBe(200);
-    expect(cashOtpService.generateOtp).toHaveBeenCalledWith("order-cash-1");
+    expect(cashOtpService.generateOtp).toHaveBeenCalledWith(CASH_ORDER_ID);
 
     const confirm = await request(app)
       .post("/api/payments/cash/confirm")
       .set("x-user-id", "driver-1")
       .set("x-user-role", "driver")
-      .send({ orderId: "order-cash-1", otp: "123456" });
+      .send({ orderId: CASH_ORDER_ID, otp: "123456" });
 
     expect(confirm.statusCode).toBe(200);
-    expect(cashOtpService.verifyOtp).toHaveBeenCalledWith("order-cash-1", "123456");
+    // FI-292: the code is checked inside the confirm's own transaction (same
+    // client), and the completion joins that transaction (externalClient).
+    expect(cashOtpService.checkOtpInTransaction).toHaveBeenCalledWith(expect.anything(), CASH_ORDER_ID, "123456");
     expect(updateOrderStatus).toHaveBeenCalledWith(
-      "order-cash-1",
+      CASH_ORDER_ID,
       "completed",
-      expect.objectContaining({ actorId: "driver-1", actorRole: "driver" }),
+      expect.objectContaining({ actorId: "driver-1", actorRole: "driver", externalClient: expect.anything() }),
     );
   });
 

@@ -42,66 +42,99 @@ function mockClient(queryImpl) {
 describe('PaymentController.confirmCashReceived', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  // FI-292: confirm refuses an orderId that isn't a UUID and a code that
+  // isn't 6 digits before touching the database.
+  const ORDER_ID = '0d3c1a2b-1111-4222-8333-444455556666';
+  const cashRow = (over = {}) => ({
+    id: ORDER_ID, order_number: 'FLASH-T1', driver_id: 'driver-001', payment_method: 'cash',
+    payment_status: 'pending_cash', status: 'delivered', user_id: 'user-001', ...over,
+  });
+  const reqFor = (body) => ({ body, userId: 'driver-001', app: { get: () => null } });
+  const sqlOf = (client) => client.query.mock.calls.map((c) => c[0]);
+
   test('returns 400 when orderId missing', async () => {
-    const req = { body: {}, userId: 'driver-001', app: { get: () => null } };
     const res = mockRes();
-    await PaymentController.confirmCashReceived(req, res);
+    await PaymentController.confirmCashReceived(reqFor({}), res);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json.mock.calls[0][0]).toMatchObject({ error: /orderId/ });
   });
 
-  test('returns 400 when OTP missing', async () => {
-    const req = { body: { orderId: 'order-001' }, userId: 'driver-001', app: { get: () => null } };
+  test('returns 400 when orderId is not a UUID, before any database work', async () => {
     const res = mockRes();
-    await PaymentController.confirmCashReceived(req, res);
+    await PaymentController.confirmCashReceived(reqFor({ orderId: 'order-001', otp: '123456' }), res);
     expect(res.status).toHaveBeenCalledWith(400);
+    expect(db.connect).not.toHaveBeenCalled();
   });
 
-  test('returns 403 when driver is not order owner', async () => {
-    cashOtpService.verifyOtp.mockResolvedValue(true);
+  test('returns 400 when OTP missing', async () => {
+    const res = mockRes();
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(db.connect).not.toHaveBeenCalled();
+  });
+
+  test('a code that is not 6 digits is refused without being checked or counted', async () => {
+    const res = mockRes();
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '1234' }), res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ code: 'DELIVERY_CODE_FORMAT' });
+    expect(cashOtpService.checkOtpInTransaction).not.toHaveBeenCalled();
+    expect(db.connect).not.toHaveBeenCalled();
+  });
+
+  test('returns 403 when driver is not order owner, and never looks at the code (FI-292)', async () => {
     const client = mockClient();
     client.query
-      .mockResolvedValueOnce({ rows: [] })  // BEGIN
-      .mockResolvedValueOnce({              // SELECT FOR UPDATE
-        rows: [{ id: 'order-001', driver_id: 'other-driver', payment_method: 'cash',
-                 payment_status: 'pending_cash', status: 'delivered', user_id: 'user-001' }],
-      });
+      .mockResolvedValueOnce({ rows: [] })                                  // BEGIN
+      .mockResolvedValueOnce({ rows: [cashRow({ driver_id: 'other-driver' })] }); // SELECT FOR UPDATE
     db.connect.mockResolvedValue(client);
 
-    const req = { body: { orderId: 'order-001', otp: '1234' }, userId: 'driver-001', app: { get: () => null } };
     const res = mockRes();
-    await PaymentController.confirmCashReceived(req, res);
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '123456' }), res);
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(cashOtpService.checkOtpInTransaction).not.toHaveBeenCalled();
+    expect(sqlOf(client)).toContain('ROLLBACK');
+    expect(sqlOf(client)).not.toContain('COMMIT');
   });
 
-  test('records commission on successful cash confirmation', async () => {
-    cashOtpService.verifyOtp.mockResolvedValue(true);
+  test('an order not yet delivered is refused before the code is checked (FI-294)', async () => {
+    const client = mockClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [cashRow({ status: 'in_transit' })] });
+    db.connect.mockResolvedValue(client);
+
+    const res = mockRes();
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '123456' }), res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(cashOtpService.checkOtpInTransaction).not.toHaveBeenCalled();
+  });
+
+  test('records commission on successful cash confirmation, completing inside the same transaction', async () => {
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: 'valid' });
     commissionService.checkCommissionBlock.mockResolvedValue({ blocked: false, debtAmount: 0, unpaidDeliveries: 0 });
     commissionService.recordCashCommission.mockResolvedValue(20);
-    updateOrderStatus.mockResolvedValue();
+    updateOrderStatus.mockResolvedValue({ id: ORDER_ID, user_id: 'user-001', status: 'completed' });
 
     const client = mockClient();
     client.query
-      .mockResolvedValueOnce({ rows: [] })  // BEGIN
-      .mockResolvedValueOnce({              // SELECT FOR UPDATE
-        rows: [{ id: 'order-001', driver_id: 'driver-001', payment_method: 'cash',
-                 payment_status: 'pending_cash', status: 'delivered', user_id: 'user-001' }],
-      })
-      .mockResolvedValueOnce({ rows: [] })  // UPDATE payment_status
-      .mockResolvedValueOnce({ rows: [] }); // COMMIT
+      .mockResolvedValueOnce({ rows: [] })          // BEGIN
+      .mockResolvedValueOnce({ rows: [cashRow()] }); // SELECT FOR UPDATE; the rest default to { rows: [] }
     db.connect.mockResolvedValue(client);
 
-    const req = {
-      body: { orderId: 'order-001', otp: '1234' },
-      userId: 'driver-001',
-      app: { get: () => null },
-    };
     const res = mockRes();
-    await PaymentController.confirmCashReceived(req, res);
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '123456' }), res);
 
-    expect(commissionService.recordCashCommission).toHaveBeenCalledWith(
-      client, 'driver-001', 'order-001',
-    );
+    expect(cashOtpService.checkOtpInTransaction).toHaveBeenCalledWith(client, ORDER_ID, '123456');
+    expect(commissionService.recordCashCommission).toHaveBeenCalledWith(client, 'driver-001', ORDER_ID);
+    expect(updateOrderStatus).toHaveBeenCalledWith(ORDER_ID, 'completed', expect.objectContaining({
+      actorId: 'driver-001', actorRole: 'driver', externalClient: client,
+    }));
+    // COMMIT only after the completion step joined the transaction.
+    const sql = sqlOf(client);
+    expect(sql.filter((q) => q === 'COMMIT')).toHaveLength(1);
+    expect(client.query.mock.invocationCallOrder[sql.indexOf('COMMIT')])
+      .toBeGreaterThan(updateOrderStatus.mock.invocationCallOrder[0]);
     expect(res.json).toHaveBeenCalled();
     const body = res.json.mock.calls[0][0];
     expect(body.success).toBe(true);
@@ -111,21 +144,45 @@ describe('PaymentController.confirmCashReceived', () => {
     expect(body.commission.amount).toBe(20);
   });
 
-  test('rolls back transaction when OTP verification fails', async () => {
-    cashOtpService.verifyOtp.mockRejectedValue(new Error('Invalid OTP'));
+  test('a wrong code is COMMITTED (counted), never rolled back (FI-292)', async () => {
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: 'wrong', triesLeft: 4, cancelled: false });
     const client = mockClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [cashRow()] });
     db.connect.mockResolvedValue(client);
 
-    const req = {
-      body: { orderId: 'order-001', otp: 'wrong' },
-      userId: 'driver-001',
-      app: { get: () => null },
-    };
     const res = mockRes();
-    await PaymentController.confirmCashReceived(req, res);
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '654321' }), res);
 
-    expect(client.query).toHaveBeenCalledWith('ROLLBACK');
+    expect(sqlOf(client)).toContain('COMMIT');
+    expect(sqlOf(client)).not.toContain('ROLLBACK');
     expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0]).toEqual({ error: 'That code is wrong. 4 tries left.', code: 'DELIVERY_CODE_WRONG', triesLeft: 4 });
+    expect(commissionService.recordCashCommission).not.toHaveBeenCalled();
+    expect(updateOrderStatus).not.toHaveBeenCalled();
+  });
+
+  test('if the completion step fails, everything rolls back and the answer is a calm 500', async () => {
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: 'valid' });
+    commissionService.recordCashCommission.mockResolvedValue(20);
+    updateOrderStatus.mockRejectedValue(new Error('boom'));
+    const client = mockClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [cashRow()] });
+    db.connect.mockResolvedValue(client);
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = mockRes();
+    await PaymentController.confirmCashReceived(reqFor({ orderId: ORDER_ID, otp: '123456' }), res);
+
+    expect(sqlOf(client)).toContain('ROLLBACK');
+    expect(sqlOf(client)).not.toContain('COMMIT');
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json.mock.calls[0][0].error).not.toMatch(/boom/);
+    expect(client.release).toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
 

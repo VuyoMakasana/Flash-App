@@ -76,7 +76,7 @@ async function generateOtp(orderId) {
 }
 
 // Fetch the plaintext code for the customer-facing "view your code" screen.
-// Mirrors verifyOtp's own expiry check so a stale row is never served even
+// Mirrors checkOtpInTransaction's own expiry check so a stale row is never served even
 // if it hasn't been cleared yet.
 async function getPlainOtp(orderId) {
   const result = await db.query(
@@ -100,77 +100,94 @@ async function getPlainOtp(orderId) {
   return { otp: row.cash_otp_plain, expiresAt: row.cash_otp_expires_at };
 }
 
-async function verifyOtp(orderId, otp) {
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN");
-
-    const result = await client.query(
-      `SELECT id, cash_otp_hash, cash_otp_expires_at, cash_otp_attempts
-       FROM orders
-       WHERE id = $1
-       FOR UPDATE`,
-      [orderId],
-    );
-
-    if (!result.rows.length) {
-      throw new Error("Order not found");
-    }
-
-    const row = result.rows[0];
-    if (!row.cash_otp_hash || !row.cash_otp_expires_at) {
-      throw new Error("Cash OTP not generated");
-    }
-
-    if (row.cash_otp_attempts >= MAX_ATTEMPTS) {
-      throw new Error("OTP attempts exceeded");
-    }
-
-    if (new Date(row.cash_otp_expires_at).getTime() < Date.now()) {
-      throw new Error("OTP expired");
-    }
-
-    const candidateHash = hashOtp(orderId, otp);
-    const valid = crypto.timingSafeEqual(
-      Buffer.from(row.cash_otp_hash, "hex"),
-      Buffer.from(candidateHash, "hex"),
-    );
-
-    if (!valid) {
-      await client.query(
-        `UPDATE orders
-         SET cash_otp_attempts = COALESCE(cash_otp_attempts, 0) + 1,
-             updated_at = NOW()
-         WHERE id = $1`,
-        [orderId],
-      );
-      throw new Error("Invalid OTP");
-    }
-
-    await client.query(
-      `UPDATE orders
-       SET cash_otp_verified_at = NOW(),
-           cash_otp_hash = NULL,
-           cash_otp_plain = NULL,
-           cash_otp_expires_at = NULL,
-           cash_otp_attempts = 0,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [orderId],
-    );
-
-    await client.query("COMMIT");
-    return { valid: true };
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
+// FI-292: checks a delivery code INSIDE the caller's transaction, which must
+// already hold the order row (SELECT ... FOR UPDATE) and must already have
+// checked that the caller is the order's driver and that the order is ready
+// to complete (paymentController.confirmCashReceived does both first, so a
+// stranger can't use up or lock someone else's code, FI-292, and a code is
+// never used up on an order that isn't delivered yet, FI-294).
+//
+// It never throws for a code problem. It returns what happened, and the
+// caller decides to COMMIT or ROLLBACK:
+//   { status: 'valid' }                        code cleared (one use); the
+//                                              caller completes the order in
+//                                              the same transaction
+//   { status: 'wrong', triesLeft, cancelled }  one wrong try is counted. On the
+//                                              MAX_ATTEMPTS-th wrong try the
+//                                              code is cancelled (cleared), so
+//                                              the driver must send a new one.
+//                                              The caller must COMMIT, or the
+//                                              count is lost (the old bug: it
+//                                              threw and rolled back, so the
+//                                              count was always 0).
+//   { status: 'missing' }                      no live code (never sent, used,
+//                                              or cancelled)
+//   { status: 'expired' }                      past cash_otp_expires_at
+// 'missing' and 'expired' change nothing.
+async function checkOtpInTransaction(client, orderId, otp) {
+  const result = await client.query(
+    `SELECT cash_otp_hash, cash_otp_expires_at, cash_otp_attempts
+     FROM orders
+     WHERE id = $1`,
+    [orderId],
+  );
+  const row = result.rows[0];
+  if (!row || !row.cash_otp_hash || !row.cash_otp_expires_at) {
+    return { status: "missing" };
   }
+  // A row locked out before this fix can't exist (the count never persisted),
+  // but treat one like a cancelled code rather than letting it be guessed.
+  if ((row.cash_otp_attempts || 0) >= MAX_ATTEMPTS) {
+    return { status: "missing" };
+  }
+  if (new Date(row.cash_otp_expires_at).getTime() < Date.now()) {
+    return { status: "expired" };
+  }
+
+  const candidateHash = hashOtp(orderId, otp);
+  const valid = crypto.timingSafeEqual(
+    Buffer.from(row.cash_otp_hash, "hex"),
+    Buffer.from(candidateHash, "hex"),
+  );
+
+  if (!valid) {
+    const attempts = (row.cash_otp_attempts || 0) + 1;
+    const cancelled = attempts >= MAX_ATTEMPTS;
+    await client.query(
+      cancelled
+        ? `UPDATE orders
+           SET cash_otp_attempts = $2,
+               cash_otp_hash = NULL,
+               cash_otp_plain = NULL,
+               cash_otp_expires_at = NULL,
+               updated_at = NOW()
+           WHERE id = $1`
+        : `UPDATE orders
+           SET cash_otp_attempts = $2,
+               updated_at = NOW()
+           WHERE id = $1`,
+      [orderId, attempts],
+    );
+    return { status: "wrong", triesLeft: Math.max(0, MAX_ATTEMPTS - attempts), cancelled };
+  }
+
+  await client.query(
+    `UPDATE orders
+     SET cash_otp_verified_at = NOW(),
+         cash_otp_hash = NULL,
+         cash_otp_plain = NULL,
+         cash_otp_expires_at = NULL,
+         cash_otp_attempts = 0,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [orderId],
+  );
+  return { status: "valid" };
 }
 
 module.exports = {
+  MAX_ATTEMPTS,
   generateOtp,
   getPlainOtp,
-  verifyOtp,
+  checkOtpInTransaction,
 };

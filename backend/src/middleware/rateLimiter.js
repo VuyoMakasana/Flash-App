@@ -319,13 +319,57 @@ const paymentLimiter = rateLimit({
   ...storeOption,
 });
 
-// Cash OTP — 3 per minute
-const otpLimiter = rateLimit({
-  windowMs: 60 * 1000,
+// Delivery code (FI-292 / FI-295, founder-approved 2026-12-20). Before, one
+// otpLimiter (3 per minute per IP) covered send-code, confirm and cash-fail
+// together, so drivers behind one mobile-network address shared it and a
+// resend, a typo and a retry inside a minute hit it. Now each route has its
+// own counter, keyed by the DRIVER (req.userId, set by authenticate, which
+// runs before these in paymentRoutes.js); the IP is only the fallback when
+// there is no signed-in user. The real brake on guessing is in the database:
+// 5 wrong tries cancel a code (cashOtpService.checkOtpInTransaction). These
+// counters live in memory on a single Render instance (no Redis there): they
+// reset on a restart, which is acceptable because the wrong-try count does not.
+function driverOrIpKey(req) {
+  return req.userId ? `driver:${req.userId}` : `ip:${req.ip}`;
+}
+function bodyOrderKey(req) {
+  const id = req.body && req.body.orderId;
+  return typeof id === 'string' && id ? id.slice(0, 64) : 'none';
+}
+
+// New codes: 3 per order per 10 minutes (decision B). Only a code actually
+// sent counts (a refused request sends no code and costs nothing).
+const deliveryCodeSendLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
   max: 3,
+  keyGenerator: (req) => `code-send:${driverOrIpKey(req)}:${bodyOrderKey(req)}`,
+  skipFailedRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many OTP requests. Please wait before trying again.' },
+  handler: tooManyHandler('Too many new codes for this order.'),
+  ...storeOption,
+});
+
+// Confirm: 10 per minute per driver (each wrong code is also counted in the
+// database, 5 per code).
+const deliveryCodeConfirmLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => `code-confirm:${driverOrIpKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many tries.'),
+  ...storeOption,
+});
+
+// Report a cash payment failed: 5 per minute per driver.
+const cashFailLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => `cash-fail:${driverOrIpKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many requests.'),
   ...storeOption,
 });
 
@@ -464,7 +508,9 @@ module.exports = {
   storeWriteLimiter,
   orderLimiter,
   locationLimiter,
-  otpLimiter,
+  deliveryCodeSendLimiter,
+  deliveryCodeConfirmLimiter,
+  cashFailLimiter,
   trustRequestLimiter,
   paymentLimiter,
   messageLimiter,
