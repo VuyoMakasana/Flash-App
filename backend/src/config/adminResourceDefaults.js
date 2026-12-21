@@ -78,6 +78,11 @@ const RESOURCE_TIMESTAMP_COLUMNS = {
   // Kill switches (L0.5b, #98): one row per switch; updated_at is the last
   // switch on/off, which is the question asked of this screen.
   feature_switches: 'updated_at',
+  // Feed moderation (Feed phase 1, PR 3): when the post, comment or report
+  // was made. The report queue reads newest first.
+  feed_posts: 'created_at',
+  feed_comments: 'created_at',
+  feed_reports: 'created_at',
 };
 
 // Applied via the same options object every resource already builds, not a

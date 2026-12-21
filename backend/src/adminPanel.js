@@ -50,6 +50,7 @@ const s3Service = require('./services/s3Service');
 const { clearCache } = require('./middleware/cache');
 const { withChronologicalDefaults, RESOURCE_TIMESTAMP_COLUMNS } = require('./config/adminResourceDefaults');
 const { buildFeatureSwitchResource } = require('./adminFeatureSwitches');
+const { buildFeedResources } = require('./adminFeedModeration');
 // Named pgPool, deliberately not db — mountAdminPanel already has a local
 // `db` variable for the @adminjs/sql adapter; reusing that name here for an
 // unrelated plain pg Pool would be exactly the kind of mistake worth
@@ -2305,6 +2306,8 @@ function buildResources(db, components = {}) {
       },
       // Kill switches (L0.5b, #98): see adminFeatureSwitches.js.
       buildFeatureSwitchResource(db, components),
+      // Feed moderation (Feed phase 1, PR 3): see adminFeedModeration.js.
+      ...buildFeedResources(db, components),
   ];
 }
 
@@ -2500,6 +2503,11 @@ async function mountAdminPanel(app) {
     'RejectReturn',
     path.join(__dirname, 'adminComponents', 'RejectReturn.jsx'),
   );
+  // Feed phase 1, PR 3: the reason / outcome form for Feed moderation.
+  const feedModerationComponent = componentLoader.add(
+    'FeedModeration',
+    path.join(__dirname, 'adminComponents', 'FeedModeration.jsx'),
+  );
 
   const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '');
   // Explicit `schema: 'public'` (previously unset, silently falling back to
@@ -2521,7 +2529,7 @@ async function mountAdminPanel(app) {
   // the marketing_* resources even before this section's own five
   // additions) — full visibility should extend to what the logs
   // themselves say is actually mounted, not just the panel's own UI.
-  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent, RejectReturn: rejectReturnComponent }));
+  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent, RejectReturn: rejectReturnComponent, FeedModeration: feedModerationComponent }));
 
   const admin = new AdminJS({
     rootPath: ADMIN_PANEL_PATH,
