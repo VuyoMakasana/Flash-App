@@ -16,9 +16,10 @@
 // plan check, a way to pay and the reminders, the month only starts the
 // clock. If PR 2 never ships, trial rows simply expire and plans stay free.
 //
-// Off switch: FEATURE_DRIVER_FREE_MONTH=off in Render plus a restart. With no
-// feature_switches row (the table's CHECK doesn't allow the key yet) it is
-// on. Off stops new grants only; months already granted run out normally.
+// Off switch: the driver_free_month row in the admin panel (seeded on by v50,
+// 2026-12-21), or FEATURE_DRIVER_FREE_MONTH=off in Render plus a restart.
+// With no row it is on. Off stops new grants only; months already granted run
+// out normally.
 const Subscription = require('../models/Subscription');
 const { featureSwitches } = require('./featureSwitches');
 

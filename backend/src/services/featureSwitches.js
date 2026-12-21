@@ -22,17 +22,21 @@
 
 //
 // driver_free_month (2026-12-16) is not a route guard: it stops new free
-// months for drivers (services/driverFreeMonth.js). The v44 CHECK doesn't
-// allow its row yet, so it is on (missing row, fail open) and is switched
-// off only with FEATURE_DRIVER_FREE_MONTH=off until a migration adds it
-// (FI recorded). It has no refusal message.
+// months for drivers (services/driverFreeMonth.js). Its row exists since v50
+// (seeded on, 2026-12-21), so the admin panel can switch it off as well as
+// FEATURE_DRIVER_FREE_MONTH=off. It has no refusal message.
+//
+// feed (v50, Feed phase 1) shows the customer Feed. It fails CLOSED: with no
+// row, on a cold start, or if the check fails, the Feed is off. People on the
+// preview list (FEED_PREVIEW_USER_IDS) see it while it's off; see
+// services/feedAccess.js.
 const KEYS = Object.freeze([
   'card_payments', 'new_orders', 'cash_orders', 'driver_payouts',
   'store_portal_writes', 'signups', 'premium', 'boosts',
-  'driver_free_month',
+  'driver_free_month', 'feed',
 ]);
 
-const FAIL_CLOSED = new Set(['driver_payouts', 'premium', 'boosts']);
+const FAIL_CLOSED = new Set(['driver_payouts', 'premium', 'boosts', 'feed']);
 
 const CACHE_MS = 15 * 1000;
 
@@ -47,6 +51,8 @@ const MESSAGES = Object.freeze({
   signups: 'New sign-ups are paused right now. Please try again later.',
   premium: "This feature isn't available yet.",
   boosts: "This feature isn't available yet.",
+  // Feed phase 1: same wording as premium and boosts (not yet founder-approved).
+  feed: "This feature isn't available yet.",
 });
 
 const REASON_MAX = 500;

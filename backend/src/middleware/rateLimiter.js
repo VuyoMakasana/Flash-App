@@ -401,6 +401,45 @@ const reportLimiter = rateLimit({
   ...storeOption,
 });
 
+// Feed phase 1: per CUSTOMER (req.userId, set by authenticate, which runs
+// first in feedRoutes.js), not per IP, so people behind one mobile-network
+// address don't share a counter; the IP is only the fallback.
+function customerOrIpKey(req) {
+  return req.userId ? `user:${req.userId}` : `ip:${req.ip}`;
+}
+// Comments: 10 per minute per customer, enough for a real conversation, not a
+// flood.
+const feedCommentLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => `feed-comment:${customerOrIpKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many comments. Please slow down.'),
+  ...storeOption,
+});
+// Likes: 60 per minute per customer (a fast scroll, not a script).
+const feedLikeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => `feed-like:${customerOrIpKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many likes. Please slow down.'),
+  ...storeOption,
+});
+// Reports and blocks together: 10 per hour per customer. Rare, real events;
+// the limit also stops the report queue being used to harass a store.
+const feedReportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => `feed-report:${customerOrIpKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: tooManyHandler('Too many reports or blocks. Please try again later.'),
+  ...storeOption,
+});
+
 // Trusted driver requests — 3 per hour (HIGH-2)
 const trustRequestLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -515,4 +554,7 @@ module.exports = {
   paymentLimiter,
   messageLimiter,
   reportLimiter,
+  feedCommentLimiter,
+  feedLikeLimiter,
+  feedReportLimiter,
 };

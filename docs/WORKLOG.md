@@ -4,6 +4,33 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-21 — Feed phase 1, PR 2: the Feed backend, customer and store (`feat/feed-backend`, FI-298, FI-299, FI-300); v50 applied in production
+- **v50 applied (founder, 2026-12-21 21:34 SAST, outside the awake window).** Step D `APPLY COMMITTED`; step E PASSED (production == AFTER `a34e3f32…2d4224e0`, 84,473 bytes, 71 tables; one v50 ledger row). Security advisor 0 ERROR / 0 WARN, INFO `rls_enabled_no_policy` ×71 (+`feed_reports`, expected). Backup `flash_public_20261221_210756_pre-v50.dump`, sha256 `b9dada9e…fd96c1`. [Second review](https://github.com/VuyoMakasana/Flash-App/pull/143#issuecomment-7923511376). Recorded in `PROD_MIGRATIONS.md` (row + v50 details). **Open:** the report gives the ledger sha as `73a3d32b…4e0e43`, while the file sha ends `…70707e43`; the founder is asked to confirm the ledger value. FI-269 is fixed (the `driver_free_month` row exists).
+- **Why:** step 2 of the approved Feed phase 1 plan (decisions 1–11, 2026-12-20). **The `feed` switch stays off**; nothing changes for customers until the founder switches it on, apart from the preview list.
+- **Changed (backend only; no migration, no Render setting):**
+  - **Customer `/api/feed`.** GET answers an empty page with `feed_enabled: false` while the Feed is off for the customer. Like, comments, reports and block-author need the Feed on (`requireFeedAccess`: the switch, or `FEED_PREVIEW_USER_IDS` while it's off; `FEATURE_FEED=off` shuts out everyone). Blocked accounts (list, unblock) and deleting your own comment always work.
+  - **What is visible:** store posts only (not deleted, not removed by Flash, store active and approved). Old-app fields keep their meaning; `tagged_products` lists buyable products only; new `photos`, `store`, `products`.
+  - **FI-298:** a like runs in one transaction with the post row locked, and the count is recounted.
+  - **FI-299:** comments only go on visible posts.
+  - **FI-300:** commenters are shown as "First L.", with no user ids.
+  - **Text rules** (`utils/feedText.js`, draft word list `config/feedBlockedWords.js`): 500 characters, no links, blocked words after look-alike swaps.
+  - **Reports:** five reasons, one per person (409), both admins emailed without reporter details. **Blocks:** `user_blocks`, user → user; the author comes from the comment.
+  - **Limiters:** per customer: comments 10/min, likes 60/min, reports + blocks 10/hour.
+  - **Store `/api/store-feed` (new):** owner and store_manager only; writes behind `store_portal_writes` + `storeWriteLimiter`; every query scoped to the token's store (another store's post is a 404). Products: the store's own active products (coming soon allowed), at most 6, each once, checked before uploading. `feed_post_products.store_id` is never trusted as a link (founder's v50 review note). Photos: 1–5, stale reorder 409, upload deleted on a definite refusal. A post Flash removed can only be deleted. Every write goes to `store_actions`. The list says `feed_live`.
+  - **Upload helper:** `middleware/upload.js` `withOneImage` was moved unchanged from `storeInventoryRoutes.js` (shared by inventory and the store Feed).
+  - **Switches:** `featureSwitches` gains `feed`, which fails closed.
+- **Tests:**
+  - **New:** `tests/unit/feedText.test.js`, `tests/unit/feedAccess.test.js`, and `tests/integration/feedPhase1.test.js` (31: switch and preview, roles, scope, product and photo rules, old-app fields, concurrent likes, comment rules and limit, reports and emails, blocks both ways, removed posts, store not live).
+  - **Updated:** `featureSwitches.test.js`, `featureSwitchGuards.test.js` (11 guarded and 5 never-blocked Feed routes), `feedController.test.js`, and `feedStorePostsMigration.test.js` (comments on old customer posts inserted directly; the code now reads the `feed` row).
+- **Verified locally (Docker test DB only, nothing against production):** unit **109 suites, 2,030 tests** passed, with coverage (gate passed); integration **22 suites, 233 tests** passed.
+  - **A real local failure on the way:** the first run of the new integration file timed out in `beforeAll` (a slow cold start, see FI-302). Its rows were left behind and broke the v49/v46 rollback tests in the next full run. I deleted the tagged rows, gave that `beforeAll` 120 s, and the full run then passed and left no rows.
+- **Recorded:** FI-298, FI-299, FI-300 fixed here. FI-269 fixed by v50. New, all Low: FI-304 (comments stop at 100), FI-305 (no per-store post cap), FI-306 (the one-photo upload has no text-field limits).
+- **Founder to-dos:**
+  - confirm the v50 ledger sha;
+  - approve the Feed wording, the draft word list and the report reasons;
+  - `FEED_PREVIEW_USER_IDS` in Render when testing.
+- **Next:** founder review. PR 3 (admin panel: reports, remove/restore) after this merges.
+
 ## 2026-12-21 — v50 Feed schema (Feed phase 1, PR 1), migration only, and the `migrate.js` skip rule (`feat/v50-feed-schema`, FI-269, FI-301)
 - **Why:** step 1 of the approved Feed phase 1 plan (founder decisions 1–11, 2026-12-20): the tables and columns the Feed PRs 2–5 need, in its own PR so the founder can run steps A–E before any code uses them.
 - **Changed (schema, applied in production only by the founder through steps A–E after merge):**
