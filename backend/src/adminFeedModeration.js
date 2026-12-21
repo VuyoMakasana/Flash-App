@@ -3,8 +3,11 @@
 // Feed phase 1, PR 3: the admin panel's Feed moderation (approved plan,
 // 2026-12-20).
 //
-//   feed_posts     read-only list and page, plus "Remove post".
-//   feed_comments  read-only list and page, plus "Remove comment".
+//   feed_posts     read-only list and page, plus "Remove post" and, on a post
+//                  Flash removed, "Restore post".
+//   feed_comments  read-only list and page, plus "Remove comment" and, on a
+//                  comment Flash removed, "Restore comment" (never on one its
+//                  author deleted).
 //   feed_reports   the report queue (pending first by date), plus "Resolve"
 //                  (reviewed / actioned / dismissed, with notes) and "Remove
 //                  and resolve" (removes the reported comment, or the post for
@@ -206,6 +209,43 @@ function removeCommentAction(component) {
   });
 }
 
+// Founder, 2026-12-21: restore only what Flash removed, with a reason.
+function restorePostAction(component) {
+  return moderationAction({
+    label: 'Restore post',
+    icon: 'RotateCcw',
+    component,
+    guard: 'Restore this post? You will need to give a reason.',
+    isAccessible: ({ record }) => Boolean(record) && isTrue(record.param('removed_by_admin')),
+    run: (record, admin, payload) => feedModeration.restorePost(record.id(), admin.id, payload.reason),
+    onSuccess: (record) => record.set('removed_by_admin', false),
+    successMessage: (result) => (result.storeDeleted
+      ? 'Post restored, but the store has deleted it, so customers still do not see it.'
+      : 'Post restored. Customers see it again (if the store is live).'),
+    messages: { not_found: 'This post no longer exists.', not_removed: 'This post is not removed by Flash.' },
+  });
+}
+
+function restoreCommentAction(component) {
+  return moderationAction({
+    label: 'Restore comment',
+    icon: 'RotateCcw',
+    component,
+    guard: 'Restore this comment? You will need to give a reason.',
+    isAccessible: ({ record }) => Boolean(record) && record.param('deleted_by') === 'admin',
+    run: (record, admin, payload) => feedModeration.restoreComment(record.id(), admin.id, payload.reason),
+    onSuccess: (record) => {
+      record.set('deleted_at', null);
+      record.set('deleted_by', null);
+    },
+    successMessage: 'Comment restored. Customers see it again.',
+    messages: {
+      not_found: 'This comment no longer exists.',
+      not_removed: 'This comment is not removed by Flash. A comment its author deleted cannot be restored.',
+    },
+  });
+}
+
 const isPending = ({ record }) => Boolean(record) && record.param('status') === 'pending';
 const NOT_PENDING = 'This report was already resolved, perhaps by someone else.';
 const setStatus = (record, result) => record.set('status', result.report.status);
@@ -296,6 +336,7 @@ function buildFeedResources(db, components = {}) {
           show: { after: [attachPostDetails] },
           ...READ_ONLY,
           removePost: removePostAction(component),
+          restorePost: restorePostAction(component),
         },
       }, RESOURCE_TIMESTAMP_COLUMNS.feed_posts),
     },
@@ -315,6 +356,7 @@ function buildFeedResources(db, components = {}) {
           show: { after: [attachCommentDetails] },
           ...READ_ONLY,
           removeComment: removeCommentAction(component),
+          restoreComment: restoreCommentAction(component),
         },
       }, RESOURCE_TIMESTAMP_COLUMNS.feed_comments),
     },

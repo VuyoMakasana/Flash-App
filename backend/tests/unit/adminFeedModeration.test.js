@@ -10,6 +10,9 @@
  *   - opening an action changes nothing; a missing reason or outcome is
  *     refused before the database is touched;
  *   - each outcome of the service becomes a clear notice.
+ * Restore PR: "Restore post" only on a post Flash removed, "Restore comment"
+ * only on a comment Flash removed (never one its author deleted), both with
+ * a reason.
  * The database work itself is tested on a real database in
  * tests/integration/feedModeration.test.js.
  */
@@ -62,6 +65,17 @@ describe('the three Feed resources', () => {
     expect(removeComment.isAccessible({ record: record('c', { deleted_at: null }) })).toBe(true);
     expect(removeComment.isAccessible({ record: record('c', { deleted_at: '2026-12-21T10:00:00Z' }) })).toBe(false);
 
+    const { restorePost } = entry('feed_posts').options.actions;
+    expect(restorePost.isAccessible({ record: record('p', { removed_by_admin: true }) })).toBe(true);
+    expect(restorePost.isAccessible({ record: record('p', { removed_by_admin: 'true' }) })).toBe(true);
+    expect(restorePost.isAccessible({ record: record('p', { removed_by_admin: false }) })).toBe(false);
+    expect(restorePost.isAccessible({ record: null })).toBe(false);
+
+    const { restoreComment } = entry('feed_comments').options.actions;
+    expect(restoreComment.isAccessible({ record: record('c', { deleted_at: '2026-12-21T10:00:00Z', deleted_by: 'admin' }) })).toBe(true);
+    expect(restoreComment.isAccessible({ record: record('c', { deleted_at: '2026-12-21T10:00:00Z', deleted_by: 'author' }) })).toBe(false);
+    expect(restoreComment.isAccessible({ record: record('c', { deleted_at: null, deleted_by: null }) })).toBe(false);
+
     const { resolve, removeAndResolve } = entry('feed_reports').options.actions;
     for (const a of [resolve, removeAndResolve]) {
       expect(a.isAccessible({ record: record('r', { status: 'pending' }) })).toBe(true);
@@ -84,6 +98,8 @@ describe('the actions', () => {
     ['feed_posts', 'removePost', { reason: '   ' }],
     ['feed_comments', 'removeComment', {}],
     ['feed_reports', 'removeAndResolve', { reason: '' }],
+    ['feed_posts', 'restorePost', { reason: ' ' }],
+    ['feed_comments', 'restoreComment', {}],
   ])('%s %s: a missing reason is refused, nothing is touched', async (table, action, payload) => {
     const out = await entry(table).options.actions[action].handler(post(payload), {}, ctx(record('x', {})));
     expect(out.notice).toEqual({ message: 'Type a reason. It is kept in the audit log.', type: 'error' });
@@ -121,12 +137,41 @@ describe('the actions', () => {
     ['feed_reports', 'resolve', 'resolveReport', 'not_pending', 'This report was already resolved, perhaps by someone else.'],
     ['feed_reports', 'removeAndResolve', 'removeAndResolve', 'not_pending', 'This report was already resolved, perhaps by someone else.'],
     ['feed_reports', 'removeAndResolve', 'removeAndResolve', 'not_found', 'What this report is about no longer exists.'],
+    ['feed_posts', 'restorePost', 'restorePost', 'not_removed', 'This post is not removed by Flash.'],
+    ['feed_posts', 'restorePost', 'restorePost', 'not_found', 'This post no longer exists.'],
+    ['feed_comments', 'restoreComment', 'restoreComment', 'not_removed', 'This comment is not removed by Flash. A comment its author deleted cannot be restored.'],
+    ['feed_comments', 'restoreComment', 'restoreComment', 'not_found', 'This comment no longer exists.'],
   ])('%s %s: the outcome %s becomes an error notice', async (table, action, method, outcome, message) => {
     jest.spyOn(feedModeration, method).mockResolvedValue({ outcome });
     const rec = record('x', { status: 'pending' });
     const out = await entry(table).options.actions[action].handler(post({ reason: 'r', status: 'reviewed' }), {}, ctx(rec));
     expect(out.notice).toEqual({ message, type: 'error' });
     expect(rec.set).not.toHaveBeenCalled();
+  });
+
+  test('restore post: calls the service with the reason and unmarks the record', async () => {
+    jest.spyOn(feedModeration, 'restorePost').mockResolvedValue({ outcome: 'restored', storeDeleted: false });
+    const rec = record('p1', { removed_by_admin: true });
+    const out = await entry('feed_posts').options.actions.restorePost.handler(post({ reason: 'Reviewed again, fine' }), {}, ctx(rec));
+    expect(feedModeration.restorePost).toHaveBeenCalledWith('p1', ADMIN.id, 'Reviewed again, fine');
+    expect(rec.set).toHaveBeenCalledWith('removed_by_admin', false);
+    expect(out.notice).toEqual({ message: 'Post restored. Customers see it again (if the store is live).', type: 'success' });
+  });
+
+  test('restore post on a post the store deleted says customers still do not see it', async () => {
+    jest.spyOn(feedModeration, 'restorePost').mockResolvedValue({ outcome: 'restored', storeDeleted: true });
+    const out = await entry('feed_posts').options.actions.restorePost.handler(post({ reason: 'Mistake' }), {}, ctx(record('p1', { removed_by_admin: true })));
+    expect(out.notice).toEqual({ message: 'Post restored, but the store has deleted it, so customers still do not see it.', type: 'success' });
+  });
+
+  test('restore comment: calls the service with the reason and clears the removal on the record', async () => {
+    jest.spyOn(feedModeration, 'restoreComment').mockResolvedValue({ outcome: 'restored' });
+    const rec = record('c1', { deleted_at: '2026-12-21T10:00:00Z', deleted_by: 'admin' });
+    const out = await entry('feed_comments').options.actions.restoreComment.handler(post({ reason: 'Not abusive' }), {}, ctx(rec));
+    expect(feedModeration.restoreComment).toHaveBeenCalledWith('c1', ADMIN.id, 'Not abusive');
+    expect(rec.set).toHaveBeenCalledWith('deleted_at', null);
+    expect(rec.set).toHaveBeenCalledWith('deleted_by', null);
+    expect(out.notice).toEqual({ message: 'Comment restored. Customers see it again.', type: 'success' });
   });
 
   test('remove and resolve says what was removed', async () => {

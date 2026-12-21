@@ -4,6 +4,25 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Feed phase 1: Restore post and Restore comment in the admin panel (`feat/feed-restore`)
+- **Founder on PR 5 (#147, merged 2026-12-22):** keep support@flashdelivery.co.za as the contact in the Feed rules (the founder's decision). The website Terms now have the Feed rules as **A18** (flash-website-rebuild PR #6, merged 2026-12-21 22:54 UTC, merge commit `7ebb894`; A18 effective 22 December 2026). Next: this PR, then FI-307. Stop for review each time.
+- **Why:** the founder's decision on PR 3 (#145): Restore post and Restore comment as their own small PR, with a required reason and an audit row in the same transaction, only offered on removed items, and before the Feed switch is ever turned on. **The `feed` switch stays off.**
+- **Changed (backend admin panel and docs; no migration, no new dependency, no app change):**
+  - `services/feedModeration.js`: `restorePost` and `restoreComment`, each in one transaction with its `admin_actions` row (`feed_post_restore`, `feed_comment_restore`, with the reason).
+    - A post: only one Flash removed (`not_removed` otherwise). If the store has deleted it meanwhile, it is restored but stays deleted, and the notice says customers still don't see it.
+    - A comment: only one Flash removed (`deleted_by = 'admin'`). **A comment its author deleted is never brought back.** The post row is locked first (the same order as removing), and the comment count is recounted.
+    - Reports stay as they were resolved; restoring changes no report.
+  - `adminFeedModeration.js`: "Restore post" (only on a post with `removed_by_admin`) and "Restore comment" (only on a comment with `deleted_by = 'admin'`).
+  - `adminComponents/FeedModeration.jsx`: their form text, with a normal (not red) button.
+  - `config/adminCoverage.js`: the feed_posts and feed_comments texts.
+  - `docs/FEED_TERMS_DRAFT.md`: now records that the section is **published as A18**, with the published wording, the contact, and the Privacy Policy's new section 3 line. The filename is kept. The website is the source of truth. I checked the merged source of PR #6, not the live page.
+- **Tests:**
+  - Backend unit **110 suites, 2,058 tests** passed (with coverage); `adminFeedModeration.test.js` gains 9 restore tests.
+  - Integration on the local Docker DB **23 suites, 244 tests** passed, no rows left behind. `feedModeration.test.js` gains 4 tests: restore post (visible to customers again, audited, only once), a post the store deleted, restore comment (recount, audited, the report stays actioned), and an author-deleted comment is refused with nothing written.
+  - The real AdminJS panel on the local DB (scratchpad smoke script, not committed): the restore actions are offered only on removed items (not on an author-deleted comment, and refused even when posted directly); restore without a reason is refused; both restores work through the panel API; the rebuilt component bundle contains the new form text.
+- **Still open from the Terms:** the 24-hour review promise, the retention period, and re-acceptance (G3). All are listed in `docs/FEED_TERMS_DRAFT.md`.
+- **Next:** founder review. Then FI-307.
+
 ## 2026-12-22 — Feed phase 1, PR 5: the customer app's Feed (`feat/feed-app`, FI-227)
 - **Founder on PR 4 (#146, merged 2026-12-21):** the portal auto-deploys on commit. The founder will click through the live Feed page and make one real test post as Flash Closet, which also tests the Cloudinary upload. Order from here: PR 5, then the Restore PR (before the switch is ever turned on), then FI-307. Stop for review each time.
 - **Why:** step 5 of the approved Feed phase 1 plan. **The `feed` switch stays off.**
