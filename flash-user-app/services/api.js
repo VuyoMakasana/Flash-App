@@ -423,6 +423,15 @@ const feed = {
   getComments: (postId)            => request(`/feed/${postId}/comments`),
   addComment:  (postId, content)   => request(`/feed/${postId}/comments`, { method: 'POST', body: JSON.stringify({ content }) }),
   deletePost:  (postId)            => request(`/feed/${postId}`, { method: 'DELETE' }),
+  // Feed phase 1. Report and block need the Feed on (503 FEATURE_OFF
+  // otherwise); deleting your own comment and the blocked list always work.
+  // The server works out whose comment it is: no user id is ever sent.
+  reportPost:    (postId, reason, details)    => request(`/feed/${postId}/report`, { method: 'POST', body: JSON.stringify({ reason, details }) }),
+  reportComment: (commentId, reason, details) => request(`/feed/comments/${commentId}/report`, { method: 'POST', body: JSON.stringify({ reason, details }) }),
+  blockCommentAuthor: (commentId)            => request(`/feed/comments/${commentId}/block-author`, { method: 'POST' }),
+  deleteComment: (commentId)                  => request(`/feed/comments/${commentId}`, { method: 'DELETE' }),
+  listBlocks:    ()                           => request('/feed/blocks'),
+  unblock:       (blockId)                    => request(`/feed/blocks/${blockId}`, { method: 'DELETE' }),
 };
 
 // ── Sizing / AI size match ─────────────────────────────────────────────────

@@ -26,8 +26,8 @@ export default function TermsAndConditionsScreen() {
         <Text style={styles.heading}>Terms & Conditions</Text>
         <Text style={styles.intro}>
           Please read our full Terms & Conditions before continuing. It covers payments and
-          refunds, returns, driver conduct, prohibited use, and how we may update these terms
-          over time.
+          refunds, returns, driver conduct, prohibited use, the Flash Feed’s community rules
+          (no offensive or abusive content), and how we may update these terms over time.
         </Text>
 
         <Pressable

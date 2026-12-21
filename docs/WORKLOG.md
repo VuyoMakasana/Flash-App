@@ -4,6 +4,38 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Feed phase 1, PR 5: the customer app's Feed (`feat/feed-app`, FI-227)
+- **Founder on PR 4 (#146, merged 2026-12-21):** the portal auto-deploys on commit. The founder will click through the live Feed page and make one real test post as Flash Closet, which also tests the Cloudinary upload. Order from here: PR 5, then the Restore PR (before the switch is ever turned on), then FI-307. Stop for review each time.
+- **Why:** step 5 of the approved Feed phase 1 plan. **The `feed` switch stays off.**
+- **Changed (customer app only; no backend change, no migration, no new dependency):**
+  - **`screens/FeedScreen.js` rewritten:**
+    - Gone: the "Share your Flash fit…" composer and its developer alert, the tap-dots, and the delete-post menu (customers can't post).
+    - Posts: store name and logo, swipeable photos (`ProductGallery`, square, page dots), caption, product chips (photo, name, price or "Coming soon") that open the real Product page in the Shop tab (`navigate('Shop', { screen: 'Product', initial: false })`, `normaliseProduct`; coming soon can't be bought there).
+    - Likes take the server's count; a second tap while one is on its way is ignored.
+    - Comments: "First L." names, "You" on your own. A "…" menu offers Delete on your own, and Report or Block on anyone else's (three buttons, the Android limit). A comment list that fails to load offers "Tap to try again".
+    - Posts: a "…" menu with Report.
+    - Switched off: "The Flash Feed is coming soon" (no posts, no next page). Switched off while open (503 `FEATURE_OFF`): the screen reloads into that state, with no alert. On with no posts: its own empty state.
+    - **FI-227 fixed** (request generation, no next page during a refresh, de-duplicated pages).
+  - **`components/FeedReportSheet.js` (new):** the five approved reasons (spam, offensive, harassment, scam, other) and optional details (1,000 characters). The thanks (or "Already reported") shows inside the sheet, and the sheet opens after the menu alert has closed: on iOS a modal or alert raised while the other is closing can be lost. A failed send keeps the sheet open.
+  - **`screens/BlockedAccountsScreen.js` (new), Profile > Blocked accounts (decision 7):** the list, Unblock with a confirm, empty and offline states. It works with the switch off.
+  - `components/ProductGallery.js`: optional width, height, fit and test-id prefix; the defaults keep the product page unchanged.
+  - `services/api.js`: report, block, delete-comment and blocks wrappers. `services/feed.js` (new): the reasons and small helpers.
+  - **Terms (decision 11):**
+    - `docs/FEED_TERMS_DRAFT.md`: a draft Feed section for the website Terms, for the founder to approve and publish.
+    - The app's Terms acceptance screen now mentions "the Flash Feed’s community rules".
+- **Tests (jest, local; CI doesn't run the app's tests):** the whole customer app suite **42 suites, 381 tests** passed.
+  - New `__tests__/FeedScreen.test.js` (22): off, empty, the post, product navigation, likes, comments, report, block, `FEATURE_OFF`, FI-227.
+  - New `__tests__/BlockedAccounts.test.js` (9).
+  - The existing Feed and gallery tests are unchanged and pass.
+  - `expo export` (iOS) bundled the app.
+- **Not checked:** the screen on a phone. It needs an OTA or a dev build, and the Feed is off. The founder's preview test (`FEED_PREVIEW_USER_IDS`) is the real check.
+- **Context, not changed:** a product from a partner store opened from the Feed can already be bought from Home today. Its pickup point is still Flash Closet's (**FI-094**, Critical for partner stores).
+- **Founder to-dos after merge:**
+  1. Approve and publish the Terms section, before the OTA.
+  2. Publish the customer OTA 1.1.0.
+  3. Test with preview accounts.
+- **Next:** founder review. Then the Restore PR, then FI-307.
+
 ## 2026-12-21 — Feed phase 1, PR 4: the store portal's Feed page (`feat/feed-portal`)
 - **Founder answers on PR 3 (#145, merged 2026-12-21):**
   - "Remove and resolve" also removing posts: keep it;
