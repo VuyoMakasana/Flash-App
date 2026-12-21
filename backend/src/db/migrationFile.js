@@ -100,10 +100,44 @@ function loadMigration(fileName, checksums = readChecksums()) {
   return { fileName, filePath, sha, header: parseHeader(text), sql: bindFileSha(text, sha) };
 }
 
+// The ledger's sha256 for this version, or null when the ledger (v42) or the
+// row doesn't exist yet. Two queries on purpose: a fresh database (before v42)
+// has no ledger table, and Postgres resolves every table a query names before
+// it runs, so even a CASE around the ledger SELECT fails there.
+async function recordedSha(client, version) {
+  const t = await client.query(
+    "SELECT to_regclass('public.schema_migrations_ledger') IS NOT NULL AS present",
+  );
+  if (!t.rows[0] || !t.rows[0].present) return null;
+  const r = await client.query(
+    'SELECT sha256 FROM public.schema_migrations_ledger WHERE version = $1',
+    [version],
+  );
+  return r.rows[0] ? r.rows[0].sha256 : null;
+}
+
 // Same semantics as psql --single-transaction -v ON_ERROR_STOP=1: the whole
 // file in one transaction; any error rolls everything back.
+//
+// Skip rule (founder decision 9, 2026-12-20, v50): a file the ledger already
+// records with the SAME sha256 is not run again; it returns
+// { ...m, skipped: true }. Before this, migrate.js re-ran every file on every
+// run, and a file whose last check pins the data it seeded (v44 demands
+// exactly 8 feature_switches rows) failed once a later migration added a row.
+// A file the ledger records with a DIFFERENT sha256 is refused before any of
+// it runs (the file's own ledger check would refuse too, after running).
+// Production never comes through here: step D runs the file through psql.
 async function applyMigrationFile(client, fileName) {
   const m = loadMigration(fileName);
+  const version = fileName.match(FILE_NAME)[1];
+  const recorded = await recordedSha(client, version);
+  if (recorded === m.sha) {
+    console.log(`${fileName}: already in the ledger with this sha256; skipped`);
+    return { ...m, skipped: true };
+  }
+  if (recorded !== null) {
+    throw new Error(`${fileName}: the ledger records a different sha256 for ${version}; the file changed after it was applied; refusing`);
+  }
   await client.query('BEGIN');
   try {
     await client.query(m.sql);

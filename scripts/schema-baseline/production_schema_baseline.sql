@@ -221,7 +221,25 @@ ALTER TABLE ONLY public.feed_posts
     ADD CONSTRAINT feed_posts_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.feed_posts
+    ADD CONSTRAINT feed_posts_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
+ALTER TABLE ONLY public.feed_posts
     ADD CONSTRAINT feed_posts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.feed_reports
+    ADD CONSTRAINT feed_reports_comment_id_fkey FOREIGN KEY (comment_id) REFERENCES public.feed_comments(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.feed_reports
+    ADD CONSTRAINT feed_reports_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.feed_reports
+    ADD CONSTRAINT feed_reports_post_id_fkey FOREIGN KEY (post_id) REFERENCES public.feed_posts(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.feed_reports
+    ADD CONSTRAINT feed_reports_reporter_id_fkey FOREIGN KEY (reporter_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.feed_reports
+    ADD CONSTRAINT feed_reports_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES public.admins(id);
 
 ALTER TABLE ONLY public.flagged_accounts
     ADD CONSTRAINT flagged_accounts_pkey PRIMARY KEY (id);
@@ -621,6 +639,8 @@ ALTER TABLE public.feed_post_products ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.feed_posts ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.feed_reports ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.flagged_accounts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.flash_inventory ENABLE ROW LEVEL SECURITY;
@@ -785,7 +805,13 @@ CREATE INDEX idx_email_tokens_user ON public.email_tokens USING btree (user_id, 
 
 CREATE INDEX idx_feed_comments_post ON public.feed_comments USING btree (post_id, created_at);
 
+CREATE INDEX idx_feed_post_products_post ON public.feed_post_products USING btree (post_id);
+
 CREATE INDEX idx_feed_posts_active ON public.feed_posts USING btree (is_active, created_at DESC);
+
+CREATE INDEX idx_feed_posts_store ON public.feed_posts USING btree (store_id, created_at DESC);
+
+CREATE INDEX idx_feed_reports_status ON public.feed_reports USING btree (status, created_at DESC);
 
 CREATE INDEX idx_flagged_accounts_synced_at ON public.flagged_accounts USING btree (synced_at DESC);
 
@@ -1249,7 +1275,7 @@ CREATE TABLE public.feature_switches (
     enabled boolean NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_by uuid,
-    CONSTRAINT feature_switches_key_check CHECK ((key = ANY (ARRAY['card_payments'::text, 'new_orders'::text, 'cash_orders'::text, 'driver_payouts'::text, 'store_portal_writes'::text, 'signups'::text, 'premium'::text, 'boosts'::text])))
+    CONSTRAINT feature_switches_key_check CHECK ((key = ANY (ARRAY['card_payments'::text, 'new_orders'::text, 'cash_orders'::text, 'driver_payouts'::text, 'store_portal_writes'::text, 'signups'::text, 'premium'::text, 'boosts'::text, 'feed'::text, 'driver_free_month'::text])))
 );
 
 CREATE TABLE public.feed_comments (
@@ -1257,7 +1283,10 @@ CREATE TABLE public.feed_comments (
     post_id uuid NOT NULL,
     user_id uuid NOT NULL,
     content text NOT NULL,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    deleted_at timestamp with time zone,
+    deleted_by text,
+    CONSTRAINT feed_comments_deleted_check CHECK ((((deleted_at IS NULL) AND (deleted_by IS NULL)) OR ((deleted_at IS NOT NULL) AND (deleted_by = ANY (ARRAY['author'::text, 'admin'::text])))))
 );
 
 CREATE TABLE public.feed_likes (
@@ -1280,14 +1309,40 @@ CREATE TABLE public.feed_post_products (
 
 CREATE TABLE public.feed_posts (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
-    user_id uuid NOT NULL,
+    user_id uuid,
     image_url text NOT NULL,
     caption text,
     likes_count integer DEFAULT 0,
     comments_count integer DEFAULT 0,
     is_active boolean DEFAULT true,
     created_at timestamp with time zone DEFAULT now(),
-    updated_at timestamp with time zone DEFAULT now()
+    updated_at timestamp with time zone DEFAULT now(),
+    store_id uuid,
+    image_urls jsonb DEFAULT '[]'::jsonb NOT NULL,
+    removed_by_admin boolean DEFAULT false NOT NULL,
+    CONSTRAINT feed_posts_image_urls_check CHECK (
+CASE
+    WHEN (jsonb_typeof(image_urls) = 'array'::text) THEN (jsonb_array_length(image_urls) <= 5)
+    ELSE false
+END),
+    CONSTRAINT feed_posts_one_author_check CHECK (((user_id IS NOT NULL) <> (store_id IS NOT NULL)))
+);
+
+CREATE TABLE public.feed_reports (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    post_id uuid NOT NULL,
+    comment_id uuid,
+    reporter_id uuid NOT NULL,
+    reason text NOT NULL,
+    details text,
+    status text DEFAULT 'pending'::text NOT NULL,
+    admin_notes text,
+    reviewed_by uuid,
+    reviewed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT feed_reports_details_check CHECK (((details IS NULL) OR (char_length(details) <= 1000))),
+    CONSTRAINT feed_reports_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 50))),
+    CONSTRAINT feed_reports_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'reviewed'::text, 'actioned'::text, 'dismissed'::text])))
 );
 
 CREATE TABLE public.flagged_accounts (
@@ -1907,6 +1962,10 @@ CREATE TYPE public.order_status_enum AS ENUM (
     'cancelled',
     'en_route'
 );
+
+CREATE UNIQUE INDEX feed_reports_one_per_comment ON public.feed_reports USING btree (reporter_id, comment_id) WHERE (comment_id IS NOT NULL);
+
+CREATE UNIQUE INDEX feed_reports_one_per_post ON public.feed_reports USING btree (reporter_id, post_id) WHERE (comment_id IS NULL);
 
 CREATE UNIQUE INDEX idx_commission_rates_one_active_global ON public.commission_rates USING btree (scope_type) WHERE (((scope_type)::text = 'global'::text) AND (is_active = true));
 

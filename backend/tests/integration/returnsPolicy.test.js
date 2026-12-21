@@ -50,6 +50,7 @@ const LATER = [
   { version: 'v47', file: 'v47_product_photos.sql' },
   { version: 'v48', file: 'v48_driver_password_reset_tokens.sql' },
   { version: 'v49', file: 'v49_product_coming_soon.sql' },
+  { version: 'v50', file: 'v50_feed_store_posts.sql' },
 ];
 const rollbackFile = (file) => path.join(__dirname, '..', '..', 'src', 'db', 'migrations', 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 // Store and a customer about 1 km apart: the collection fee is R90 (5 km rule).

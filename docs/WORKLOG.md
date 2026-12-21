@@ -4,6 +4,23 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-21 — v50 Feed schema (Feed phase 1, PR 1), migration only, and the `migrate.js` skip rule (`feat/v50-feed-schema`, FI-269, FI-301)
+- **Why:** step 1 of the approved Feed phase 1 plan (founder decisions 1–11, 2026-12-20): the tables and columns the Feed PRs 2–5 need, in its own PR so the founder can run steps A–E before any code uses them.
+- **Changed (schema, applied in production only by the founder through steps A–E after merge):**
+  - `feature_switches`: the key CHECK also allows `feed` and `driver_free_month`; seeds `feed = false` and `driver_free_month = true` (decision 4; closes FI-269 once applied). `ON CONFLICT DO NOTHING`, so an existing value is never overwritten.
+  - `feed_posts`: `store_id` (FK to `stores`), `image_urls` (jsonb array, at most 5), `removed_by_admin`; `user_id` becomes nullable with a one-author CHECK; `idx_feed_posts_store`.
+  - `feed_comments`: `deleted_at` / `deleted_by` (soft delete, `author` or `admin`).
+  - `feed_post_products`: `idx_feed_post_products_post`.
+  - New `feed_reports` (one report per reporter per post or comment, status pending / reviewed / actioned / dismissed), RLS on, no policies, nothing for `anon` / `authenticated` (rule 9).
+- **Changed (code):** `migrationFile.applyMigrationFile` skips a file the ledger already records with the same sha256 and refuses a different one before running it (FI-301, decision 9: before this, the next `migrate.js` run after v50 would fail inside v44, which demands exactly 8 switch rows). `migrate.js` gets `migrateV50` (which now owns `pool.end()`). `adminCoverage.js` lists `feed_reports`. No route, controller or app change.
+- **Bug found by the schema check, fixed before commit:** the first version of the ledger lookup wrapped the ledger SELECT in a `CASE WHEN to_regclass(...)`, which still fails on a fresh database (Postgres resolves the table before running the query). Local tests had missed it because the test DB already had the ledger. Now two queries; new unit test for the fresh case.
+- **Verified locally (nothing against production):**
+  - Step D's rehearsal by hand (throwaway `postgres:17`, `--network none`, baseline restored): apply, re-apply no-op, wrong sha refused, rollback back to the start; the change applied to the old baseline gives AFTER `a34e3f32…2d4224e0` (84,473 bytes, 71 tables). Run again with the final file sha `73a3d32b…`.
+  - `schema_check.sh`: PASS, 0 unaccepted differences.
+  - Fresh local test DB: `migrate.js` twice (second run skips all 9 ledger files, v42–v50); then unit **107 suites, 1,956 tests** and integration **21 suites, 202 tests**, all passed. New `feedStorePostsMigration.test.js` (13 tests), skip-rule unit tests (5).
+- **Recorded:** FI-298–FI-300 (Feed, for PR 2), FI-301 (fixed here), FI-302 (slow local start, not the #142 deploy failure, founder 2026-12-21), FI-303 (a skipped file still logs "completed", Low), FI-073 updated (the DB-verify log line appears on healthy Render starts too).
+- **Next:** founder second review, then steps A–E; PR 2 (Feed backend) only after step E passes.
+
 ## 2026-12-20 — Delivery code: wrong codes are counted, the order is checked first, and completion is one transaction (`fix/delivery-code-attempts`, FI-292, FI-294, FI-295)
 - **Why (FI-292, High, money gate):** the delivery code is the only way a driver completes an order (cash and card) and releases the payout. Wrong codes were never counted (`verifyOtp` added 1, then threw, and the rollback erased it), so the only brake on guessing was 3 per minute per IP. The code was checked before the order, so another driver could use up someone else's code (and, once counted, lock it). Founder question 1: the right code and the cash steps (paid + commission) committed first and the completion ran after; if it failed, a cash order was left paid and never completed, and the driver couldn't retry (send-code refuses a paid cash order; the code was gone). A card order needed the customer to read a new code.
 - **Changed (backend only; founder decisions A–D, 2026-12-20):**
