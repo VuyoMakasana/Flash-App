@@ -24,6 +24,7 @@ const {
   readChecksums,
   listMigrations,
   loadMigration,
+  applyMigrationFile,
 } = require('../../src/db/migrationFile');
 
 const REPO = path.resolve(__dirname, '..', '..', '..');
@@ -185,6 +186,82 @@ describe('bindFileSha: what migrate.js sends equals what psql -v file_sha=... se
   });
 
   function migrations() { return listMigrations(); }
+});
+
+// Founder decision 9 (2026-12-20, v50): migrate.js no longer re-runs a file
+// the ledger already records with the same sha256 (v44's "exactly 8 rows"
+// check broke every re-run once v50 added switch rows). The real-database
+// proof is in tests/integration/feedStorePostsMigration.test.js.
+describe('applyMigrationFile: the skip rule', () => {
+  // A fake pg client: answers "does the ledger table exist?" with
+  // `ledgerExists`, the ledger lookup with `recorded`, and records every
+  // statement it is sent.
+  function fakeClient(recorded, { ledgerExists = true } = {}) {
+    const sent = [];
+    return {
+      sent,
+      query: jest.fn(async (sql, params) => {
+        sent.push(String(sql).trim().split(/\s+/).slice(0, 2).join(' '));
+        if (/^SELECT to_regclass\(/.test(String(sql).trim())) return { rows: [{ present: ledgerExists }] };
+        if (/schema_migrations_ledger/.test(sql) && params) return { rows: recorded === null ? [] : [{ sha256: recorded }] };
+        return { rows: [] };
+      }),
+    };
+  }
+  const latest = () => listMigrations()[listMigrations().length - 1];
+  const first = () => listMigrations()[0];
+
+  test('no ledger row yet: runs the file in one transaction, looking the version up by its own name', async () => {
+    const m = latest();
+    const client = fakeClient(null);
+    const out = await applyMigrationFile(client, m.fileName);
+    expect(out.skipped).toBeUndefined();
+    expect(client.query.mock.calls[1][1]).toEqual([m.version]);
+    expect(client.sent.slice(2)).toEqual(['BEGIN', expect.any(String), 'COMMIT']);
+    expect(client.query.mock.calls[3][0]).toContain(`SET LOCAL flash.file_sha = '${m.sha}';`);
+  });
+
+  test('a fresh database with no ledger table: never reads the ledger, runs the file (the schema check found this)', async () => {
+    const m = first();
+    const client = fakeClient(null, { ledgerExists: false });
+    const out = await applyMigrationFile(client, m.fileName);
+    expect(out.skipped).toBeUndefined();
+    expect(client.query.mock.calls.some(([sql, params]) => params && /schema_migrations_ledger/.test(sql))).toBe(false);
+    expect(client.sent.slice(1)).toEqual(['BEGIN', expect.any(String), 'COMMIT']);
+  });
+
+  test('the ledger records the same sha256: skipped, nothing is run', async () => {
+    const m = latest();
+    const client = fakeClient(m.sha);
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const out = await applyMigrationFile(client, m.fileName);
+    expect(out).toEqual(expect.objectContaining({ fileName: m.fileName, sha: m.sha, skipped: true }));
+    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.sent).not.toContain('BEGIN');
+    console.log.mockRestore();
+  });
+
+  test('the ledger records a different sha256: refused before anything runs', async () => {
+    const m = latest();
+    const client = fakeClient('e'.repeat(64));
+    await expect(applyMigrationFile(client, m.fileName))
+      .rejects.toThrow(new RegExp(`ledger records a different sha256 for ${m.version}`));
+    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.sent).not.toContain('BEGIN');
+  });
+
+  test('a failing file is rolled back and the error is passed on', async () => {
+    const m = latest();
+    const client = fakeClient(null);
+    client.query.mockImplementation(async (sql, params) => {
+      if (/^SELECT to_regclass\(/.test(String(sql).trim())) return { rows: [{ present: true }] };
+      if (params) return { rows: [] };
+      if (String(sql).startsWith('SET LOCAL') || String(sql).includes('flash.file_sha')) throw new Error('boom');
+      return { rows: [] };
+    });
+    await expect(applyMigrationFile(client, m.fileName)).rejects.toThrow('boom');
+    expect(client.query.mock.calls.map((c) => String(c[0]).trim().split(/\s+/)[0])).toEqual(['SELECT', 'SELECT', 'BEGIN', expect.any(String), 'ROLLBACK']);
+  });
 });
 
 describe('founder scripts: Windows PowerShell 5.1 and container safety', () => {

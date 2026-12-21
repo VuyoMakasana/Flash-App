@@ -29,6 +29,13 @@ const d = hasDb ? describe : describe.skip;
 const MIGRATIONS = path.join(__dirname, '..', '..', 'src', 'db', 'migrations');
 const V49 = 'v49_product_coming_soon.sql';
 const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v49_product_coming_soon.rollback.sql');
+// Migrations after v49. v49's rollback refuses while any of them is recorded
+// (the same mechanism as returnsPolicy.test.js), so they are rolled back
+// first and applied again after v49. A new migration adds one line here.
+const LATER = [
+  { version: 'v50', file: 'v50_feed_store_posts.sql' },
+];
+const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
 d('v49 flash_inventory.coming_soon (local Postgres)', () => {
   let pool;
@@ -48,16 +55,23 @@ d('v49 flash_inventory.coming_soon (local Postgres)', () => {
   async function applyV49() {
     const client = await pool.connect();
     try {
-      return await applyMigrationFile(client, V49);
+      const m = await applyMigrationFile(client, V49);
+      for (const later of LATER) await applyMigrationFile(client, later.file);
+      return m;
     } finally {
       client.release();
     }
   }
-  // Exactly as D-Apply.ps1 -Rollback runs it: the whole file in one transaction.
+  // Exactly as D-Apply.ps1 -Rollback runs it: the whole file in one
+  // transaction (later migrations' rollbacks first, newest first).
   async function rollbackV49() {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      for (const later of [...LATER].reverse()) {
+        const recorded = await client.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]);
+        if (recorded.rows.length) await client.query(fs.readFileSync(rollbackFile(later.file), 'utf8'));
+      }
       await client.query(fs.readFileSync(ROLLBACK, 'utf8'));
       await client.query('COMMIT');
     } catch (err) {
@@ -95,6 +109,14 @@ d('v49 flash_inventory.coming_soon (local Postgres)', () => {
     if (!pool) return;
     // Never leave the shared test database without v49.
     if (!(await column().catch(() => true))) await applyV49().catch(() => {});
+    // ...and any later migration a failure left rolled back.
+    for (const later of LATER) {
+      const recorded = await pool.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]).catch(() => ({ rows: [1] }));
+      if (!recorded.rows.length) {
+        const client = await pool.connect();
+        try { await applyMigrationFile(client, later.file); } catch (_) { /* reported by the failing test */ } finally { client.release(); }
+      }
+    }
     await pool.query('DELETE FROM flash_inventory WHERE product_name LIKE $1', [`${tag}%`]).catch(() => {});
     await pool.query('DELETE FROM stores WHERE name = $1', [tag]).catch(() => {});
   });

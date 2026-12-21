@@ -1224,8 +1224,6 @@ async function migrate() {
     client48.release();
   }
 
-  // pool.end() moved from v48's finally to here when v49 was added — it must
-  // stay on whichever migration runs last, or the process would not drain.
   const client49 = await pool.connect();
   try {
     await migrateV49(client49);
@@ -1234,6 +1232,18 @@ async function migrate() {
     throw err;
   } finally {
     client49.release();
+  }
+
+  // pool.end() moved from v49's finally to here when v50 was added — it must
+  // stay on whichever migration runs last, or the process would not drain.
+  const client50 = await pool.connect();
+  try {
+    await migrateV50(client50);
+  } catch (err) {
+    console.error('Migration v50 failed:', err.message);
+    throw err;
+  } finally {
+    client50.release();
     await pool.end();
   }
 
@@ -3161,4 +3171,9 @@ async function migrateV49(client) {
   console.log(`Flash database migration v49 completed: product_coming_soon (file sha256 ${m.sha})`);
 }
 
-module.exports = { migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV12, migrateV13, migrateV14, migrateV15, migrateV16, migrateV17, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, migrateV23, migrateV24, migrateV25, migrateV26, migrateV27, migrateV28, migrateV29, migrateV30, migrateV31, migrateV32, migrateV33, migrateV34, migrateV35, migrateV36, migrateV37, migrateV38, migrateV39, migrateV40, migrateV41, migrateV42, migrateV43, migrateV44, migrateV45, migrateV46, migrateV47, migrateV48, migrateV49 };
+async function migrateV50(client) {
+  const m = await applyMigrationFile(client, 'v50_feed_store_posts.sql');
+  console.log(`Flash database migration v50 completed: feed_store_posts (file sha256 ${m.sha})`);
+}
+
+module.exports = { migrateV7, migrateV8, migrateV9, migrateV10, migrateV11, migrateV12, migrateV13, migrateV14, migrateV15, migrateV16, migrateV17, migrateV18, migrateV19, migrateV20, migrateV21, migrateV22, migrateV23, migrateV24, migrateV25, migrateV26, migrateV27, migrateV28, migrateV29, migrateV30, migrateV31, migrateV32, migrateV33, migrateV34, migrateV35, migrateV36, migrateV37, migrateV38, migrateV39, migrateV40, migrateV41, migrateV42, migrateV43, migrateV44, migrateV45, migrateV46, migrateV47, migrateV48, migrateV49, migrateV50 };
