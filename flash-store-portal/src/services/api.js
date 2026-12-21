@@ -134,6 +134,25 @@ export const storeApi = {
     }),
   deactivateProduct: (productId) => request(`/api/store-inventory/${productId}/deactivate`, { method: 'PATCH' }),
   reactivateProduct: (productId) => request(`/api/store-inventory/${productId}/reactivate`, { method: 'PATCH' }),
+  // Feed phase 1: the store's own Feed posts (owner and store_manager only;
+  // other roles get 403). The list also says whether customers can see the
+  // Feed yet (feed_live). A post is created with its first photo (FormData:
+  // image, caption, product_ids as a JSON list); more photos are added one at
+  // a time. updateFeedPost sends only the keys that changed. updateFeedPhotos
+  // sends the full new order (leaving one out removes it) plus the order this
+  // page loaded, so a change made in another tab is refused (409), not lost.
+  getFeedPosts: (page = 1) => request(`/api/store-feed?page=${encodeURIComponent(page)}`),
+  createFeedPost: (formData) => request('/api/store-feed', { method: 'POST', body: formData }),
+  updateFeedPost: (postId, fields) =>
+    request(`/api/store-feed/${postId}`, { method: 'PATCH', body: JSON.stringify(fields) }),
+  addFeedPhoto: (postId, formData) =>
+    request(`/api/store-feed/${postId}/photos`, { method: 'POST', body: formData }),
+  updateFeedPhotos: (postId, imageUrls, expectedImageUrls) =>
+    request(`/api/store-feed/${postId}/photos`, {
+      method: 'PATCH',
+      body: JSON.stringify({ image_urls: imageUrls, expected_image_urls: expectedImageUrls }),
+    }),
+  deleteFeedPost: (postId) => request(`/api/store-feed/${postId}`, { method: 'DELETE' }),
   getStaff: () => request('/api/store-staff'),
   createStaff: (data) => request('/api/store-staff', { method: 'POST', body: JSON.stringify(data) }),
   deactivateStaff: (staffId) => request(`/api/store-staff/${staffId}/deactivate`, { method: 'PATCH' }),

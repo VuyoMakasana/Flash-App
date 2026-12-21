@@ -346,3 +346,46 @@ describe('request() — STORE_SUSPENDED session teardown', () => {
     }
   });
 });
+
+describe('storeApi Feed (Feed phase 1)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  const ok = (body = {}) => vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => body });
+
+  test('the list asks for a page', async () => {
+    const fetchMock = ok({ posts: [], feed_live: false });
+    await storeApi.getFeedPosts(2);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:3000/api/store-feed?page=2');
+  });
+
+  test('a new post and a new photo go as multipart, without a manual Content-Type', async () => {
+    const fetchMock = ok({ post: { id: 'post-1' } });
+    const fd = new FormData();
+    await storeApi.createFeedPost(fd);
+    await storeApi.addFeedPhoto('post-1', fd);
+    const [[url1, opt1], [url2, opt2]] = fetchMock.mock.calls;
+    expect(url1).toBe('http://localhost:3000/api/store-feed');
+    expect(opt1.method).toBe('POST');
+    expect(opt1.body).toBe(fd);
+    expect(opt1.headers['Content-Type']).toBeUndefined();
+    expect(url2).toBe('http://localhost:3000/api/store-feed/post-1/photos');
+    expect(opt2.headers['Content-Type']).toBeUndefined();
+  });
+
+  test('an edit sends only the given fields; photos send the new order and the loaded one', async () => {
+    const fetchMock = ok({ post: {} });
+    await storeApi.updateFeedPost('post-1', { caption: 'Hi' });
+    await storeApi.updateFeedPhotos('post-1', ['b', 'a'], ['a', 'b']);
+    await storeApi.deleteFeedPost('post-1');
+    const [[u1, o1], [u2, o2], [u3, o3]] = fetchMock.mock.calls;
+    expect([u1, o1.method, JSON.parse(o1.body)]).toEqual(['http://localhost:3000/api/store-feed/post-1', 'PATCH', { caption: 'Hi' }]);
+    expect([u2, o2.method, JSON.parse(o2.body)]).toEqual([
+      'http://localhost:3000/api/store-feed/post-1/photos', 'PATCH',
+      { image_urls: ['b', 'a'], expected_image_urls: ['a', 'b'] },
+    ]);
+    expect([u3, o3.method]).toEqual(['http://localhost:3000/api/store-feed/post-1', 'DELETE']);
+  });
+});

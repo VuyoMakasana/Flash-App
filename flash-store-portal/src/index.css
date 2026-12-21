@@ -367,3 +367,20 @@ button:disabled { opacity: 0.6; cursor: not-allowed; }
   .onboard-card h1 { font-size: 26px; }
   .onboard-progress li { font-size: 12px; }
 }
+
+/* Feed phase 1: the store's Feed page (FeedPage.jsx). */
+.feed-banner { background: #fff8f0; border: 1px solid #f0c36d; border-radius: 6px; padding: 10px 14px; margin-bottom: 16px; font-size: 14px; }
+.feed-banner-live { background: #eefaf1; border-color: #8fd19e; }
+.feed-post { flex-wrap: wrap; }
+.feed-post-caption { white-space: pre-wrap; overflow-wrap: anywhere; }
+.feed-post-meta { font-size: 12px; color: #7f8c8d; }
+.feed-post-products { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 4px 0 0; }
+.feed-product-chip { display: flex; align-items: center; gap: 6px; background: #f4f4f4; border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+.feed-chip-note { font-size: 11px; color: #c0392b; }
+.feed-removed-badge { align-self: flex-start; background: #c0392b; color: #fff; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600; }
+.feed-removed-note { font-size: 12px; color: #c0392b; margin: 4px 0 0; }
+.feed-post-form { flex-basis: 100%; }
+.feed-caption-field, .feed-product-picker { grid-column: 1 / -1; }
+.feed-product-picker { border: 1px solid #ddd; border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.feed-product-picker legend { font-size: 13px; padding: 0 4px; }
+.feed-product-option { flex-direction: row !important; align-items: center; gap: 8px !important; font-size: 13px; }

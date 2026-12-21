@@ -4,6 +4,29 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-21 — Feed phase 1, PR 4: the store portal's Feed page (`feat/feed-portal`)
+- **Founder answers on PR 3 (#145, merged 2026-12-21):**
+  - "Remove and resolve" also removing posts: keep it;
+  - **Restore:** "Restore post" and "Restore comment" (reason required, audit-log row in the same transaction, only offered on removed items) as their own small PR, **after PR 4 and before the Feed switch is ever turned on**;
+  - FI-307 stays Medium, fixed as its own small PR right after the Feed work;
+  - FI-308 fine as recorded.
+- **Why:** step 4 of the approved Feed phase 1 plan. **The `feed` switch stays off.**
+- **Changed (store portal only; no backend change, no migration, no Render setting):**
+  - **New `pages/FeedPage.jsx` at `/feed`**, linked for owner and store_manager only (`utils/roleNav.js`, decision 1; the backend already refuses other roles).
+  - **Banner:** "The Feed isn't live yet…" while the switch is off, "The Feed is live…" once it is on (`feed_live` from the list).
+  - **List:** newest first, "Load more"; each post shows its cover, caption, date, photo/like/comment counts and tagged products (coming soon labelled; a product deactivated since tagging is marked "customers don't see it").
+  - **A post Flash removed** says "Removed by Flash" and offers only Delete.
+  - **New post:** 1 to 5 photos (the first is sent with the post, the rest added after; a failed extra photo keeps the post and says so), caption (500 characters, counter), up to 6 of the store's active products. Photos, size, type and the product limit are checked before anything is uploaded.
+  - **Edit:** caption and products; only what changed is sent. A tagged product that was deactivated is listed so it can be unticked.
+  - **Photos:** add, reorder, remove (not the last one); every change sends the whole new order plus the order the page loaded, so a change from another tab is refused (409) and the page reloads.
+  - **Delete:** asks first.
+  - `services/api.js` gains the six `/api/store-feed` wrappers; `index.css` gains the Feed styles.
+- **Tests (vitest):** new `pages/FeedPage.test.jsx` (35: banner both ways, list, removed post, empty and no-access states, Load more, new post and its photo/product limits, refused caption, partial photo failure, edit sends only changes, deactivated product, 409s, photos, delete, nav by role); `services/api.test.js` +3 (paths, methods, multipart without a manual Content-Type).
+- **Verified locally:** the whole portal suite **10 files, 142 tests** passed; `vite build` passed. **Against the real backend** (local Docker DB, a throwaway store, no storage, payment or email keys): owner login and CORS for the portal origin; the list shape the page reads (`posts`, `hasMore`, `feed_live`, photos, products with `is_active` / `coming_soon`); edit; the approved "links" wording; photo reorder; 409 for a stale photo order and for a removed post; a removed post deleted; a create failing cleanly when storage isn't configured (nothing written). 18/18 checks passed; the seeded rows were deleted afterwards.
+  - **Not checked:** how the page looks in a browser (the Chrome extension wasn't connected), and a real photo upload (needs Cloudinary, which I don't call locally).
+- **Founder to-do after merge:** deploy the portal. Stores can then prepare posts; customers still see nothing until the switch is on.
+- **Next:** founder review. Then PR 5 (customer app), the Restore PR, then FI-307.
+
 ## 2026-12-21 — Feed phase 1, PR 3: admin moderation for the Feed (`feat/feed-admin`)
 - **Founder answers on PR 2 (#144, merged 2026-12-21):**
   - the v50 ledger sha is `73a3d32b912089dda4d225600cc54d392a99d907b7a31c6eaa11a5cb70707e43` (the shortened form given earlier was a typo); it is now written in full here and in `PROD_MIGRATIONS.md`;
