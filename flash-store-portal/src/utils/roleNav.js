@@ -32,15 +32,19 @@
 // 'Payout Details' } entry to owner below. See
 // docs/audits/PHASE2A_PAYOUT_DESTINATION_RECORD.md.
 export const ROLE_NAV = {
+  // Feed phase 1, decision 1: owner and store_manager post to the Feed
+  // (/api/store-feed refuses every other role with 403).
   owner: [
     { path: '/orders', label: 'Orders' },
     { path: '/inventory', label: 'Inventory' },
+    { path: '/feed', label: 'Feed' },
     { path: '/analytics', label: 'Analytics' },
     { path: '/settings', label: 'Settings' },
   ],
   store_manager: [
     { path: '/orders', label: 'Orders' },
     { path: '/inventory', label: 'Inventory' },
+    { path: '/feed', label: 'Feed' },
     { path: '/analytics', label: 'Analytics' },
   ],
   inventory_staff: [
