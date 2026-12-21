@@ -3,7 +3,8 @@ import { ApiClient, useNotice } from 'adminjs';
 import { Box, H3, Text, TextArea, Label, Button } from '@adminjs/design-system';
 
 // Feed phase 1, PR 3: the form behind "Remove post", "Remove comment",
-// "Resolve" and "Remove and resolve" (adminFeedModeration.js). Removing needs
+// "Resolve" and "Remove and resolve" (adminFeedModeration.js), and since the
+// Restore PR "Restore post" and "Restore comment". Removing and restoring need
 // a reason (kept in admin_actions); resolving needs an outcome, notes are
 // optional. The handler checks all of it again.
 
@@ -24,6 +25,18 @@ const TEXT = {
     title: 'Remove this comment',
     help: 'Customers stop seeing it at once and the post\'s comment count drops. The comment is kept as evidence.',
     button: 'Remove comment',
+  },
+  restorePost: {
+    title: 'Restore this post',
+    help: 'Undoes "Remove post": customers see it again (if the store is live and has not deleted it), and the store can edit it again. Reports about it stay as they were resolved.',
+    button: 'Restore post',
+    variant: 'primary',
+  },
+  restoreComment: {
+    title: 'Restore this comment',
+    help: 'Undoes "Remove comment": customers see it again and the post\'s comment count goes back up. Reports about it stay as they were resolved.',
+    button: 'Restore comment',
+    variant: 'primary',
   },
   removeAndResolve: {
     title: 'Remove and resolve',
@@ -99,7 +112,7 @@ const FeedModeration = (props) => {
             {o.label} ({o.help})
           </Button>
         )) : (
-          <Button type="button" variant="danger" disabled={busy || !reason.trim()} onClick={() => submit()}>
+          <Button type="button" variant={text.variant || 'danger'} disabled={busy || !reason.trim()} onClick={() => submit()}>
             {busy ? 'Saving…' : text.button}
           </Button>
         )}

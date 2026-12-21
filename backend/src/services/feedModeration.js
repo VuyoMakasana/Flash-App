@@ -10,11 +10,17 @@
 //   resolveReport      record what an admin decided about a report.
 //   removeAndResolve   remove what a report is about (its comment, or its post
 //                      for a post report) and resolve the report as actioned.
+//   restorePost        undo a removal: customers see the post again (if the
+//                      store hasn't deleted it), and the store can edit it.
+//   restoreComment     undo a removal by Flash. A comment its author deleted
+//                      is never brought back.
 //
+// Restoring leaves any reports as they were (their resolution is history).
 // A report never removes anything by itself: a person decides (the same rule
 // as chat_reports and SOS alerts). Each action and its admin_actions row
 // commit together in one transaction, as the kill switches do, so there is
-// never a removal without its audit row. A reason is required to remove.
+// never a removal without its audit row. A reason is required to remove and
+// to restore.
 
 const pool = require('../config/database');
 
@@ -104,6 +110,47 @@ async function resolveIn(client, reportId, adminId, status, notes) {
   return updated.rows[0] || null;
 }
 
+async function restorePostIn(client, postId, adminId, reason) {
+  const post = await client.query(
+    'SELECT id, removed_by_admin, is_active FROM feed_posts WHERE id = $1 FOR UPDATE',
+    [postId],
+  );
+  if (!post.rows.length) return { outcome: 'not_found' };
+  if (!post.rows[0].removed_by_admin) return { outcome: 'not_removed' };
+  await client.query(
+    'UPDATE feed_posts SET removed_by_admin = false, updated_at = NOW() WHERE id = $1',
+    [postId],
+  );
+  // The store may have deleted its post since: it stays deleted.
+  const storeDeleted = post.rows[0].is_active === false;
+  await audit(client, adminId, 'feed_post_restore', 'feed_posts', postId, { reason, store_deleted: storeDeleted });
+  return { outcome: 'restored', storeDeleted };
+}
+
+async function restoreCommentIn(client, commentId, adminId, reason) {
+  const found = await client.query('SELECT post_id FROM feed_comments WHERE id = $1', [commentId]);
+  if (!found.rows.length) return { outcome: 'not_found' };
+  const postId = found.rows[0].post_id;
+  // The post row first, the same order as removing and adding a comment.
+  await client.query('SELECT id FROM feed_posts WHERE id = $1 FOR UPDATE', [postId]);
+  // Only what Flash removed: a comment its author deleted stays deleted.
+  const restored = await client.query(
+    `UPDATE feed_comments SET deleted_at = NULL, deleted_by = NULL
+      WHERE id = $1 AND deleted_by = 'admin'
+      RETURNING id`,
+    [commentId],
+  );
+  if (!restored.rows.length) return { outcome: 'not_removed' };
+  await client.query(
+    `UPDATE feed_posts SET comments_count =
+       (SELECT count(*) FROM feed_comments WHERE post_id = $1 AND deleted_at IS NULL)
+      WHERE id = $1`,
+    [postId],
+  );
+  await audit(client, adminId, 'feed_comment_restore', 'feed_comments', commentId, { reason, post_id: postId });
+  return { outcome: 'restored' };
+}
+
 // ── the admin actions ───────────────────────────────────────────────────────
 
 async function removePost(postId, adminId, rawReason) {
@@ -163,6 +210,20 @@ async function removeAndResolve(reportId, adminId, rawReason) {
   });
 }
 
+// Founder, 2026-12-21: Restore post / Restore comment, reason required,
+// audit row in the same transaction, only on what Flash removed.
+async function restorePost(postId, adminId, rawReason) {
+  const reason = checkReason(rawReason, { required: true });
+  if (reason.error) return { outcome: 'invalid', error: reason.error };
+  return inTransaction((client) => restorePostIn(client, postId, adminId, reason.text));
+}
+
+async function restoreComment(commentId, adminId, rawReason) {
+  const reason = checkReason(rawReason, { required: true });
+  if (reason.error) return { outcome: 'invalid', error: reason.error };
+  return inTransaction((client) => restoreCommentIn(client, commentId, adminId, reason.text));
+}
+
 module.exports = {
   REASON_MAX,
   RESOLVE_STATUSES,
@@ -170,4 +231,6 @@ module.exports = {
   removeComment,
   resolveReport,
   removeAndResolve,
+  restorePost,
+  restoreComment,
 };

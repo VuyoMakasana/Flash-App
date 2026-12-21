@@ -14,6 +14,10 @@
  *   - What a report's page shows: the reported item, its content, whether it
  *     is still visible, and the reporter's name (no phone or email).
  *   - Every action is in admin_actions; a missing reason writes nothing.
+ *   - Restore PR: restoring a post Flash removed shows it to customers again
+ *     (unless the store deleted it); restoring a comment Flash removed brings
+ *     it back and recounts; a comment its author deleted is never restored;
+ *     both audited with the reason; reports stay as they were resolved.
  * Every row is tagged and deleted in afterAll. Skipped without DATABASE_URL.
  */
 const crypto = require('crypto');
@@ -167,6 +171,69 @@ d('Feed moderation (real database)', () => {
     expect(await visibleToCustomers(postId)).toBe(false);
     expect(await feedModeration.removeAndResolve(second, ids.admin, 'Same scam')).toMatchObject({ outcome: 'resolved', target: 'post', alreadyRemoved: true });
     expect((await audits(postId)).filter((a) => a.action_type === 'feed_post_remove')).toHaveLength(1);
+  });
+
+  test('restore post: customers see it again, audited with the reason; only once', async () => {
+    const postId = await storePost('restore');
+    await feedModeration.removePost(postId, ids.admin, 'Looked like spam');
+    expect(await visibleToCustomers(postId)).toBe(false);
+
+    expect((await feedModeration.restorePost(postId, ids.admin, '   ')).outcome).toBe('invalid');
+    expect((await row('SELECT removed_by_admin FROM feed_posts WHERE id = $1', [postId])).removed_by_admin).toBe(true);
+
+    expect(await feedModeration.restorePost(postId, ids.admin, ' Checked again, it is fine ')).toEqual({ outcome: 'restored', storeDeleted: false });
+    expect(await visibleToCustomers(postId)).toBe(true);
+    expect(await audits(postId)).toEqual([
+      { action_type: 'feed_post_remove', metadata: { reason: 'Looked like spam' } },
+      { action_type: 'feed_post_restore', metadata: { reason: 'Checked again, it is fine', store_deleted: false } },
+    ]);
+
+    expect(await feedModeration.restorePost(postId, ids.admin, 'again')).toEqual({ outcome: 'not_removed' });
+    expect(await feedModeration.restorePost(crypto.randomUUID(), ids.admin, 'x')).toEqual({ outcome: 'not_found' });
+    expect(await audits(postId)).toHaveLength(2);
+  });
+
+  test('restore post the store deleted meanwhile: restored, but customers still do not see it', async () => {
+    const postId = await storePost('restore deleted');
+    await feedModeration.removePost(postId, ids.admin, 'Spam');
+    await pool.query('UPDATE feed_posts SET is_active = false WHERE id = $1', [postId]);
+
+    expect(await feedModeration.restorePost(postId, ids.admin, 'Mistake')).toEqual({ outcome: 'restored', storeDeleted: true });
+    expect(await row('SELECT removed_by_admin, is_active FROM feed_posts WHERE id = $1', [postId])).toEqual({ removed_by_admin: false, is_active: false });
+    expect(await visibleToCustomers(postId)).toBe(false);
+  });
+
+  test('restore comment: back for customers, count recounted, audited; the report stays resolved', async () => {
+    const postId = await storePost('restore comment');
+    const keep = await comment(postId, ids.sipho, 'Nice');
+    const c = await comment(postId, ids.thandi, 'Strong words, but fair');
+    const reportId = await report(postId, c, ids.sipho, 'offensive');
+    await feedModeration.removeAndResolve(reportId, ids.admin, 'Offensive');
+    expect((await row('SELECT comments_count FROM feed_posts WHERE id = $1', [postId])).comments_count).toBe(1);
+
+    expect(await feedModeration.restoreComment(c, ids.admin, 'Not offensive after all')).toEqual({ outcome: 'restored' });
+    expect(await row('SELECT deleted_at, deleted_by FROM feed_comments WHERE id = $1', [c])).toEqual({ deleted_at: null, deleted_by: null });
+    expect((await row('SELECT comments_count FROM feed_posts WHERE id = $1', [postId])).comments_count).toBe(2);
+    expect((await Feed.getComments(postId, ids.sipho)).map((x) => x.id).sort()).toEqual([keep, c].sort());
+    expect((await audits(c)).map((a) => a.action_type)).toEqual(['feed_comment_remove', 'feed_comment_restore']);
+    expect((await audits(c))[1].metadata).toEqual({ reason: 'Not offensive after all', post_id: postId });
+    expect((await row('SELECT status FROM feed_reports WHERE id = $1', [reportId])).status).toBe('actioned');
+
+    expect(await feedModeration.restoreComment(c, ids.admin, 'again')).toEqual({ outcome: 'not_removed' });
+    expect(await feedModeration.restoreComment(crypto.randomUUID(), ids.admin, 'x')).toEqual({ outcome: 'not_found' });
+  });
+
+  test('a comment its author deleted is never restored, and nothing is written', async () => {
+    const postId = await storePost('author deleted');
+    const c = await comment(postId, ids.thandi, 'I take this back');
+    await pool.query(`UPDATE feed_comments SET deleted_at = NOW(), deleted_by = 'author' WHERE id = $1`, [c]);
+    await pool.query('UPDATE feed_posts SET comments_count = 0 WHERE id = $1', [postId]);
+
+    expect(await feedModeration.restoreComment(c, ids.admin, 'Bring it back')).toEqual({ outcome: 'not_removed' });
+    const after = await row('SELECT deleted_by, deleted_at IS NOT NULL AS deleted FROM feed_comments WHERE id = $1', [c]);
+    expect(after).toEqual({ deleted_by: 'author', deleted: true });
+    expect((await row('SELECT comments_count FROM feed_posts WHERE id = $1', [postId])).comments_count).toBe(0);
+    expect(await audits(c)).toEqual([]);
   });
 
   test('what the pages show: the reported item, whether it is visible, names only', async () => {
