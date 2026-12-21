@@ -9,9 +9,16 @@ export const GALLERY_HEIGHT = 380;
  * Plain FlatList paging (no library). Photos are shown whole ("contain") on
  * white, so a product shot is never cropped. Each photo has its own loading
  * placeholder until it has loaded (or failed).
+ *
+ * Feed phase 1: the Feed reuses it for a post's photos, inside a card, so the
+ * size, the fit and the test ids can be given. The defaults are the product
+ * page's (full width, GALLERY_HEIGHT, "contain", "product-…" ids).
  */
-export default function ProductGallery({ images }) {
-  const { width } = useWindowDimensions();
+export default function ProductGallery({
+  images, width: givenWidth, height = GALLERY_HEIGHT, resizeMode = 'contain', testIDPrefix = 'product',
+}) {
+  const { width: windowWidth } = useWindowDimensions();
+  const width = givenWidth || windowWidth;
   const [index, setIndex] = useState(0);
   const [loaded, setLoaded] = useState({});
 
@@ -21,26 +28,26 @@ export default function ProductGallery({ images }) {
   }, [width]);
 
   const renderItem = useCallback(({ item, index: i }) => (
-    <View style={{ width, height: GALLERY_HEIGHT }}>
+    <View style={{ width, height }}>
       <Image
         source={{ uri: item }}
-        style={[styles.img, { width }]}
-        resizeMode="contain"
+        style={[styles.img, { width, height }]}
+        resizeMode={resizeMode}
         onLoadEnd={() => setLoaded((prev) => ({ ...prev, [i]: true }))}
-        testID={i === 0 ? 'product-image' : `product-image-${i}`}
+        testID={i === 0 ? `${testIDPrefix}-image` : `${testIDPrefix}-image-${i}`}
         accessibilityLabel={`Photo ${i + 1} of ${images.length}`}
       />
       {!loaded[i] && (
         <Skeleton
           width="100%"
-          height={GALLERY_HEIGHT}
+          height={height}
           radius={0}
           style={styles.skeleton}
-          testID={i === 0 ? 'product-image-skeleton' : `product-image-skeleton-${i}`}
+          testID={i === 0 ? `${testIDPrefix}-image-skeleton` : `${testIDPrefix}-image-skeleton-${i}`}
         />
       )}
     </View>
-  ), [width, loaded, images.length]);
+  ), [width, height, resizeMode, testIDPrefix, loaded, images.length]);
 
   return (
     <View style={styles.wrap}>
@@ -54,10 +61,10 @@ export default function ProductGallery({ images }) {
         onMomentumScrollEnd={onMomentumScrollEnd}
         getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
         scrollEnabled={images.length > 1}
-        testID="product-gallery"
+        testID={`${testIDPrefix}-gallery`}
       />
       {images.length > 1 && (
-        <View style={styles.dots} testID="product-gallery-dots" accessibilityLabel={`Photo ${index + 1} of ${images.length}`}>
+        <View style={styles.dots} testID={`${testIDPrefix}-gallery-dots`} accessibilityLabel={`Photo ${index + 1} of ${images.length}`}>
           {images.map((uri, i) => (
             <View
               key={`${i}-${uri}`}
@@ -73,7 +80,7 @@ export default function ProductGallery({ images }) {
 
 const styles = StyleSheet.create({
   wrap: { backgroundColor: '#fff' },
-  img: { height: GALLERY_HEIGHT, backgroundColor: '#fff' },
+  img: { backgroundColor: '#fff' },
   skeleton: { position: 'absolute', top: 0, left: 0 },
   dots: { flexDirection: 'row', justifyContent: 'center', gap: 6, paddingVertical: 10, backgroundColor: '#fff' },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#d1d5db' },

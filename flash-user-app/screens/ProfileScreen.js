@@ -120,6 +120,8 @@ export default function ProfileScreen() {
       <View style={styles.card}>
         {[
           { icon: 'receipt-outline',         label: 'Order History',   onPress: () => navigation.navigate('Orders') },
+          // Feed phase 1, decision 7: undo a block made from a Feed comment.
+          { icon: 'ban-outline',             label: 'Blocked accounts', onPress: () => navigation.navigate('BlockedAccounts') },
             // ADDED: Privacy Policy link — POPIA legally requires this to be accessible in-app
           // Opens the real, live Privacy Policy directly rather than the
           // stale hardcoded text PrivacyPolicyScreen.js used to show.

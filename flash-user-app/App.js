@@ -87,6 +87,7 @@ import TermsAndConditionsScreen from './screens/TermsAndConditionsScreen';
 import SavedCardsScreen         from './screens/SavedCardsScreen';
 import SizingScreen             from './screens/SizingScreen';
 import FeedScreen               from './screens/FeedScreen';
+import BlockedAccountsScreen    from './screens/BlockedAccountsScreen';
 import ChatScreen               from './screens/ChatScreen';
 import TrustedDriversScreen     from './screens/TrustedDriversScreen';
 import PrivacyPolicyScreen      from './screens/PrivacyPolicyScreen';
@@ -178,6 +179,8 @@ function ProfileStack() {
       <Stack.Screen name="StoreCredits"   component={StoreCreditsScreen}   options={{ title: 'Store Credits', ...headerStyles }} />
       <Stack.Screen name="Premium"        component={PremiumScreen}        options={{ title: 'Flash Premium', ...headerStyles }} />
       <Stack.Screen name="PrivacyPolicy"  component={PrivacyPolicyScreen}  options={{ title: 'Privacy Policy', ...headerStyles }} />
+      {/* Feed phase 1, decision 7: people blocked from a Feed comment, with Unblock. */}
+      <Stack.Screen name="BlockedAccounts" component={BlockedAccountsScreen} options={{ title: 'Blocked accounts' }} />
       {/* H8 FIX: Settings (with the only Delete Account entry point),
           Address, and Notifications were all fully built but never
           registered anywhere in the app. Each renders its own header
