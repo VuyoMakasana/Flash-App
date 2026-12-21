@@ -4,8 +4,35 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-21 — Feed phase 1, PR 3: admin moderation for the Feed (`feat/feed-admin`)
+- **Founder answers on PR 2 (#144, merged 2026-12-21):**
+  - the v50 ledger sha is `73a3d32b912089dda4d225600cc54d392a99d907b7a31c6eaa11a5cb70707e43` (the shortened form given earlier was a typo); it is now written in full here and in `PROD_MIGRATIONS.md`;
+  - the Feed wording and the report reasons (spam, offensive, harassment, scam, other) are approved;
+  - no per-store post cap for now (FI-305 stays recorded);
+  - the founder extends `feedBlockedWords.js` later, and the draft stays;
+  - preview testers wait until the app and portal screens exist.
+- **Why:** step 3 of the approved Feed phase 1 plan. **The `feed` switch stays off.**
+- **Changed (backend and admin panel only; no migration, no Render setting):**
+  - **New menu group "Feed moderation"** (`src/adminFeedModeration.js`), with three read-only screens, newest first:
+    - **Feed reports:** what was reported and its text, whether it is still visible, the reason, the status, the reporter's name. Actions: **Resolve** (reviewed / actioned / dismissed, notes optional) and **Remove and resolve** (reason required).
+    - **Feed posts:** author, caption, status, counts, photo links. Action: **Remove post** (reason required).
+    - **Feed comments:** author, text, status. Action: **Remove comment** (reason required).
+  - **`services/feedModeration.js`:** each action and its `admin_actions` row commit in one transaction, with the post or report row locked. A removed post gets `removed_by_admin`, and a removed comment is soft-deleted (`deleted_by = 'admin'`, comment count recounted). Nothing is deleted. Only one admin can resolve a report.
+  - **"Remove and resolve"** also handles post reports by removing the post (the plan said "Remove comment and resolve"); this is flagged in the PR for the founder.
+  - **One form component** (`adminComponents/FeedModeration.jsx`) for the four actions.
+  - Pages show names only, never phone numbers or emails.
+  - `adminResourceDefaults.js` (sort by `created_at`), `adminCoverage.js` (the three tables are now real resources).
+- **Tests:**
+  - New `tests/unit/adminFeedModeration.test.js`: registered, sorted and read-only; who sees which action; a missing or too-long reason writes nothing; outcome messages.
+  - New `tests/integration/feedModeration.test.js` (7): remove post (hidden from the Feed, audited, repeat and missing handled); remove comment (recount, audit); two admins resolving at once (exactly one wins); remove and resolve for comment and post reports; names only on the pages.
+- **Verified locally (Docker test DB only, nothing against production):** unit **110 suites, 2,049 tests** passed, with coverage (gate passed); integration **23 suites, 240 tests** passed; no test rows left behind.
+  - **Real admin panel (AdminJS) smoke run** on the local DB: admin login, all three lists, the right actions offered (no edit or delete), photos shown on a post page, a missing reason refused, every action succeeded, the database and 5 audit rows correct. **Not checked:** how the form looks in a browser.
+- **Recorded:** FI-307 (Medium, chat reports probably can't be resolved from the panel; found by reading the code), FI-308 (Low, a rare deadlock between a customer deleting their comment and an admin removing it). FI-305 updated with the founder's decision.
+- **Not built (not in the plan):** a Restore action, and telling the store or customer about a removal.
+- **Next:** founder review. Then PR 4 (store portal "Feed" page).
+
 ## 2026-12-21 — Feed phase 1, PR 2: the Feed backend, customer and store (`feat/feed-backend`, FI-298, FI-299, FI-300); v50 applied in production
-- **v50 applied (founder, 2026-12-21 21:34 SAST, outside the awake window).** Step D `APPLY COMMITTED`; step E PASSED (production == AFTER `a34e3f32…2d4224e0`, 84,473 bytes, 71 tables; one v50 ledger row). Security advisor 0 ERROR / 0 WARN, INFO `rls_enabled_no_policy` ×71 (+`feed_reports`, expected). Backup `flash_public_20261221_210756_pre-v50.dump`, sha256 `b9dada9e…fd96c1`. [Second review](https://github.com/VuyoMakasana/Flash-App/pull/143#issuecomment-7923511376). Recorded in `PROD_MIGRATIONS.md` (row + v50 details). **Open:** the report gives the ledger sha as `73a3d32b…4e0e43`, while the file sha ends `…70707e43`; the founder is asked to confirm the ledger value. FI-269 is fixed (the `driver_free_month` row exists).
+- **v50 applied (founder, 2026-12-21 21:34 SAST, outside the awake window).** Step D `APPLY COMMITTED`; step E PASSED (production == AFTER `a34e3f32…2d4224e0`, 84,473 bytes, 71 tables; one v50 ledger row). Security advisor 0 ERROR / 0 WARN, INFO `rls_enabled_no_policy` ×71 (+`feed_reports`, expected). Backup `flash_public_20261221_210756_pre-v50.dump`, sha256 `b9dada9e…fd96c1`. [Second review](https://github.com/VuyoMakasana/Flash-App/pull/143#issuecomment-7923511376). Recorded in `PROD_MIGRATIONS.md` (row + v50 details). Ledger sha `73a3d32b912089dda4d225600cc54d392a99d907b7a31c6eaa11a5cb70707e43` = the file sha (founder confirmed 2026-12-21; the shortened form first reported was a typo; corrected in PR 3). FI-269 is fixed (the `driver_free_month` row exists).
 - **Why:** step 2 of the approved Feed phase 1 plan (decisions 1–11, 2026-12-20). **The `feed` switch stays off**; nothing changes for customers until the founder switches it on, apart from the preview list.
 - **Changed (backend only; no migration, no Render setting):**
   - **Customer `/api/feed`.** GET answers an empty page with `feed_enabled: false` while the Feed is off for the customer. Like, comments, reports and block-author need the Feed on (`requireFeedAccess`: the switch, or `FEED_PREVIEW_USER_IDS` while it's off; `FEATURE_FEED=off` shuts out everyone). Blocked accounts (list, unblock) and deleting your own comment always work.
