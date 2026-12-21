@@ -80,7 +80,7 @@ describe('featureSwitches.isEnabled', () => {
     for (const key of KEYS) {
       expect(await sw.isEnabled(key)).toBe(!FAIL_CLOSED.has(key));
     }
-    expect([...FAIL_CLOSED].sort()).toEqual(['boosts', 'driver_payouts', 'premium']);
+    expect([...FAIL_CLOSED].sort()).toEqual(['boosts', 'driver_payouts', 'feed', 'premium']);
   });
 
   test('a key missing from the table uses the same cold-start default', async () => {
@@ -127,6 +127,7 @@ describe('featureSwitches.isEnabled', () => {
       signups: 'New sign-ups are paused right now. Please try again later.',
       premium: "This feature isn't available yet.",
       boosts: "This feature isn't available yet.",
+      feed: "This feature isn't available yet.",
     });
   });
 });

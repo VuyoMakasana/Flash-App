@@ -21,6 +21,7 @@ jest.mock('../../src/config/database', () => {
       return [
         'card_payments', 'new_orders', 'cash_orders', 'driver_payouts',
         'store_portal_writes', 'signups', 'premium', 'boosts',
+        'driver_free_month', 'feed', // rows since v50
       ].map((key) => ({ key, enabled: true }));
     }
     return [];
@@ -82,6 +83,18 @@ const GUARDED = [
   ['post', '/api/subscriptions/premium/purchase-with-card', as('user'), 'premium'],
   ['post', '/api/boost/purchase', as('admin'), 'boosts'],
   ['post', '/api/boost/promotions', as('admin'), 'boosts'],
+  // Feed phase 1 (PR 2): the customer Feed's actions, and a store's own posts.
+  ['post', `/api/feed/${ORDER}/like`, as('user'), 'feed'],
+  ['get', `/api/feed/${ORDER}/comments`, as('user'), 'feed'],
+  ['post', `/api/feed/${ORDER}/comments`, as('user'), 'feed'],
+  ['post', `/api/feed/${ORDER}/report`, as('user'), 'feed'],
+  ['post', `/api/feed/comments/${ORDER}/report`, as('user'), 'feed'],
+  ['post', `/api/feed/comments/${ORDER}/block-author`, as('user'), 'feed'],
+  ['post', '/api/store-feed', {}, 'store_portal_writes'],
+  ['patch', `/api/store-feed/${ORDER}`, {}, 'store_portal_writes'],
+  ['post', `/api/store-feed/${ORDER}/photos`, {}, 'store_portal_writes'],
+  ['patch', `/api/store-feed/${ORDER}/photos`, {}, 'store_portal_writes'],
+  ['delete', `/api/store-feed/${ORDER}`, {}, 'store_portal_writes'],
 ];
 
 // Never blocked by any switch (approved list).
@@ -100,6 +113,13 @@ const NEVER_BLOCKED = [
   ['post', '/api/auth/user/login', {}, 'user login'],
   ['post', '/api/auth/driver/login', {}, 'driver login'],
   ['post', '/api/auth/refresh', {}, 'token refresh'],
+  // Feed phase 1: the Feed list answers an empty page while off; a customer
+  // can always see and undo their blocks and delete their own comment.
+  ['get', '/api/feed', as('user'), 'Feed list'],
+  ['get', '/api/feed/blocks', as('user'), 'blocked accounts'],
+  ['delete', `/api/feed/blocks/${ORDER}`, as('user'), 'unblock'],
+  ['delete', `/api/feed/comments/${ORDER}`, as('user'), 'delete own comment'],
+  ['get', '/api/store-feed', {}, 'store Feed list'],
 ];
 
 let app;

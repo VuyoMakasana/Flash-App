@@ -6,6 +6,8 @@
  *   FI-296  customers can't create Feed posts (403, nothing is written);
  *   FI-297  GET /api/feed returns at most 20 posts per page, whatever
  *           ?limit= says, and bad paging values fall back to the defaults.
+ * Feed phase 1 (PR 2): GET /api/feed answers an empty page with
+ * feed_enabled: false while the Feed is off for this customer.
  */
 
 jest.mock('../../src/config/database');
@@ -13,8 +15,10 @@ jest.mock('../../src/models/Feed', () => ({
   getFeed: jest.fn(),
   createPost: jest.fn(),
 }));
+jest.mock('../../src/services/feedAccess', () => ({ canUseFeed: jest.fn() }));
 
 const Feed = require('../../src/models/Feed');
+const { canUseFeed } = require('../../src/services/feedAccess');
 const FeedController = require('../../src/controllers/feedController');
 
 const USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -30,6 +34,7 @@ const mockReq = (o = {}) => ({ userId: USER_ID, params: {}, body: {}, query: {},
 beforeEach(() => {
   jest.clearAllMocks();
   Feed.getFeed.mockResolvedValue({ posts: [], page: 1, hasMore: false });
+  canUseFeed.mockResolvedValue(true);
 });
 
 describe('createPost (FI-296)', () => {
@@ -100,11 +105,20 @@ describe('getFeed paging (FI-297)', () => {
     expect(Feed.getFeed).toHaveBeenCalledWith(USER_ID, 1, 20);
   });
 
-  test('returns the model result unchanged', async () => {
+  test('returns the model result, with feed_enabled: true', async () => {
     const result = { posts: [{ id: 'p1' }], page: 2, hasMore: true };
     Feed.getFeed.mockResolvedValue(result);
     const res = await callWith({ page: '2' });
-    expect(res.json).toHaveBeenCalledWith(result);
+    expect(res.json).toHaveBeenCalledWith({ ...result, feed_enabled: true });
+  });
+
+  test('while the Feed is off for this customer: an empty page, and no posts are read', async () => {
+    canUseFeed.mockResolvedValue(false);
+    const res = await callWith({ page: '2' });
+    expect(canUseFeed).toHaveBeenCalledWith(USER_ID);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ posts: [], page: 2, hasMore: false, feed_enabled: false });
+    expect(Feed.getFeed).not.toHaveBeenCalled();
   });
 
   test('a database error is a 500 with the existing message', async () => {

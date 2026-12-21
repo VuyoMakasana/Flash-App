@@ -85,6 +85,7 @@ const adminRoutes = require("./routes/adminRoutes");
 const storeAuthRoutes = require("./routes/storeAuthRoutes");
 const storeOrderRoutes = require("./routes/storeOrderRoutes");
 const storeInventoryRoutes = require("./routes/storeInventoryRoutes");
+const storeFeedRoutes = require("./routes/storeFeedRoutes");
 const storeStaffRoutes = require("./routes/storeStaffRoutes");
 const storeAnalyticsRoutes = require("./routes/storeAnalyticsRoutes");
 const storeBankingRoutes = require("./routes/storeBankingRoutes");
@@ -254,6 +255,8 @@ function createApp({ withCronJobs = false } = {}) {
   app.use("/api/store-auth", storeAuthRoutes);
   app.use("/api/store-orders", storeOrderRoutes);
   app.use("/api/store-inventory", storeInventoryRoutes);
+  // Feed phase 1 (PR 2): a store's own Feed posts. Owner and store_manager.
+  app.use("/api/store-feed", storeFeedRoutes);
   app.use("/api/store-staff", storeStaffRoutes);
   app.use("/api/store-analytics", storeAnalyticsRoutes);
   // Phase 2a — store payout destination. Owner-only; the router applies its

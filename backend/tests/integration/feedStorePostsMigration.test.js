@@ -7,10 +7,11 @@
  * production's step D):
  *   - the new columns, constraints, indexes and feed_reports table have the
  *     expected shape, and the ledger records v50 with its SHA256SUMS hash;
- *   - the switch rows are seeded (feed off, driver_free_month on), today's
- *     switch reader reads driver_free_month from its row and ignores the
- *     'feed' key it doesn't know, and a re-run never overwrites a value;
- *   - today's Feed model still creates customer posts and comments;
+ *   - the switch rows are seeded (feed off, driver_free_month on), the
+ *     switch reader reads both from their rows (feed since PR 2), and a
+ *     re-run never overwrites a value;
+ *   - the old Feed model method still creates customer posts, and posts and
+ *     comments get the new defaults;
  *   - the database refuses a post with no author or two authors, more than 5
  *     photos, an unknown store, a half-set soft delete and duplicate reports;
  *   - the SQL itself is idempotent, a wrong file_sha changes nothing;
@@ -120,6 +121,16 @@ d('v50 Feed store posts (local Postgres)', () => {
     return r.rows[0];
   }
   const removeStorePosts = () => pool.query('DELETE FROM feed_posts WHERE store_id = $1', [storeId]);
+  // A comment written straight into the table. Since Feed PR 2, Feed.addComment
+  // only comments on posts customers can see (store posts), and these schema
+  // tests need comments on old customer posts too.
+  async function addComment(postId, authorId, content) {
+    const r = await pool.query(
+      'INSERT INTO feed_comments (post_id, user_id, content) VALUES ($1, $2, $3) RETURNING *',
+      [postId, authorId, content],
+    );
+    return r.rows[0];
+  }
 
   beforeAll(async () => {
     pool = require('../../src/config/database');
@@ -180,7 +191,7 @@ d('v50 Feed store posts (local Postgres)', () => {
     expect(rls.rows[0].relrowsecurity).toBe(true);
   });
 
-  test('switch rows: feed off and driver_free_month on; the code reads driver_free_month from its row and ignores feed', async () => {
+  test('switch rows: feed off and driver_free_month on; the code reads both from their rows', async () => {
     expect(await switches()).toEqual({ feed: false, driver_free_month: true });
     const reader = () => createFeatureSwitches({ query: (sql, p) => pool.query(sql, p), env: {}, log: { warn() {} } });
 
@@ -192,12 +203,14 @@ d('v50 Feed store posts (local Postgres)', () => {
     const forcedOff = createFeatureSwitches({ query: (sql, p) => pool.query(sql, p), env: { FEATURE_DRIVER_FREE_MONTH: 'off' }, log: { warn() {} } });
     expect(await forcedOff.isEnabled('driver_free_month')).toBe(false);
 
-    // Today's code doesn't know 'feed' (PR 2 adds it): the row is ignored,
-    // the status list still works, and asking for it is refused, not guessed.
+    // Feed PR 2: the code knows 'feed' and reads it from its row (off).
     const status = await reader().getStatus();
-    expect(status.feed).toBeUndefined();
+    expect(status.feed.enabled).toBe(false);
     expect(status.card_payments.enabled).toBe(true);
-    await expect(reader().isEnabled('feed')).rejects.toThrow('Unknown feature switch: feed');
+    expect(await reader().isEnabled('feed')).toBe(false);
+    await setSwitch('feed', true);
+    expect(await reader().isEnabled('feed')).toBe(true);
+    await setSwitch('feed', false);
   });
 
   test('running the SQL again never overwrites a switch value', async () => {
@@ -209,11 +222,11 @@ d('v50 Feed store posts (local Postgres)', () => {
     await setSwitch('driver_free_month', true);
   });
 
-  test("today's Feed model still creates customer posts and comments, with the new defaults", async () => {
+  test("today's Feed model still creates customer posts; posts and comments get the new defaults", async () => {
     const post = await customerPost();
     expect(post).toEqual(expect.objectContaining({ user_id: userId, store_id: null, removed_by_admin: false }));
     expect(post.image_urls).toEqual([]);
-    const comment = await Feed.addComment(post.id, otherUserId, `${tag} nice`);
+    const comment = await addComment(post.id, otherUserId, `${tag} nice`);
     const row = (await pool.query('SELECT deleted_at, deleted_by FROM feed_comments WHERE id = $1', [comment.id])).rows[0];
     expect(row).toEqual({ deleted_at: null, deleted_by: null });
   });
@@ -243,7 +256,7 @@ d('v50 Feed store posts (local Postgres)', () => {
 
   test('comment soft delete: both fields or neither, by the author or an admin only', async () => {
     const post = await customerPost();
-    const c = await Feed.addComment(post.id, otherUserId, `${tag} to remove`);
+    const c = await addComment(post.id, otherUserId, `${tag} to remove`);
     await pool.query("UPDATE feed_comments SET deleted_at = NOW(), deleted_by = 'admin' WHERE id = $1", [c.id]);
     await expect(pool.query("UPDATE feed_comments SET deleted_by = 'author', deleted_at = NULL WHERE id = $1", [c.id]))
       .rejects.toThrow(/feed_comments_deleted_check/);
@@ -254,8 +267,8 @@ d('v50 Feed store posts (local Postgres)', () => {
 
   test('reports: one per person per post and per comment; status, reason and details are checked', async () => {
     const post = await customerPost();
-    const c1 = await Feed.addComment(post.id, otherUserId, `${tag} c1`);
-    const c2 = await Feed.addComment(post.id, otherUserId, `${tag} c2`);
+    const c1 = await addComment(post.id, otherUserId, `${tag} c1`);
+    const c2 = await addComment(post.id, otherUserId, `${tag} c2`);
     const report = (commentId, reason = 'spam', details = null) => pool.query(
       'INSERT INTO feed_reports (post_id, comment_id, reporter_id, reason, details) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [post.id, commentId, userId, reason, details],
@@ -318,7 +331,7 @@ d('v50 Feed store posts (local Postgres)', () => {
 
     // A removed comment.
     const post = await customerPost();
-    const c = await Feed.addComment(post.id, otherUserId, `${tag} gone`);
+    const c = await addComment(post.id, otherUserId, `${tag} gone`);
     await pool.query("UPDATE feed_comments SET deleted_at = NOW(), deleted_by = 'author' WHERE id = $1", [c.id]);
     await expect(rollbackV50()).rejects.toThrow(/1 removed comment\(s\) would be shown again/);
     await pool.query('DELETE FROM feed_comments WHERE id = $1', [c.id]);

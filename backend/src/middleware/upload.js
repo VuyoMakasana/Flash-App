@@ -105,6 +105,40 @@ function withReturnPhotos(req, res, next) {
   });
 }
 
+// One JPG/PNG photo per request, in the field "image", at most 10 MB, with
+// every upload problem answered as a clear 400 BAD_PHOTO. Without this, the
+// file-type refusal reached the global error handler as a plain Error and
+// became a 500 "Internal server error" in production (FI-273). multer only
+// sees the type the client claims; the controller's magic-byte check
+// (detectRealMimeType) is the real gate. Used by store inventory photos and
+// (Feed phase 1, PR 2) store Feed photos; moved here unchanged from
+// storeInventoryRoutes.js so both share one check.
+const uploadOneImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ["image/jpeg", "image/png", "image/jpg"];
+    if (allowed.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error("Only JPG and PNG images are allowed"));
+    }
+  },
+});
+const ONE_IMAGE_MESSAGES = {
+  LIMIT_FILE_SIZE: "Each photo must be 10 MB or smaller.",
+  LIMIT_FILE_COUNT: "Send one photo at a time.",
+  LIMIT_UNEXPECTED_FILE: "Send one photo at a time.",
+};
+function withOneImage(req, res, next) {
+  uploadOneImage.single("image")(req, res, (err) => {
+    if (!err) return next();
+    const message = (err instanceof multer.MulterError && ONE_IMAGE_MESSAGES[err.code])
+      || (err instanceof multer.MulterError ? "The photo could not be uploaded. Please try again." : "Only JPG and PNG images are allowed.");
+    return res.status(400).json({ error: message, code: "BAD_PHOTO" });
+  });
+}
+
 // Error handler for multer
 const handleMulterError = (err, req, res, next) => {
   if (err instanceof multer.MulterError) {
@@ -125,4 +159,5 @@ module.exports = {
   handleMulterError,
   withReturnPhotos,
   MAX_RETURN_PHOTOS,
+  withOneImage,
 };
