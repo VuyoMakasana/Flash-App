@@ -4,6 +4,23 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Admin panel: a chat report can be resolved again (`fix/chat-report-resolve`, FI-307)
+- **Founder on #149 (merged 2026-12-22):** approved. The founder merged it and is publishing the customer OTA. FI-311 approved as planned (60-second window, race-safe, same success response, no new row, no DB change), as its own PR after FI-307. Next: FI-307, then stop for review.
+- **Root cause (confirmed before changing anything):**
+  - The `chat_reports` "Resolve" action had `component: false` and only a confirm. For such a record action, AdminJS's front end sends a **GET with no body** (`callActionApi`: only `delete` posts).
+  - So no outcome ever arrived, the handler answered "Choose reviewed, actioned, or dismissed.", and nothing was saved.
+  - Reproduced through the real panel on the local DB (a scratchpad smoke script). The Chrome extension wasn't connected, so this was checked through the panel's API, not by clicking.
+  - The saving logic itself worked once an outcome was posted, so the missing form was the whole bug.
+- **Fix (backend admin panel only; no migration, no new dependency):**
+  - `adminPanel.js`: chat_reports Resolve uses the existing `FeedModeration.jsx` form (one button per outcome, optional notes), with no confirm in front. Opening it (GET) changes nothing. Notes are trimmed, and empty notes are saved as none.
+  - `adminComponents/FeedModeration.jsx`: text is looked up as `<resource>.<action>` first, so chat reports get their own wording.
+  - `config/adminCoverage.js`: the chat_reports text.
+- **Tests:**
+  - Backend unit **111 suites, 2,069 tests** passed (with coverage); new `tests/unit/adminChatReportResolve.test.js` (11).
+  - Integration on the local Docker DB: 21 of 23 suites passed (240 of 244 tests). The 2 failures (`unpaidStockHold`, `cardDeliveryCode`) were 30-second test timeouts while the laptop was at 100% CPU during the founder's OTA publish, with database connection timeouts in the log. That code isn't touched here. CI ran the full suite on a clean runner (see the PR).
+  - The real panel, before and after: before, the GET gave the error and the report stayed pending. After, the form is served, opening it shows no error, an outcome resolves it (one audit row), and a second attempt is refused. The rebuilt component bundle contains the chat-report text.
+- **Next:** founder review. Then FI-311.
+
 ## 2026-12-22 — Customer app: the report sheet's Done button and the rating pop-up (`fix/report-done-rating-gate`, FI-309, FI-310)
 - **Founder:** two bugs found on real iPhones. Confirm each root cause, fix with the smallest change, then a customer OTA. Plan only for a backend guard on repeat app ratings. The Feed switch stays off in production.
 - **FI-309, the report sheet's Done button (confirmed):**
