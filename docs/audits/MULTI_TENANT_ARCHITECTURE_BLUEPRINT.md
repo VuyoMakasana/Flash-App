@@ -1,5 +1,27 @@
 # Flash — Multi-Tenant Architecture Blueprint (v2, corrected)
 
+> ## Status update, 2026-12-22 (read this first)
+>
+> The sections below were written in August 2026, before the store portal was built. Much of the original plan is now **done differently or outdated**. The current audit and plan are in **[`STORES_MULTITENANT_AUDIT_DEC_2026.md`](STORES_MULTITENANT_AUDIT_DEC_2026.md)** (§8: the 7 ADF questions and the PR plan). The original text is kept below for history and has not been edited.
+>
+> **Done (differently from this document's plan):**
+> - The `stores` table exists, with owner fields, `status` (pending/under_review/approved/rejected/suspended), `lat`, `lng`, `logo_url`, `banner_url` and `description` (§2, §3 step 1).
+> - `store_users`, the separate store JWT, `authenticateStore`/`requireOwnStore`/`requireStoreRole` and `store_actions` all exist (§1.5, §3 step 7, §6).
+> - **Products belong to one store:** `flash_inventory.store_id`. The shared-catalog plus `store_stock` model (§1.2, §2, §3 step 5) was **not** adopted and is not needed: each store lists its own products with its own `stock_by_size`.
+> - `orders.store_id` is **populated**. `Order.create` derives it from the products' own rows and refuses a basket from more than one store. The "checkout store-selection step" (§3 step 4) was not built and is not needed.
+> - The service area is now a polygon (`geoBoundary.js`, #136–#138), still one area for all stores.
+> - Store isolation (§1.4, §6) is in place: every store route takes `req.storeId` from the token. It has not been tested live with two real store accounts.
+>
+> **Still open from this document:**
+> - Pickup coordinates per store (§1.3, §3 step 3): **FI-094**. The pickup *text* comes from the store, but the coordinates are still `FLASH_STORE_LOCATION`.
+> - The free-text `store_id` in `store_boosts`/`store_promotions`/`brand_size_mappings` (§1.1); see also FI-063 and FI-206 (a promotion applies to every store).
+>
+> **Outdated or superseded:**
+> - §4 "Financial" and every reference to settlement by bank transfer (`FINANCIAL_DOMAIN_SPECIFICATION.md` §3). **Superseded by the founder's 2026-11-24 decision (FI-093): Flash never holds store money; partner stores are paid by Paystack split payments.** The settlement tables are unused orphans (FI-065).
+> - "Driver app navigation needs zero changes" (§1.3): still true for one store per order. A multi-store order needs a stops list in the driver app.
+> - This document never considered a **multi-store cart** (one order, several stores). That is the main open design; see the December audit §4 and §8.
+> - Several code comments it relied on (for example "there is no multi-vendor stores concept" in `orderController.js` and `Return.js`) are themselves outdated (FI-324).
+
 **Scope:** Analysis and a written roadmap only. No migration was written, no real table was touched, no existing Flash file was modified producing this document. Every claim below is cited to a real file:line in this repo, cross-referenced against `docs/audits/ADMIN_PANEL_AUDIT_AND_VISION.md` (all rounds) and `backend/src/config/adminCoverage.js` rather than re-derived, per this task's own instruction. Where Saleor is referenced, it's the real, cited findings from `SALEOR_ARCHITECTURE_STUDY.md`, not general knowledge. Nothing here should be implemented without the founder's explicit approval of a specific phase, in a future, separate session.
 
 **Correction note:** this document originally assumed store-scoped admin roles ("Store Manager," etc.) would be expressed as `admins.role` values, authenticated through the existing internal-admin JWT/session system. The founder has since explicitly corrected this: the Store Admin Portal is a genuinely separate system for partner stores, with its own `store_users` table and its own auth domain, entirely distinct from `admins`. Every passage below that referenced extending the existing admin auth/role system for store scoping has been corrected to reference the new, separate system instead — see `FLASH_STORE_ADMIN_DESIGN.md` §3 for the full design. Two other things changed since this document was first written and are reflected below: `orders.store_id` is now genuinely `UUID` (migration v27, no longer the `VARCHAR` inconsistency §1.1 originally flagged), and the store-facing order-acceptance workflow (§1.3 originally speculative) is now real and live (`pending_store_acceptance`/`preparing` states, a real `order_status_enum` Postgres type, a 15-minute timeout cron).
