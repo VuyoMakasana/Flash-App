@@ -1590,15 +1590,23 @@ function buildResources(db, components = {}) {
             edit: { isAccessible: false },
             delete: { isAccessible: false },
             bulkDelete: { isAccessible: false },
+            // FI-307: this had `component: false` and only a confirm, and for
+            // such an action the panel sends a GET with no body, so no
+            // outcome ever arrived and nothing could be resolved. It now
+            // uses the Feed's Resolve form (FeedModeration.jsx: one button
+            // per outcome, optional notes), which POSTs status and notes.
+            // Opening the form (GET) changes nothing.
             resolve: {
               actionType: 'record',
-              component: false,
-              guard: 'Resolve this report? Choose the outcome on the next screen.',
+              component: components.FeedModeration || false,
+              guard: components.FeedModeration ? undefined : 'Resolve this report?',
               isAccessible: ({ record }) => record.param('status') === 'pending',
               after: [stripSensitive],
               handler: async (request, response, context) => {
                 const { record, currentAdmin } = context;
-                const { status, notes } = request.payload || {};
+                if (request.method !== 'post') return { record: record.toJSON(currentAdmin) };
+                const { status } = request.payload || {};
+                const notes = typeof request.payload?.notes === 'string' ? request.payload.notes.trim() || null : null;
                 const validStatuses = ['reviewed', 'actioned', 'dismissed'];
                 if (!validStatuses.includes(status)) {
                   return { record: record.toJSON(currentAdmin), notice: { message: 'Choose reviewed, actioned, or dismissed.', type: 'error' } };
