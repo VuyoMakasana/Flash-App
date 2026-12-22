@@ -4,6 +4,31 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Customer app crash screen (`fix/user-app-crash-screen`, FI-318)
+- **Founder:** approved a hand-written boundary inside `SafeAreaProvider` wrapping `FlashProvider`, with six conditions: a fully self-contained fallback; exact wording; Sentry only inside the DSN guard with no personal data; **check FlashProvider's unmount cleanup before building and report what a retry costs**; don't touch the driver app, record its crash screen as an FI; don't publish the OTA.
+- **Root cause:** `App.js` rendered `SafeAreaProvider → FlashProvider → AppNavigator` with no error boundary anywhere. React's default for an uncaught render error is to unmount the whole tree, which in a published build is a blank screen or a closed app, with no red-screen overlay (that is a dev-server feature, as the existing `Sentry.init` comment already explains).
+- **Does the driver app have the same gap? No.** It already exports an expo-router `ErrorBoundary` (`app/_layout.js:107`), which hides the native splash, reports under the DSN guard and offers "Tap to retry". Its screen is developer-style, though — raw message and full stack shown to the driver — so that is recorded as **FI-327** rather than changed here. The customer app cannot use the same trick: it uses classic React Navigation, which has no `ErrorBoundary` convention.
+- **Cleanup audit before building (founder's condition 4) — no leak found.** Every listener and timer in the customer app has unmount cleanup:
+  | Resource | Where | Cleanup |
+  |---|---|---|
+  | AppState (push re-sync) | `context/FlashContext.js:277` | `sub.remove()` |
+  | AppState (unrated order) | `App.js:271` | `sub.remove()` |
+  | AppState (carousel, payment confirm, retry-on-return) | `hooks/useAutoCarousel.js:50`, `usePaymentConfirmation.js:115`, `useRetryOnReturn.js:49` | `sub.remove()` |
+  | Notification taps | `hooks/useNotificationTaps.js:46` | `sub.remove()` |
+  | Reduce-motion listener | `components/Skeleton.js:26` | removed |
+  | Socket (tracking, chat) | `screens/TrackingScreen.js:216`, `screens/ChatScreen.js:88` | `live.close()` + `stop_tracking`; `close()` sets `closed` so socket.io will not auto-reconnect |
+  | Fallback poller + 15 s tick | `screens/TrackingScreen.js:244, 329` | `stopPolling()`, `clearInterval` |
+  | `ErrorUtils` global handler | `App.js` | restores the original handler |
+  | `installNotificationHandler()`, `Sentry.init()` | `App.js` module scope | run once per bundle load, not per mount, so a remount cannot duplicate them |
+  - FlashProvider holds **no socket** of its own; sockets live in the two screens above, inside the boundary's subtree.
+  - In-flight fetches (hydrate, products, profile) resolve into the unmounted instance and set state on a dead component: a no-op, not a leak. A remount refetches.
+  - A test now pins that a mounted child's effect cleanup really runs when the boundary catches, so "retry is safe" is asserted rather than assumed.
+- **What a customer loses on retry:** the navigation position (back to the first screen), any screen-local state (checkout fields, a chat draft), the in-memory products list (refetched automatically), and the splash plays again. **What survives:** the signed-in state (token in SecureStore, user in AsyncStorage) and a **signed-in** customer's cart (`FLASH_CART_<userId>`). **What does not survive, pre-existing:** a signed-out customer's cart — written to `FLASH_CART_ANON` but never read back, because hydration only reads a cart inside `if (storedUser)`. Recorded as **FI-328**; not caused by this change and not fixed here.
+- **Fix:** new `components/ErrorBoundary.js` (class, `getDerivedStateFromError` + `componentDidCatch`), wrapped around `FlashProvider` inside `SafeAreaProvider`. Hand-written, not `Sentry.ErrorBoundary`, so the screen works with no DSN (FI-263). Reporting sits in `componentDidCatch` inside the `EXPO_PUBLIC_SENTRY_DSN` guard and a try/catch, sending the error and component stack only; nothing in the app calls `Sentry.setUser`, and `sendDefaultPii` is false. The fallback uses only `View`, `Text`, `Pressable` and `StyleSheet` — no safe-area import, no context, no navigation, no images, no custom fonts, no API call.
+- **Tests:** new `__tests__/ErrorBoundary.test.js` (13): wording, nothing technical shown, button role and a 48 pt tap target, retry recovers, retry re-shows the screen if it crashes again, effect cleanup runs, renders with no DSN, reports exactly once with only the component stack, survives a Sentry failure, and two source-level checks on where `App.js` puts the boundary. Customer app suite: **45 suites / 409 tests, all passed** (was 44 / 396).
+- **Not caught, by React's design:** event-handler errors, async errors (rejected promises, timers), errors thrown by the boundary itself, native crashes. Those still reach `global.ErrorUtils`.
+- **Open:** FI-327 (driver crash screen, founder's decision), FI-328 (guest cart), FI-263 (without a DSN the customer sees the screen but no report reaches Sentry). **No OTA published — the founder publishes it after merging.**
+
 ## 2026-12-22 — Customer and driver app tests now run in CI (`ci/app-tests`, FI-319)
 - **Founder:** approved the simple version (not a matrix), with four conditions: install → tests → audit per app with the audit steps untouched; no secrets and no `EXPO_PUBLIC_*` in CI; no `--forceExit`, `--passWithNoTests`, retries or skips; report the first GitHub run's real numbers.
 - **Why:** the `mobile-check` job only ran `npm ci --ignore-scripts` and `npm audit`. Both apps' jest suites — including every Feed test — ran only when someone ran them by hand, so a backend response change that broke a screen passed CI untouched (audit S-08).

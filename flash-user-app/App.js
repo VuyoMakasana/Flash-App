@@ -19,6 +19,7 @@ import { reportApiAddressProblem } from './services/apiAddress';
 import './services/analytics';
 import { View, ActivityIndicator, AppState, StyleSheet } from 'react-native';
 import RatingGateModal from './components/RatingGateModal';
+import ErrorBoundary from './components/ErrorBoundary';
 
 import * as Sentry from '@sentry/react-native';
 // CRITICAL FIX: Sentry.init() ran unguarded at module top-level — before any
@@ -377,12 +378,22 @@ export function StartupSplash() {
 export default function App() {
   return (
     <SafeAreaProvider>
-      <FlashProvider>
-        <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }} edges={['bottom']}>
-          <AppNavigator />
-        </SafeAreaView>
-        <StartupSplash />
-      </FlashProvider>
+      {/* FI-318: a render error below this point shows the crash screen
+          instead of unmounting the whole app to a blank screen. It wraps
+          FlashProvider, so a crash in the context provider or the splash is
+          caught too, not only one in a screen. It sits INSIDE
+          SafeAreaProvider so that remounting on "Try again" does not tear
+          down and rebuild the safe-area context; SafeAreaProvider itself
+          holds no app logic, so a crash there is not a realistic case.
+          See components/ErrorBoundary.js for what this does not catch. */}
+      <ErrorBoundary>
+        <FlashProvider>
+          <SafeAreaView style={{ flex: 1, backgroundColor: '#fff' }} edges={['bottom']}>
+            <AppNavigator />
+          </SafeAreaView>
+          <StartupSplash />
+        </FlashProvider>
+      </ErrorBoundary>
     </SafeAreaProvider>
   );
 }
