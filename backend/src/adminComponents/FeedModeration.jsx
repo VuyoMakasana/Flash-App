@@ -7,6 +7,10 @@ import { Box, H3, Text, TextArea, Label, Button } from '@adminjs/design-system';
 // Restore PR "Restore post" and "Restore comment". Removing and restoring need
 // a reason (kept in admin_actions); resolving needs an outcome, notes are
 // optional. The handler checks all of it again.
+//
+// FI-307: the chat_reports "Resolve" uses this form too (it had none, so it
+// could never be resolved). Text is looked up as "<resource>.<action>" first,
+// then by the action name.
 
 // One button per outcome, as ReturnDecision.jsx does.
 const OUTCOMES = [
@@ -43,6 +47,11 @@ const TEXT = {
     help: 'Removes what this report is about (the comment, or the post for a post report) and resolves the report as actioned.',
     button: 'Remove and resolve',
   },
+  'chat_reports.resolve': {
+    title: 'Resolve this chat report',
+    help: 'Records your decision. Nothing else happens automatically: if the account needs action, take it separately.',
+    button: 'Resolve',
+  },
   resolve: {
     title: 'Resolve this report',
     help: 'Records your decision. Nothing is removed: use "Remove and resolve" for that.',
@@ -57,7 +66,7 @@ const FeedModeration = (props) => {
   const [done, setDone] = useState(null);
   const addNotice = useNotice();
   const resolving = action.name === 'resolve';
-  const text = TEXT[action.name] || TEXT.resolve;
+  const text = TEXT[`${resource.id}.${action.name}`] || TEXT[action.name] || TEXT.resolve;
 
   // `status` is the outcome button pressed (resolve only).
   const submit = async (status) => {
