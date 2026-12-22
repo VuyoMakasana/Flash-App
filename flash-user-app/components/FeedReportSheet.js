@@ -16,7 +16,7 @@ import { REPORT_REASONS, REPORT_DETAILS_MAX } from '../services/feed';
  * null (it failed and the screen said why; the sheet stays open to retry).
  * While it runs the sheet can't be sent twice. The thanks is shown inside
  * the sheet, not as an alert: on iOS an alert raised while a modal closes
- * can be lost.
+ * can be lost. A tap on the dark backdrop closes the sheet, like Cancel.
  */
 export default function FeedReportSheet({ target, onSend, onClose }) {
   const [reason, setReason] = useState(null);
@@ -50,6 +50,13 @@ export default function FeedReportSheet({ target, onSend, onClose }) {
   return (
     <Modal visible={Boolean(target)} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+          testID="report-backdrop"
+        />
         {done ? (
           <View style={styles.sheet} testID="feed-report-done">
             <Ionicons name="checkmark-circle" size={36} color="#059669" />
@@ -59,7 +66,7 @@ export default function FeedReportSheet({ target, onSend, onClose }) {
             <Text style={styles.subtitle}>
               {done === 'already' ? 'You’ve already reported this. Flash will review it.' : 'Flash will review it.'}
             </Text>
-            <Pressable style={styles.send} onPress={onClose} accessibilityRole="button" testID="report-done">
+            <Pressable style={styles.done} onPress={onClose} accessibilityRole="button" testID="report-done">
               <Text style={styles.sendText}>Done</Text>
             </Pressable>
           </View>
@@ -128,6 +135,10 @@ const styles = StyleSheet.create({
   cancel: { flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: '#f3f4f6' },
   cancelText: { fontWeight: '700', color: '#374151' },
   send: { flex: 2, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: '#0a0a0a' },
+  // Not `send`: its flex: 2 is for the button row. In the sheet's column it
+  // sets a zero flex basis, so the button shrank to its padding and "Done"
+  // had no height (seen on an iPhone, 2026-12-22).
+  done: { paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: '#0a0a0a', marginTop: 8 },
   sendDisabled: { opacity: 0.4 },
   sendText: { fontWeight: '700', color: '#fff' },
 });
