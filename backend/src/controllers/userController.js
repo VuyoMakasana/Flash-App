@@ -77,6 +77,13 @@ class UserController {
       return res.status(400).json({ error: "rating must be an integer 1-5" });
     }
     try {
+      // FI-311: User.rateApp returns false when a rating from this user
+      // inside the last 60 seconds meant no row was written. The response is
+      // deliberately identical either way -- the user did rate, and the app
+      // has nothing useful to do with the difference. Nothing is logged on a
+      // skip: a log line here would be one per duplicate tap, and the only
+      // things worth naming in it (who, what score, what comment) are exactly
+      // what must not be logged.
       await User.rateApp(req.userId, n, comment);
       res.status(201).json({ success: true });
     } catch (err) {
