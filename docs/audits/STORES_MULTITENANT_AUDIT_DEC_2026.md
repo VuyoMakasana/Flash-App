@@ -9,7 +9,60 @@
 - **Medium:** wrong or confusing behaviour with a workaround, or latent until a second store does something.
 - **Low:** tidy-up, wording or test gaps.
 
-New issues are recorded in `docs/FOUND_ISSUES.md` section AC (FI-312 to FI-325). Existing FIs are referenced, not duplicated.
+New issues are recorded in `docs/FOUND_ISSUES.md` section AC (FI-312 to FI-326). Existing FIs are referenced, not duplicated.
+
+---
+
+## Founder decisions, 22 December 2026
+
+Given after the first read of this audit. They settle four of the five decisions this audit asked for and are reflected in sections 5, 6, 8 and 9. Nothing here has been built.
+
+### Decided
+
+1. **Partner stores are card-only.** Cash is refused when the store is not Flash Closet (Stage 0.2, S-02 / FI-312). Flash Closet is unchanged. The global `cash_orders` switch stays off.
+2. **Multi-store order shape: option (a)** — one order with per-store parts. One payment, one delivery fee, one driver trip. Each store sees, accepts and is paid only for its own items.
+3. **Delivery fee: option B** (store count plus a far surcharge), **at most 3 stores per order**.
+
+   | Stores | Within 5 km | Beyond 5 km |
+   |---|---|---|
+   | 1 | R90 (unchanged) | R180 (unchanged) |
+   | 2 | R200 | R290 |
+   | 3 | R250 | R340 |
+
+   For a multi-store order, **"beyond 5 km" means the whole route added up** (store → store → customer), not the straight-line distance from one store.
+4. **Driver pay: 75% of the whole delivery fee**, the same rule as today.
+
+   | Stores | Within 5 km | Beyond 5 km |
+   |---|---|---|
+   | 2 | R150 | R217.50 |
+   | 3 | R187.50 | R255 |
+5. **If one store rejects or cancels before pickup: continue without that store.** Refund that store's items to the customer. Recalculate the fee by the same rule for the stores that remain (store count and whole-route distance) and refund the difference. The driver gets 75% of the new fee.
+6. **App tests in CI (S-08 / FI-319): approved**, provided it adds no new dependencies.
+
+### Still open (not decided)
+
+- Whether the Premium 25% discount applies to multi-store fees (Premium is off anyway).
+- The driver's compensation per store on a pre-pickup cancellation.
+- The set-password link security change (FI-322).
+- The go-live call for the `multi_store_cart` switch (Stage 1.10).
+
+### Paystack's answers (emails of 30 November and 10 December 2026)
+
+Supplied by the founder. I have not contacted Paystack and cannot test any of this against the API from here: **I could not verify this.**
+
+- **Transaction Splits and subaccounts are fully supported in South Africa** for a marketplace like Flash. One payment can be split across several subaccounts, so **multi-split works** (Stage 1.7).
+- **Every store subaccount must be verified in the Paystack dashboard.** Flash does the KYC on its stores and is accountable for them.
+- **Refunds on a split payment:** if the store's share is still held by Paystack, the refund is reversed from the store's share. Otherwise it comes out of **Flash's balance**, and Flash must recover it from the store under an agreement. There is **no refund fee**, but the original transaction fees are not refunded.
+- **Chargebacks are always debited from Flash.**
+- **Transfers to drivers** (bank type `basa`) are allowed for a registered business.
+- **Account validation costs R3 per successful check.** Only `"verified": true` counts as verified; partial matches go to manual review.
+- **Not answered by Paystack:** ID-number retention and consent (POPIA), and Apple Pay.
+- **Still unverified:** subaccount and split limits, and whether `/banks` works on a live ZA key.
+
+**What this changes**
+
+- The Paystack gate on **Stage 0.5 and 1.7 is answered**: split refund behaviour is now known, so the split build is no longer blocked on Paystack.
+- **A new gate on Stage 0.5:** before any partner store sells, the **store agreement needs a clause letting Flash recover refunds and chargebacks from the store**, because both can land on Flash's balance. This is a founder and legal task, not code.
 
 ---
 
@@ -24,28 +77,29 @@ New issues are recorded in `docs/FOUND_ISSUES.md` section AC (FI-312 to FI-325).
 4. **A multi-store cart cannot be checked out.** The cart accepts the items, but checkout refuses with "Your basket contains items from more than one store". The app can't tell the customer which items are from which store. Nothing downstream (driver, tracking, cancellations, returns) supports more than one store per order. `order_stops` exists but is an unused table.
 5. **Money breaks your rule as soon as a partner store sells.**
    - Card payments: the **whole** payment lands in Flash's Paystack balance. There are no subaccounts and no split.
-   - Cash payments: the driver collects the store's money in cash.
+   - Cash payments: the driver collects the store's money in cash. **Now decided: partner stores are card-only.**
    - No store is ever paid (FI-093). The store bank page creates a *transfer recipient* (Flash pays later), which is the opposite of the split-payment design you chose.
    - Commission is stamped once, at completion, and never adjusted for refunds or returns.
-6. **Delivery fee:** the logic today is R90 within 5 km, else R180, with the driver getting 75%. Section 6 lists three options for R200/R250 multi-store pricing, with the driver's pay under each. The decision is yours.
+   - **Paystack has now confirmed splits work here.** The catch: a refund on an already-settled split, and every chargeback, comes out of **Flash's** balance. So the store agreement must let Flash recover that money, which is now a hard gate before any partner store sells.
+6. **Delivery fee: decided** — option B, at most 3 stores. R200 within 5 km and R290 beyond for 2 stores; R250 and R340 for 3; distance measured over the whole route. The driver keeps 75%. Section 6.3 lists what this needs in code (a route-distance sum, and fee recalculation when a store drops out).
 7. **FI-094 is still open:**
    - The pickup *text* now comes from the store.
    - The pickup *coordinates* are always Flash Closet's. A partner order sends the driver, auto-match and the fee calculation to the wrong place.
    - It blocks any real partner-store order.
-8. **The 2026-08 blueprint is mostly outdated.** The store portal, store logins and per-store products were built differently from what it planned. Section 8 answers the 7 ADF questions and gives a PR-by-PR plan of about 26–35 developer days, with three founder decisions (cash for partner stores, the multi-store fee, partial rejection) and one Paystack answer as gates.
+8. **The 2026-08 blueprint is mostly outdated.** The store portal, store logins and per-store products were built differently from what it planned. Section 8 answers the 7 ADF questions and gives a PR-by-PR plan of about 29–38 developer days. **Four of those gates are now decided (22 Dec 2026, see the section above) and Paystack has answered; the remaining gate on store payments is the store-agreement clause.**
 
 ### All findings, ranked
 
 | # | Sev | Finding | Part | FI |
 |---|---|---|---|---|
 | S-01 | **Critical** | Card payments for partner-store items go wholly into Flash's Paystack balance (no split), breaking "Flash never holds other people's money" | 5 | FI-093 |
-| S-02 | **Critical** | Cash orders for partner-store items: the driver collects the store's item money in cash, which split payments can't cover | 5 | **FI-312** |
+| S-02 | **Critical** | Cash orders for partner-store items: the driver collects the store's item money in cash, which split payments can't cover. **Decided 22 Dec: partner stores card-only** (Stage 0.2) | 5 | **FI-312** |
 | S-03 | **Critical** | Partner-store pickup coordinates are Flash Closet's (driver, auto-match, fee distance) | 7 | FI-094 |
-| S-04 | **Critical** (for multi-store) | A mixed-store cart is accepted by the app, then refused at checkout with no way to tell which items to remove | 4 | **FI-314** |
+| S-04 | **Critical** (for multi-store) | A mixed-store cart is accepted by the app, then refused at checkout with no way to tell which items to remove. **Shape decided 22 Dec: one order with per-store parts, max 3 stores** (Stage 1) | 4 | **FI-314** |
 | S-05 | **High** | Stores get no email or push for a new order; unaccepted orders auto-cancel after 15–30 min | 2 | **FI-313** |
 | S-06 | **High** | Products sent to the app carry no store id, name or logo: no store shown on Home, Product, Cart, Checkout or Orders; no store page; can't shop one store | 3 | **FI-314** |
 | S-07 | **High** | Customer app has no error boundary: any render error closes the app | 1 | **FI-318** |
-| S-08 | **High** | Customer and driver app tests (including the Feed tests) are not run in CI | 1 | **FI-319** |
+| S-08 | **High** | Customer and driver app tests (including the Feed tests) are not run in CI. **Approved 22 Dec** (no new dependencies) | 1 | **FI-319** |
 | S-09 | **High** | No store profile page: logo, banner, description, address and shop location can only be typed in by an admin; location isn't asked at sign-up | 2 | **FI-321** |
 | S-10 | **High** | Bank details page hidden (the `/banks` call fails on the test Paystack key), and the page builds a payout recipient, not a split subaccount | 2, 5 | FI-093 |
 | S-11 | Medium | Admin "Reject" and "Suspend" store never save the reason (same GET-without-body cause as FI-307), and a rejected applicant gets no email | 2 | **FI-315** |
@@ -60,6 +114,7 @@ New issues are recorded in `docs/FOUND_ISSUES.md` section AC (FI-312 to FI-325).
 | S-20 | Low | No unit tests for `storeFeedController` (integration tests cover it) | 1 | **FI-325** |
 | S-21 | Low | Storefront list `limit`/`page` are not validated (`:storeId` already FI-048) | 3 | **FI-325** |
 | S-22 | Low | Open Feed items FI-304, FI-305, FI-306, FI-308, FI-311 (unchanged) | 1 | existing |
+| S-23 | **Critical** (gate) | No store-agreement clause lets Flash recover refunds and chargebacks from a store; both can land on Flash's balance under split payments (added 22 Dec from Paystack's answers) | 5, 8 | **FI-326** |
 
 ---
 
@@ -107,7 +162,7 @@ I could not verify the production switch state myself. I am relying on your mess
 
 ### 1.3 Proposed (not built)
 
-1. **Run the customer and driver app jest suites in CI** (S-08). This is a CI change, so it needs your approval. No new dependencies.
+1. **Run the customer and driver app jest suites in CI** (S-08). **Approved 22 December 2026**, on condition that it adds no new dependencies.
 2. **Add a crash screen** with `Sentry.ErrorBoundary` around the navigator (S-07). It uses the Sentry package already installed. The app shows "Something went wrong, tap to reload" instead of closing. This is a customer OTA.
 3. **Add a contract test** that builds a `GET /api/feed` response from the backend's `toCustomerPost` and renders it in `FeedScreen`, so a backend field change that breaks the app fails a test.
 4. **Add `storeFeedController` unit tests** for the error branches (S-20).
@@ -225,10 +280,28 @@ Customer card ──► Paystack /transaction/initialize (amount = items + deliv
 
 **Where this breaks your rule:**
 1. **Card (S-01, Critical):** a partner store's item money sits in Flash's balance from payment onward. Nothing stops a customer buying an approved partner store's products today: `Inventory.js:44` and `Order.js` only require the store to be active and approved. The only real safeguard is that no partner store has been approved with live products. **I could not verify production's store list.**
-2. **Cash (S-02, Critical):** `Payment.cashOnDelivery` sets `cash_to_collect = order.total`. The driver collects the store's item money in cash. The `/cash-on-delivery` route only checks the `cash_orders` switch, not the store. Split payments can't route cash, so this needs a decision: for example, **card-only for partner stores**. **I could not verify the production state of `cash_orders`.**
+2. **Cash (S-02, Critical):** `Payment.cashOnDelivery` sets `cash_to_collect = order.total`. The driver collects the store's item money in cash. The `/cash-on-delivery` route only checks the `cash_orders` switch, not the store. Split payments can't route cash. **Decided 2026-12-22: partner stores are card-only** — cash is refused when the store is not Flash Closet; Flash Closet is unchanged and the global `cash_orders` switch stays off (Stage 0.2, FI-312). **I could not verify the production state of `cash_orders`.**
 3. **Banking page (S-10):** it builds the "Flash pays later" path (transfer recipient), not a subaccount.
 4. **Old design docs:** `PAYMENT_MODEL_AND_PORTAL_AUDIT.md`, `FINANCIAL_DOMAIN_SPECIFICATION.md` §3 (store settlement by bank transfer) and `PHASE2_STORE_PAYOUTS_PLAN.md` describe Flash collecting and settling. **They are superseded by the 2026-11-24 split-payment decision (FI-093)** and should be marked so. I have not edited them in this PR, to keep it to the audit doc, the blueprint note and the FIs.
-5. **Drivers:** the driver's share also sits in Flash's balance until a transfer. Your rule says "other people's money". **Whether this covers drivers is your call;** I have not assumed either way.
+5. **Drivers:** the driver's share also sits in Flash's balance until a transfer. Your rule says "other people's money". **Whether this covers drivers is your call;** I have not assumed either way. (Paystack has confirmed that `basa` transfers to drivers are allowed for a registered business, so the current transfer route stays available whichever way you decide.)
+
+### 5.1a The target payment flow (decided 2026-12-22)
+
+```
+Customer card ──► Paystack /transaction/initialize with a SPLIT
+                     │  one subaccount per store, verified in the dashboard
+                     ▼
+     ┌───────────────┴───────────────┬──────────────────────────┐
+     ▼                               ▼                          ▼
+ Store A subaccount            Store B subaccount        Flash's balance
+ (its items − commission)      (its items − commission)   commission + delivery fee
+```
+
+- One payment, split across up to 3 store subaccounts plus Flash (option (a), decision 2). Paystack has confirmed multi-split is supported in South Africa.
+- **Cash never enters this flow:** partner stores are card-only (decision 1).
+- **Refunds:** reversed from the store's share while Paystack still holds it; otherwise taken from **Flash's balance**, which Flash then recovers from the store. **Chargebacks always hit Flash.** Both make the store-agreement clause a hard gate on Stage 0.5 — without it, a refund on an already-settled split leaves Flash out of pocket with no contractual way to recover.
+- Original transaction fees are not refunded, so a full refund still costs Flash the Paystack fee. Worth pricing into the commission rate; not decided here.
+- Each store subaccount needs dashboard verification and R3 per successful account check, with partial matches going to manual review. That is an operational cost and a manual step in onboarding (Stage 0.5), not something the code can skip.
 
 ### 5.2 Commission today
 - `commissionService.resolveCommissionRate`: promotional rate, then store rate, then global rate, each with date windows (`commission_rates`).
@@ -239,7 +312,8 @@ Customer card ──► Paystack /transaction/initialize (amount = items + deliv
 - Refunds come out of Flash's transaction (`refundService`).
 - `store_commission` is **never** adjusted: it is only written at completion, and a return after completion leaves it as it was (S-13).
 - The cancellation store share is recorded in `order_cancellation_store_shares` but never paid (FI-110).
-- With a split transaction, **who is debited on a refund (Flash, the subaccount, or both pro rata)** is exactly the question you put to Paystack. **I could not verify this;** it blocks the split build (FI-093).
+- With a split transaction, who is debited on a refund was the question you put to Paystack. **Answered (10 December 2026):** the store's share if Paystack still holds it, otherwise Flash's balance, with Flash recovering it from the store. Chargebacks always hit Flash. **This unblocks the split build** (FI-093); the remaining gate on Stage 0.5 is the store-agreement clause, not Paystack. I have not tested any of this against the API: **I could not verify this.**
+- Decision 5 adds a refund path that does not exist today: **one store rejecting means refunding that store's items plus the fee difference**, while the rest of the order carries on. Today a refund is per order, not per part, so this needs the parts table (Stage 1.1) and per-part refunds (Stage 1.8).
 
 ---
 
@@ -254,22 +328,31 @@ Customer card ──► Paystack /transaction/initialize (amount = items + deliv
   - R180 → driver R135, Flash R45.
 - **Premium:** 25% off the delivery fee for the customer. Flash absorbs it; the driver's pay is unchanged.
 
-### 6.2 Your rule: 2 stores = R200, 3 stores = R250
+### 6.2 The multi-store fee (decided 2026-12-22: option B)
 
-How this combines with distance is your decision. Driver pay is shown at today's 75%.
+**At most 3 stores per order.** Options A and C were considered and are recorded in §6.4 for history.
 
-| Option | What it means | 2 stores (near / far) | 3 stores (near / far) | Driver pay | Notes |
-|---|---|---|---|---|---|
-| **A. Flat by store count** | Distance only matters for single-store orders | R200 / R200 | R250 / R250 | R150 / R187.50 | Simplest. A far 2-store trip pays the driver only R15 more than a far 1-store trip (R135), for an extra pickup. |
-| **B. Store count + far surcharge** | R200/R250 if within 5 km; add the same +R90 as today if beyond | R200 / R290 | R250 / R340 | R150 / R217.50; R187.50 / R255 | Same shape as today's two tiers. Needs a rule for "beyond 5 km" with several stores. |
-| **C. Store count + per-km over 5 km** | R200/R250, plus a rate per km beyond 5 km of the whole route | R200 + km×rate | R250 + km×rate | 75% of total | Fairest for long routes. Needs a rate from you and a route-distance calculation. |
+| Stores | Within 5 km | Beyond 5 km | Driver (75%) near / far | Flash near / far |
+|---|---|---|---|---|
+| 1 | R90 | R180 | R67.50 / R135 | R22.50 / R45 |
+| 2 | R200 | R290 | R150 / R217.50 | R50 / R72.50 |
+| 3 | R250 | R340 | R187.50 / R255 | R62.50 / R85 |
 
-**Questions under every option (all for you):**
-1. How is distance measured with several stores? The whole route (store → store → customer), or the furthest store to the customer?
-2. Does the driver keep 75% of the extra-store money, or get all of it (for example, all of the R110 above R90)?
-3. Does the Premium 25% apply to the multi-store fee too? Flash pays that discount.
-4. If one store rejects or cancels before pickup, does the fee drop back (R250 → R200 → single-store tier)?
-5. What is the driver's compensation per store on a pre-pickup cancellation?
+- **"Beyond 5 km" for a multi-store order is the whole route added up** (store → store → customer), not the straight-line distance from one store. A single-store order keeps today's measure, so its behaviour does not change.
+- **The driver gets 75% of the whole fee**, the same rule as today (`max(R10, 25%)` to Flash). The decided figures match that formula exactly, so no change to the payout rule itself is needed, only to the fee.
+
+### 6.3 What this needs in code (not built)
+
+1. **A route-distance calculation.** Today the fee uses one straight-line distance from the fixed store point to the drop-off. Option B needs the sum of the legs across up to 3 stops. The existing haversine helper can sum the legs; the stop order has to be fixed first (the driver's stop list, Stage 1.6), because a different order gives a different distance and so a different fee. **Straight-line legs, not road distance** — Flash has no routing provider, and adding one would be a new dependency.
+2. **Fee recalculation on a partial cancellation** (decision 5): when a store drops out, the fee is recomputed for the remaining stores and the difference refunded, and the driver's payout follows the new fee. This touches `DriverWallet` staging, since the pending amount is set at assignment.
+3. **Still open:** whether Premium's 25% applies to a multi-store fee (Premium is off), and the driver's compensation per store on a pre-pickup cancellation. Both need an answer before Stage 1.5 ships, but not before it starts.
+
+### 6.4 Options not chosen (kept for history)
+
+| Option | What it meant | Why not |
+|---|---|---|
+| **A. Flat by store count** | R200/R250 regardless of distance | A far 2-store trip would pay the driver only R15 more than a far 1-store trip, for an extra pickup. |
+| **C. Store count + per-km over 5 km** | R200/R250 plus a rate per km beyond 5 km | Fairest on long routes, but needs a per-km rate and makes the fee hard for a customer to predict. |
 
 ---
 
@@ -294,9 +377,11 @@ Partner products are already buyable once a store is approved with active produc
 
 ## 8. Multi-store: decision framework and plan
 
-### 8.1 Which multi-store shape
+### 8.1 Which multi-store shape — **decided 2026-12-22: (a)**
 
-| | (a) One order with per-store parts (**recommended**) | (b) Split into N separate orders | (c) Parent checkout with N child orders sharing one driver |
+Option (a), one order with per-store parts, is the chosen shape: one payment, one delivery fee, one driver trip, each store seeing, accepting and being paid for only its own items, with at most 3 stores per order. The comparison below is kept for history.
+
+| | (a) One order with per-store parts (**chosen**) | (b) Split into N separate orders | (c) Parent checkout with N child orders sharing one driver |
 |---|---|---|---|
 | Customer pays | One payment, one fee (R200/R250) | N payments or N fees | One payment |
 | Driver | One trip, several pickups | N drivers / N trips | One trip, N orders |
@@ -304,24 +389,22 @@ Partner products are already buyable once a store is approved with active produc
 | Code reuse | New "order part" layer; existing order flow stays for 1 store | Most reuse | Reuses child orders but needs a new driver "bundle" |
 | Complexity | Medium–High | Low | High (two lifecycles to keep in step) |
 
-I recommend (a) because your R200/R250 rule implies one trip. **Please confirm**, together with the partial-rejection policy in 8.3 step 7.
-
 ### 8.2 The 7 Architecture Decision Framework questions (for (a))
 
-1. **What business problem does this solve?** Customers can buy from several shops in one delivery, at one fee (R200/R250), and each store sees, accepts and is paid for only its own items, without Flash ever holding store money.
+1. **What business problem does this solve?** Customers can buy from several shops in one delivery, at one fee (R200/R250 within 5 km), and each store sees, accepts and is paid for only its own items, without Flash ever holding store money.
 2. **Why is this better than extending the current design?** It *is* an extension. Today's single-store order stays the normal case: an order with one part behaves exactly as now. The alternatives either break your fee rule (b) or run two lifecycles side by side (c).
 3. **What trade-offs does it introduce?**
    - Order status becomes derived from the parts (for example, "waiting for driver" only when every store is ready). That adds state-machine rules.
-   - Partial rejection needs a customer-facing policy.
-   - The driver app needs a stops list.
-   - Paystack needs a **multi-split** per transaction, and refund behaviour on splits is unconfirmed.
+   - Partial rejection needs a customer-facing policy. **Decided:** continue without the rejecting store, refund its items and the fee difference (decision 5). That means a refund and a fee recalculation mid-order, which no current path does.
+   - The driver app needs a stops list, and the stop order fixes the fee, because the route distance depends on it (§6.3).
+   - Paystack needs a **multi-split** per transaction. Paystack has confirmed this works in South Africa; refunds come off the store's share while Paystack holds it, otherwise off Flash's balance, and chargebacks always hit Flash — so Flash carries a real recovery risk that only the store agreement covers.
    - More tests, and more ways for a part's status to drift from the order's.
 4. **How does it behave at two stores?** Two parts and two acceptances. The driver gets an ordered stop list (nearest store first, or fixed order). The payment is split across two subaccounts plus Flash. Each store's portal shows only its part, with the same `store_id = req.storeId` checks as today.
 5. **How does it scale to thousands of stores?**
    - Parts are indexed by `(order_id)` and `(store_id, status)`, so each portal reads only its own rows, as today.
-   - The cap is per basket (for example, at most 3 stores), not per platform.
+   - The cap is per basket (**at most 3 stores**, decided), not per platform.
    - Auto-match stays city-wide and proximity-based.
-   - The real limit is Paystack: one subaccount per store and the per-split recipient limits. **I could not verify Paystack's current limits.**
+   - The real limits are Paystack's: one subaccount per store, each needing dashboard verification and an R3 account check, plus the per-split recipient limit. Verification and KYC are Flash's responsibility for every store, so onboarding effort grows with store count even though the code does not. **I could not verify Paystack's split and subaccount limits.**
 6. **How hard would it be to migrate away later?** Moderate. The parts table is additive, and single-store orders keep working through it. Moving to (b) later would mean turning parts into orders. Payments already made with multi-splits can't be changed after the fact, only refunded.
 7. **Easier or harder for future developers?** Slightly harder: one more table and status rule. It is clearer than today's implied "an order is a store" assumption spread through comments (S-19). Keeping the single-store path as "an order with one part" avoids two code paths.
 
@@ -332,13 +415,15 @@ I recommend (a) because your R200/R250 rule implies one trip. **Please confirm**
 | # | PR | Schema | Rough effort | Gate |
 |---|---|---|---|---|
 | 0.1 | **FI-094:** pickup lat/lng from `stores`; refuse orders for stores without a location | none | 0.5–1 d | none |
-| 0.2 | Partner stores **card-only** (refuse cash when the store isn't Flash Closet) | none | 0.5 d | **Your decision (S-02)** |
+| 0.2 | Partner stores **card-only** (refuse cash when the store isn't Flash Closet) | none | 0.5 d | **Decided 2026-12-22** ✔ |
 | 0.3 | Store **new-order email** + portal alert; show the 15-min deadline | none | 1 d | none |
 | 0.4 | **Store profile page:** logo/banner upload, description, address, location pin | none | 2 d | none |
-| 0.5 | **Paystack subaccount per store** (`stores.paystack_subaccount_code`), single split on initialize, commission at payment time; replace the banking page | v51 | 3–5 d | **Paystack answer on split refunds (FI-093)** |
+| 0.5 | **Paystack subaccount per store** (`stores.paystack_subaccount_code`), split on initialize, commission at payment time; replace the banking page | v51 | 3–5 d | Paystack: **answered** ✔. **New gate: the store-agreement clause letting Flash recover refunds and chargebacks** (founder/legal, not code) |
 | 0.6 | App shows the **store name/logo** on products (`toPublicProduct` adds `store {id, name, logo_url}`); Home chips by name; a simple **store page** using the existing storefront API | none | 2–3 d (backend + customer OTA) | none |
-| 0.7 | App tests in CI + crash screen (S-07, S-08) | none | 0.5–1 d | Your approval (CI change) |
+| 0.7 | App tests in CI + crash screen (S-07, S-08) | none | 0.5–1 d | **Approved 2026-12-22** ✔ (no new dependencies) |
 | 0.8 | Reject/suspend reason form + rejection email; email removed from the log; category dropdown; sign-up wording | none | 1 d | none |
+
+**No partner store is approved for sales until 0.1 (FI-094), 0.2 (card-only) and 0.5 (split payments) are live *and* the store-agreement clause exists.**
 
 **Stage 1: multi-store cart (after Stage 0)**
 
@@ -347,21 +432,31 @@ I recommend (a) because your R200/R250 rule implies one trip. **Please confirm**
 | 1.1 | `order_store_parts` table (`order_id`, `store_id` FK, `stop_number`, item subtotal, status, pickup snapshot, `store_commission`, unique `(order_id, store_id)`), backfilled with one part per existing order. `order_stops` is left as is (not dropped). | v52 | 1 d + A–E | none |
 | 1.2 | `Order.create` writes one part per order (still single store): no behaviour change | none | 1 d | none |
 | 1.3 | Store portal and store APIs read and act on **parts** (list, accept/reject, ready, analytics, commission) | none | 2 d | none |
-| 1.4 | Fee rule for 2/3 stores | none | 0.5 d | **Your decision (§6)** |
-| 1.5 | State machine: order status derived from parts; per-store acceptance timeout; partial-rejection policy | none | 2–3 d | **Your decision: if one store rejects, cancel all or continue without its items?** |
+| 1.4 | Fee rule for 2/3 stores (option B) **plus the whole-route distance sum** (§6.3) | none | 1–1.5 d | **Decided 2026-12-22** ✔. Depends on the stop order from 1.6 |
+| 1.5 | State machine: order status derived from parts; per-store acceptance timeout; **continue without a rejecting store**, refund its items and the fee difference | none | 3–4 d | **Decided 2026-12-22** ✔. Driver compensation per store on a pre-pickup cancellation still open |
 | 1.6 | Driver app: stops list, per-stop "picked up", navigation per stop (JS only → driver OTA) | none | 3 d | none |
-| 1.7 | Payments: **multi-split** across parts | none | 2–3 d | Paystack (as 0.5) |
-| 1.8 | Cancellations, returns and refunds **per part**; commission reversal on refund (S-13) | maybe v53 | 2–3 d | Paystack refund answer |
+| 1.7 | Payments: **multi-split** across parts | none | 2–3 d | Paystack: **answered** ✔; store-agreement clause (as 0.5) |
+| 1.8 | Cancellations, returns and refunds **per part**; commission reversal on refund (S-13); the partial-cancellation refund path from decision 5 | maybe v53 | 3–4 d | Store-agreement clause (as 0.5) |
 | 1.9 | Customer app: cart grouped by store, checkout shows stores and fee, tracking shows stops | none | 2–3 d | none |
 | 1.10 | Lift the "more than one store" refusal behind a new **fail-closed** switch `multi_store_cart`, with a 3-store cap | none | 0.5 d | Your go-live call |
 
-**Total:** about 10–15 developer days for Stage 0 and 16–20 for Stage 1, so roughly 26–35 days. These are rough figures and exclude your review and EAS build time.
+**Total:** about 10–15 developer days for Stage 0 and 19–23 for Stage 1, so roughly 29–38 days (Stage 1 grew after the 22 Dec decisions: the whole-route distance sum, the partial-cancellation refund path and the fee recalculation). These are rough figures and exclude your review and EAS build time.
 
 ---
 
 ## 9. What I could not verify
+
+Updated 2026-12-22 after the founder's decisions and Paystack's answers.
+
+**Still unverified by anyone**
+- Paystack's **subaccount and split limits**, and whether **`/banks` works on a live ZA key** (Paystack did not answer these).
+- **POPIA: ID-number retention and consent**, and **Apple Pay** — Paystack has not answered either. Both are open questions for the founder, not code tasks.
+
+**Unverified by me (the founder has an answer, I cannot test it here)**
+- Everything in Paystack's emails of 30 November and 10 December 2026: split support in South Africa, multi-split, the refund and chargeback rules, `basa` driver transfers, subaccount verification, and the R3 account check. I have not contacted Paystack and have made no API call. I am recording the founder's account of those emails. **I could not verify this.**
+
+**Unchanged from the original audit**
 - The production state of the `feed`, `cash_orders` and `signups` switches, and which stores are approved with active products.
-- Paystack: refund behaviour on split and multi-split transactions; subaccount and split limits; whether `/banks` works on a live ZA key.
 - Real-phone behaviour of the portal (sign-up, set-password paste, photo upload) and the customer app.
 - Whether customer-app crashes reach Sentry (FI-263).
 - Live cross-store access tests with two real store accounts in production (the code checks are confirmed; the live test was not run).
