@@ -84,11 +84,45 @@ class User extends BaseModel {
   // every refresh token so no existing session can keep acting as this
   // user (their short-lived access token still expires within 15 minutes
   // regardless).
+  // (That block describes deleteAccount, below, not rateApp — it predates
+  // this function being placed between the two. Left where it is rather
+  // than moved, to keep this change to FI-311.)
+
+  // FI-311: one app rating per user per 60 seconds. This used to be a bare
+  // INSERT, so the endpoint accepted any number of ratings from one user --
+  // two real rows 0.68 s apart (FI-310) got in that way. The client side of
+  // that is fixed (#149), but a retry, a double tap on an older build, or a
+  // script can still post twice.
+  //
+  // Both statements below run on the transaction's own client, never
+  // this.query/the pool: an advisory lock is only held for the transaction
+  // that took it, so a lock taken on a different connection would protect
+  // nothing. Why an advisory lock rather than a row lock: there is no row
+  // yet to lock, and under READ COMMITTED two concurrent transactions each
+  // take their snapshot before the other commits, so both WHERE NOT EXISTS
+  // checks see nothing and both insert. Same primitive, same reasoning and
+  // the same hashtext() keying as assignDriver in orderStateMachineService.
+  //
+  // Returns true if a row was written, false if one was skipped inside the
+  // window. The caller answers 201 either way (userController.rateApp): the
+  // user rated, and whether their second tap reached the table is not
+  // something the app should have to handle.
   static async rateApp(userId, rating, comment) {
-    await this.query(
-      `INSERT INTO app_ratings (user_id, rating, comment) VALUES ($1, $2, $3)`,
-      [userId, rating, comment ? String(comment).trim() || null : null],
-    );
+    const text = comment ? String(comment).trim() || null : null;
+    return await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [userId]);
+      const result = await client.query(
+        `INSERT INTO app_ratings (user_id, rating, comment)
+         SELECT $1::uuid, $2::smallint, $3::text
+         WHERE NOT EXISTS (
+           SELECT 1 FROM app_ratings
+           WHERE user_id = $1::uuid
+             AND created_at > NOW() - INTERVAL '60 seconds'
+         )`,
+        [userId, rating, text],
+      );
+      return result.rowCount === 1;
+    });
   }
 
   static async deleteAccount(userId) {

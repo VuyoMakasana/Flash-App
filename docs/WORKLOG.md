@@ -4,6 +4,23 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — One app rating per user per 60 seconds (`fix/app-rating-duplicate-window`, FI-311)
+- **Founder on the audit (#151) and this fix:** FI-311 approved as planned, with four conditions: both statements on the transaction's own client; backdate rather than sleep in tests, and race on separate connections with `Promise.all`; no personal data logged on a skip; no index and no schema change, with a note on the index to add later.
+- **Root cause (confirmed before changing anything):**
+  - `POST /api/users/app-rating` → `UserController.rateApp` validated 1–5, then `User.rateApp` ran a bare `INSERT INTO app_ratings`. No duplicate check anywhere, and the table has no unique constraint (deliberately — the migration comment says the client prompts once per device).
+  - #149 fixed the client side of FI-310, but a retry, an older build or a script could still post repeatedly. Two real rows 0.68 s apart.
+- **Fix (backend only; no migration, no new dependency, no app change):**
+  - `src/models/User.js` `rateApp`: one `BaseModel.transaction`; on the transaction's own client, `SELECT pg_advisory_xact_lock(hashtext($1::text))` then `INSERT ... SELECT ... WHERE NOT EXISTS (a rating for this user in the last 60 seconds)`. Returns true if a row was written, false if skipped.
+  - An advisory lock, not a row lock: there is no row yet to lock, and under READ COMMITTED both concurrent `WHERE NOT EXISTS` checks see nothing. Same primitive and keying as `assignDriver` in `orderStateMachineService`, which is already live.
+  - `src/controllers/userController.js`: comment only. The response stays `201 {success:true}` either way, and nothing is logged on a skip.
+- **Tests (real numbers):**
+  - New `tests/unit/appRatingDuplicate.test.js` (8): asserts the statement order, that the lock is keyed on the user id, that the window is inside the INSERT, that the pool is never used directly, and that a skip logs nothing. **5 of the 8 fail on the pre-fix code** (the 3 that pass are the response-shape ones, which should).
+  - New `tests/integration/appRatingWindow.test.js` (7) against the local Docker Postgres: all 7 pass; **all 7 fail on the pre-fix code**.
+  - **The lock was proved load-bearing:** with it removed but the window check kept, the two race tests fail (both calls insert) and the other five pass. Restored immediately afterwards.
+  - Backend unit: **112 suites, 2,077 tests passed** (was 111/2,069).
+  - Integration on the local Docker DB: see the PR body for the run's real numbers.
+- **Open:** none for FI-311. No index was added, per the founder; `(user_id, created_at)` is the index to add if `app_ratings` ever grows.
+
 ## 2026-12-22 — Admin panel: a chat report can be resolved again (`fix/chat-report-resolve`, FI-307)
 - **Founder on #149 (merged 2026-12-22):** approved. The founder merged it and is publishing the customer OTA. FI-311 approved as planned (60-second window, race-safe, same success response, no new row, no DB change), as its own PR after FI-307. Next: FI-307, then stop for review.
 - **Root cause (confirmed before changing anything):**
