@@ -4,6 +4,23 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Customer app: the report sheet's Done button and the rating pop-up (`fix/report-done-rating-gate`, FI-309, FI-310)
+- **Founder:** two bugs found on real iPhones. Confirm each root cause, fix with the smallest change, then a customer OTA. Plan only for a backend guard on repeat app ratings. The Feed switch stays off in production.
+- **FI-309, the report sheet's Done button (confirmed):**
+  - The Done button used `styles.send` (`flex: 2`). In React Native's Yoga, a positive `flex` sets a zero flex basis (`Node::processFlexBasis`). The sheet doesn't grow, so there's no free space (`CalculateLayout.cpp`, step 5). The button stays at its padding, and the "Done" text gets 0 height: the black bar with no text.
+  - **Fix:** Done has its own style without flex. A tap on the dark backdrop closes the sheet, like Cancel.
+- **FI-310, the rating pop-up (both readings confirmed by tests on the old code):**
+  - (b) After the driver rating, `onRated` cleared App.js's order before `setStep('app')`, so the pop-up closed at once. The next pop-up then opened on the stale "rate Flash" step.
+  - (a) Two quick taps on that Submit posted twice.
+  - **Fix:** the pop-up stays open through the "rate Flash" step, and `onRated` is called once the flow is done. A ref blocks a second tap on both Submits. The steps reset when the pop-up is hidden. Stars got test ids. When the pop-up appears is unchanged (App.js untouched).
+- **FI-311 (Low, open):** the backend accepts any number of app ratings. Plan only, in the PR.
+- **Tests (jest, local; CI doesn't run the app's tests):** customer app **44 suites, 396 tests** passed.
+  - New `__tests__/RatingGateModal.test.js` (10): 7 failed on the old code, all pass now.
+  - New `__tests__/FeedReportSheet.test.js` (5): 3 failed on the old code (the Done style had `flex: 2`; no backdrop), all pass now.
+  - `expo export` (iOS) bundled the app.
+- **Not checked:** on a phone. That needs the OTA.
+- **Next:** founder review, then the customer OTA after merge. Then FI-307.
+
 ## 2026-12-22 — Feed phase 1: Restore post and Restore comment in the admin panel (`feat/feed-restore`)
 - **Founder on PR 5 (#147, merged 2026-12-22):** keep support@flashdelivery.co.za as the contact in the Feed rules (the founder's decision). The website Terms now have the Feed rules as **A18** (flash-website-rebuild PR #6, merged 2026-12-21 22:54 UTC, merge commit `7ebb894`; A18 effective 22 December 2026). Next: this PR, then FI-307. Stop for review each time.
 - **Why:** the founder's decision on PR 3 (#145): Restore post and Restore comment as their own small PR, with a required reason and an audit row in the same transaction, only offered on removed items, and before the Feed switch is ever turned on. **The `feed` switch stays off.**
