@@ -4,6 +4,22 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-22 — Customer and driver app tests now run in CI (`ci/app-tests`, FI-319)
+- **Founder:** approved the simple version (not a matrix), with four conditions: install → tests → audit per app with the audit steps untouched; no secrets and no `EXPO_PUBLIC_*` in CI; no `--forceExit`, `--passWithNoTests`, retries or skips; report the first GitHub run's real numbers.
+- **Why:** the `mobile-check` job only ran `npm ci --ignore-scripts` and `npm audit`. Both apps' jest suites — including every Feed test — ran only when someone ran them by hand, so a backend response change that broke a screen passed CI untouched (audit S-08).
+- **Checked before changing anything:**
+  - Both suites already pass locally: customer app **44 suites / 396 tests**, driver app **16 suites / 144 tests**. Nothing had to be fixed, skipped or weakened.
+  - **No new dependencies needed:** both apps already have `"test": "jest"`, the `jest-expo` preset, `@testing-library/react-native` and `react-test-renderer`.
+  - **`--ignore-scripts` is enough for jest:** the only packages with install scripts are `@sentry/cli` (release uploads), `fsevents` (macOS only) and, in the driver app, `unrs-resolver` (used by `expo lint`).
+  - **No env vars are needed, and adding one would be wrong:** `__tests__/ApiAddress.test.js` in both apps sets and deletes `EXPO_PUBLIC_API_BASE_URL` itself and asserts the error when it is unset. My own shell had no Expo variables set, so the local run did not depend on one either.
+  - `main` has no branch protection, so renaming the job breaks no required check.
+- **Change (`.github/workflows/ci.yml` only):**
+  - Job renamed "Mobile — Tests & Dependency Check", with `timeout-minutes: 20` so a hung render test fails fast instead of sitting for GitHub's 6-hour default.
+  - `npm test -- --ci` for each app, placed between that app's existing install and audit steps. The audit steps are unchanged, `continue-on-error: true` included.
+  - Blocking by design: no `continue-on-error` on the test steps. `--ci` only makes snapshot handling strict (neither app has snapshots).
+- **Tests:** see the PR body for the first GitHub run's real counts and duration.
+- **Open:** none. If a test ever proves flaky on the runner, it gets fixed or reported — never skipped.
+
 ## 2026-12-22 — One app rating per user per 60 seconds (`fix/app-rating-duplicate-window`, FI-311)
 - **Founder on the audit (#151) and this fix:** FI-311 approved as planned, with four conditions: both statements on the transaction's own client; backdate rather than sleep in tests, and race on separate connections with `Promise.all`; no personal data logged on a skip; no index and no schema change, with a note on the index to add later.
 - **Root cause (confirmed before changing anything):**

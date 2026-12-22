@@ -79,8 +79,19 @@ jobs:
           path: backend/coverage/
 
   mobile-check:
-    name: Mobile — Dependency Check
+    name: Mobile — Tests & Dependency Check
     runs-on: ubuntu-latest
+    # FI-319: the app suites had never run on a runner, only on a developer's
+    # machine. A render test that hangs on an open handle would otherwise sit
+    # here for GitHub's 6-hour default; 20 minutes is well clear of the real
+    # runtime (about 2 minutes per app locally) and fails fast if one hangs.
+    timeout-minutes: 20
+
+    # No `env:` block, deliberately. These tests need no secrets and no
+    # EXPO_PUBLIC_* values: __tests__/ApiAddress.test.js in BOTH apps sets and
+    # deletes EXPO_PUBLIC_API_BASE_URL itself, and asserts the error raised
+    # when it is unset -- defining it here would break those tests, not help
+    # them. Any test that needs a value must set it itself.
 
     steps:
       - name: Checkout code
@@ -97,6 +108,22 @@ jobs:
           npm ci --ignore-scripts
           echo "User app dependencies OK"
 
+      # FI-319: the customer app's jest suite, including the Feed tests, never
+      # ran in CI -- only `npm ci` and `npm audit` did -- so a backend response
+      # change that broke a screen passed CI untouched. Blocking on purpose:
+      # no continue-on-error, so a failing app test stops the merge the same
+      # way a failing backend test does.
+      #
+      # `--ignore-scripts` above is enough to run these: the only packages in
+      # this app's lock file with install scripts are @sentry/cli (release
+      # uploads) and fsevents (macOS only), neither of which jest needs.
+      # `--ci` only makes snapshot handling strict; there are no snapshots in
+      # either app today, so it changes nothing now and stops a future test
+      # from quietly writing one here.
+      - name: Run user app tests
+        working-directory: flash-user-app
+        run: npm test -- --ci
+
       - name: Audit user app dependencies
         working-directory: flash-user-app
         run: npm audit --audit-level=high
@@ -107,6 +134,13 @@ jobs:
         run: |
           npm ci --ignore-scripts
           echo "Driver app dependencies OK"
+
+      # Same reasoning as the user app above. This app's lock file adds
+      # unrs-resolver to the install-script list, which `expo lint` uses and
+      # jest does not.
+      - name: Run driver app tests
+        working-directory: flash-driver-app
+        run: npm test -- --ci
 
       - name: Audit driver app dependencies
         working-directory: flash-driver-app
