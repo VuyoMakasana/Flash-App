@@ -78,6 +78,64 @@ function recipientCount(to) {
   return Array.isArray(to) ? to.length : 1;
 }
 
+// FI-313 — who at a store is told about a new order.
+//
+// The same three roles storeOrderRoutes.js already gates order access on
+// (FLASH_STORE_ADMIN_DESIGN.md §5.3's RBAC table: Owner, Store Manager, Sales
+// Staff). Finance, inventory and marketing staff are deliberately excluded:
+// they cannot accept or reject an order, so telling them is noise they cannot
+// act on. Written here, next to getAdminEmails, because it is the same job for
+// a different audience.
+const STORE_ORDER_ROLES = ['owner', 'store_manager', 'sales_staff'];
+
+// stores.owner_email is NULLABLE and is NULL in production for Flash Closet
+// (founder, 2026-12-23), whose only active order-visible account is the owner
+// login in store_users -- so the store_users rows are the real source and
+// owner_email is an extra, not a fallback. Each lookup fails independently:
+// one erroring must not cost the alert the other's addresses.
+async function getStoreOrderRecipients(storeId) {
+  if (!storeId) return [];
+
+  const candidates = [];
+
+  try {
+    const store = await pool.query('SELECT owner_email FROM stores WHERE id = $1', [storeId]);
+    const ownerEmail = store.rows[0]?.owner_email;
+    if (ownerEmail) candidates.push(ownerEmail);
+  } catch (err) {
+    console.error('[Email] Failed to look up store owner_email:', err.message);
+  }
+
+  try {
+    const staff = await pool.query(
+      `SELECT email FROM store_users
+        WHERE store_id = $1
+          AND is_active = true
+          AND role = ANY($2::text[])
+        ORDER BY created_at ASC`,
+      [storeId, STORE_ORDER_ROLES],
+    );
+    for (const row of staff.rows) {
+      if (row.email) candidates.push(row.email);
+    }
+  } catch (err) {
+    console.error('[Email] Failed to look up store order recipients:', err.message);
+  }
+
+  // De-duplicated ignoring case — the same rule getAdminEmails uses above, and
+  // it matters here: owner_email and the owner's store_users row are usually
+  // the same inbox.
+  const seen = new Set();
+  const recipients = [];
+  for (const email of candidates) {
+    const key = String(email ?? '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    recipients.push(email);
+  }
+  return recipients;
+}
+
 // Build transporter once at module load.
 // Reads SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS from environment.
 // Falls back to a "test account" logger in development when SMTP is not configured.
@@ -201,6 +259,60 @@ async function sendEmail({ to, subject, html, text }) {
 
   console.log(`[Email] Sent to ${recipientCount(to)} recipient(s) via SMTP — messageId: ${info.messageId}`);
   return info;
+}
+
+// ─── Admin alerts: one send per recipient ──────────────────────────────────
+// Every admin alert used to go out as ONE send with the whole recipient list
+// in `to`. On 2026-12-22 a real "Action needed" / "Missed order" pair never
+// arrived while one admin address sat on Resend's bounce list, and nothing in
+// the logs could say whether Resend had dropped that one recipient or refused
+// the whole message: the only thing kept from the response was its id.
+//
+// Resend's own documentation does not state what happens to the other
+// recipients when one address in `to` is suppressed, so this does NOT claim to
+// fix suppression. What it does is make one address unable to affect the
+// others, and make a failure visible: each recipient is its own send, with its
+// own id and its own log line, so one rejection no longer costs every admin
+// the alert.
+//
+// Throws only when EVERY recipient failed -- that preserves the previous
+// contract (a single multi-recipient send threw on an API error, and all seven
+// callers catch), while a partial success now reports rather than throws.
+//
+// Log lines carry the alert type and the recipient's INDEX, never the address:
+// addresses are personal data, which is the same reason recipientCount() above
+// exists.
+// A provider's own error text can quote the address it rejected ("the
+// recipient x@y.com is suppressed"), so the message is redacted before it
+// reaches a log line. The rule is that an address never gets logged, and
+// "unless the provider puts it there" is not a rule.
+function redactEmails(message) {
+  return String(message ?? '').replace(/[^\s@,;<>"']+@[^\s@,;<>"']+\.[^\s@,;<>"']+/g, '[address]');
+}
+
+async function sendAdminAlert({ alertType, to, subject, html, text }) {
+  const recipients = Array.isArray(to) ? to : [to];
+  const results = [];
+  let sent = 0;
+
+  for (let i = 0; i < recipients.length; i += 1) {
+    try {
+      const info = await sendEmail({ to: recipients[i], subject, html, text });
+      sent += 1;
+      results.push({ index: i, ok: true, messageId: info?.messageId ?? null });
+      console.log(`[Email] ${alertType}: recipient ${i} sent — id: ${info?.messageId ?? 'none'}`);
+    } catch (err) {
+      const reason = redactEmails(err.message);
+      results.push({ index: i, ok: false, error: reason });
+      console.warn(`[Email] ${alertType}: recipient ${i} failed — ${reason}`);
+    }
+  }
+
+  if (recipients.length > 0 && sent === 0) {
+    throw new Error(`${alertType}: all ${recipients.length} recipient(s) failed`);
+  }
+
+  return { sent, total: recipients.length, results };
 }
 
 // ─── Password Reset ────────────────────────────────────────────────────────
@@ -335,7 +447,8 @@ async function sendReturnAwaitingReviewEmail({ returnId, orderNumber, refundAmou
     return null;
   }
 
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'return_awaiting_review',
     to:      adminEmails,
     subject: `Return ready for final review — ${orderNumber}`,
     text:    `Return ${returnId} (order ${orderNumber}) has been delivered back to the store and is awaiting your final decision.\n\nRefund amount if approved: R${parseFloat(refundAmount).toFixed(2)}\n\nFinalize or reject via POST /api/returns/${returnId}/finalize-refund or /reject.`,
@@ -381,7 +494,8 @@ async function sendSosAlertEmail({ alertId, orderId, orderNumber, triggeredByRol
     ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
     : null;
 
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'sos_alert',
     to:      adminEmails,
     subject: `SOS ALERT — order ${orderNumber || orderId}`,
     text:    `An SOS alert was just triggered by a ${triggeredByRole} on order ${orderNumber || orderId}.\n\n`
@@ -436,7 +550,8 @@ async function sendOrderEscalationEmail({ id, order_number, total }, stage) {
   const stageLabel = ESCALATION_STAGE_LABEL[stage] || stage;
   const amount = parseFloat(total || 0).toFixed(2);
 
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'order_escalation',
     to:      adminEmails,
     subject: `Action needed — order ${order_number} still ${stageLabel}`,
     text:    `Order ${order_number} (R${amount}) has been ${stageLabel} for a while and will be automatically `
@@ -471,7 +586,8 @@ async function sendPaymentAlertEmail({ title, orderId, amount, details = [] }) {
   }
   const amountText = amount != null ? `R${parseFloat(amount).toFixed(2)}` : 'unknown amount';
   const lines = [`Order: ${orderId || 'unknown'}`, `Amount: ${amountText}`, ...details];
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'payment_alert',
     to:      adminEmails,
     subject: `Payment alert — ${title}`,
     text:    `${title}\n\n${lines.join('\n')}\n\nCheck it in the admin panel and in the Paystack dashboard.`,
@@ -501,7 +617,8 @@ async function sendOrderMissedEmail({ id, order_number, total }, stage) {
   const stageLabel = ESCALATION_STAGE_LABEL[stage] || stage;
   const amount = parseFloat(total || 0).toFixed(2);
 
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'order_missed',
     to:      adminEmails,
     subject: `Missed order — ${order_number} was auto-cancelled`,
     text:    `Order ${order_number} (R${amount}) was automatically cancelled just now because it was never `
@@ -554,7 +671,8 @@ async function sendMarketingLeadEmail({ kind, email, role, name, subject, messag
     return null;
   }
 
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'marketing_lead',
     to:      adminEmails,
     subject: subjectLine,
     text:    textBody,
@@ -600,7 +718,8 @@ async function sendAdminAlertEmail({ subject, lines = [] }) {
     return null;
   }
   const textLines = lines.map((l) => String(l ?? ''));
-  return sendEmail({
+  return sendAdminAlert({
+    alertType: 'admin_alert',
     to:      adminEmails,
     subject: `Flash alert — ${subject}`,
     text:    `${subject}\n\n${textLines.join('\n')}\n\nOpen the admin panel to act on it.`,
@@ -831,6 +950,104 @@ your password -- someone else may have access to your account.`,
   });
 }
 
+// ─── Store: a new order is waiting to be accepted (FI-313) ─────────────────
+// Why this exists: a paid order reaching pending_store_acceptance fired four
+// signals and not one reached the store -- the customer got a push, the admin
+// room got a socket alert, and the 5-minute escalation email went to admins
+// only. Whether the store SAW the order depended entirely on somebody having
+// the portal open. On 2026-12-23 a real R400 Flash Closet order was
+// auto-cancelled and refunded for exactly that reason.
+//
+// Deliberately carries NO customer name, address, phone or any other personal
+// data (founder, 2026-12-23): a store needs to know an order is waiting, what
+// is in it and by when -- the customer's details are already in the portal,
+// behind the store's own login, and an email is the wrong place for them.
+//
+// Not in EMAIL_SUBJECTS/TRACKED_EMAIL_KINDS: those map a FIXED subject to the
+// store_users column its delivery status is recorded on, and this subject
+// carries the order number, so it cannot be a key there. Bounce tracking for
+// it would need the order id, which is a different shape of problem.
+async function sendStoreNewOrderEmail({ storeId, orderNumber, total, itemCount, acceptBy }) {
+  const recipients = await getStoreOrderRecipients(storeId);
+  if (!recipients.length) {
+    // Never throws and never logs an address: the store id is enough to find
+    // the store, and the caller treats a missing recipient list as nothing to
+    // do rather than a failure (founder, 2026-12-23).
+    console.warn(`[Email] No order recipients for store ${storeId} — skipping new-order notification`);
+    return null;
+  }
+
+  const amount = `R${Number(total || 0).toFixed(2)}`;
+  const items = Number(itemCount || 0);
+  const itemLabel = `${items} item${items === 1 ? '' : 's'}`;
+  const acceptByText = formatAcceptByTime(acceptBy);
+
+  // STORE_PORTAL_URL has a module-level default (the real portal), so in
+  // practice this is always set. The guard honours the rule that a broken link
+  // is worse than no link (founder, 2026-12-23): blanked deliberately, the
+  // email drops the button and still says where to go.
+  const ordersLink = STORE_PORTAL_URL ? `${STORE_PORTAL_URL}/orders` : null;
+
+  const deadlineLine = acceptByText
+    ? `Accept or reject it by ${acceptByText}, or Flash cancels and refunds it automatically.`
+    : 'Accept or reject it soon, or Flash cancels and refunds it automatically.';
+
+  return sendEmail({
+    to:      recipients,
+    subject: `New Flash order ${orderNumber} — action needed`,
+    text:    `A new order is waiting for your store.
+
+Order:  ${orderNumber}
+Items:  ${itemLabel}
+Total:  ${amount}
+
+${deadlineLine}
+${ordersLink ? `\nOpen the Orders page: ${ordersLink}\n` : '\nOpen the Orders page in your Flash Store Portal.\n'}`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f9fafb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+  <div style="max-width:520px;margin:0 auto;padding:32px 24px">
+    <h2 style="color:#111827;margin-top:0">New order — action needed</h2>
+    <p style="color:#6b7280">A new order is waiting for your store.</p>
+    <table style="width:100%;border-collapse:collapse;margin:20px 0">
+      <tr><td style="color:#6b7280;padding:6px 0">Order</td><td style="color:#111827;font-weight:700;text-align:right">${escapeHtmlLite(String(orderNumber || ''))}</td></tr>
+      <tr><td style="color:#6b7280;padding:6px 0">Items</td><td style="color:#111827;text-align:right">${escapeHtmlLite(itemLabel)}</td></tr>
+      <tr><td style="color:#6b7280;padding:6px 0">Total</td><td style="color:#111827;font-weight:700;text-align:right">${escapeHtmlLite(amount)}</td></tr>
+    </table>
+    <p style="color:#b91c1c;font-size:14px"><strong>${escapeHtmlLite(deadlineLine)}</strong></p>
+    ${ordersLink ? `<div style="text-align:center;margin:28px 0">
+      <a href="${escapeHtmlLite(ordersLink)}" style="display:inline-block;background:#111827;color:#ffffff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:700">Open Orders</a>
+    </div>` : '<p style="color:#6b7280;font-size:13px">Open the Orders page in your Flash Store Portal.</p>'}
+  </div>
+</body>
+</html>`,
+  });
+}
+
+// The accept-by time in South African time, which is the only time a store
+// owner reads a clock in. Returns null rather than a wrong string if the date
+// is missing or unusable, so the caller can drop the figure instead of
+// printing "Invalid Date" at somebody who is counting on it.
+function formatAcceptByTime(acceptBy) {
+  if (!acceptBy) return null;
+  const when = acceptBy instanceof Date ? acceptBy : new Date(acceptBy);
+  if (Number.isNaN(when.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-ZA', {
+      timeZone: 'Africa/Johannesburg',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(when);
+  } catch (_err) {
+    // A Node build without full ICU would throw on the time zone; no figure
+    // beats a figure in the wrong zone.
+    return null;
+  }
+}
+
 module.exports = {
   EMAIL_SUBJECTS,
   TRACKED_EMAIL_KINDS,
@@ -839,6 +1056,7 @@ module.exports = {
   sendPaymentAlertEmail, sendAdminAlertEmail,
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,
   sendStorePayoutDestinationChangedEmail,
+  sendStoreNewOrderEmail,
   // Exported for tests.
-  getAdminEmails, extraAdminAlertEmails,
+  getAdminEmails, extraAdminAlertEmails, getStoreOrderRecipients, sendAdminAlert,
 };

@@ -54,8 +54,13 @@ class StoreOrderController {
       }
       params.push(limit, offset);
       const result = await db.query(
+        // FI-313: updated_at is what the portal's accept-by countdown is built
+        // from -- the cancel-store-acceptance-timeout cron measures its
+        // 15-minute window from updated_at, not created_at, so created_at alone
+        // would show a deadline that is wrong for any order that was paid later
+        // than it was placed (every scheduled_for_morning order, for a start).
         `SELECT o.id, o.order_number, o.status, o.total, o.payment_method,
-                o.created_at, o.delivery_mode,
+                o.created_at, o.updated_at, o.delivery_mode,
                 u.name as customer_name, d.name as driver_name
          FROM orders o
          LEFT JOIN users u ON u.id = o.user_id

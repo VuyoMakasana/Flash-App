@@ -4,6 +4,8 @@ import { statusInfo } from '../utils/orderStatus';
 import PortalLayout from '../components/PortalLayout';
 import { useStoreSocket } from '../hooks/useStoreSocket';
 import { useOrderPolling } from '../hooks/useOrderPolling';
+import { useNewOrderSound } from '../hooks/useNewOrderSound';
+import { acceptDeadlineState } from '../utils/acceptDeadline';
 
 const PENDING = 'pending_store_acceptance';
 const pendingIdsOf = (rows) => rows.filter((o) => o.status === PENDING).map((o) => o.id);
@@ -68,6 +70,33 @@ export default function OrdersPage() {
   // manual page load. Goes through the same no-overlap refresh as polling.
   useStoreSocket(refreshOrders);
 
+  // FI-313: a sound when a genuinely unseen order arrives. `newIds` already
+  // excludes everything present at the first load and everything seen on window
+  // focus, so a refresh cannot re-beep for an order the owner has looked at.
+  const sound = useNewOrderSound();
+  const { play: playNewOrderSound } = sound;
+  const beepedForRef = useRef(new Set());
+  useEffect(() => {
+    let fresh = false;
+    for (const id of newIds) {
+      if (!beepedForRef.current.has(id)) {
+        beepedForRef.current.add(id);
+        fresh = true;
+      }
+    }
+    if (fresh) playNewOrderSound();
+  }, [newIds, playNewOrderSound]);
+
+  // FI-313: one ticking clock for the whole page, so the countdowns move
+  // without every row owning a timer. Only runs while something is pending.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hasPending = orders.some((o) => o.status === PENDING);
+  useEffect(() => {
+    if (!hasPending) return undefined;
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [hasPending]);
+
   // E3: the owner is looking again: every pending order loaded so far counts
   // as seen.
   useEffect(() => {
@@ -119,6 +148,9 @@ export default function OrdersPage() {
   return (
     <PortalLayout>
       <h1>Orders</h1>
+      {/* Not shown to a role that cannot see orders (a Finance login 403s
+          here): a sound switch for orders they will never be shown is noise. */}
+      {!accessDenied && <SoundControl sound={sound} />}
       {error && <p className="form-error">{error}</p>}
       {loading ? (
         <p>Loading…</p>
@@ -132,6 +164,7 @@ export default function OrdersPage() {
                   key={order.id}
                   order={order}
                   isNew={newIds.has(order.id)}
+                  deadline={acceptDeadlineState(order.updated_at, nowMs)}
                   actioning={actioningId === order.id}
                   actions={
                     <>
@@ -187,7 +220,34 @@ export default function OrdersPage() {
   );
 }
 
-function OrderRow({ order, actions, actioning, isNew = false }) {
+// FI-313: the owner's switch for the new-order sound, and the honest report of
+// whether it can actually play. It is a real <button>, so the click that turns
+// it on is the user gesture the browser needs to unlock audio (see
+// useNewOrderSound) -- which is why this cannot be a checkbox toggled from
+// code, or a preference set anywhere but here.
+function SoundControl({ sound }) {
+  const { enabled, blocked, toggle } = sound;
+  return (
+    <p className="order-sound-control">
+      <button
+        type="button"
+        className="btn-sound-toggle"
+        onClick={toggle}
+        aria-pressed={enabled}
+        data-testid="order-sound-toggle"
+      >
+        {enabled ? 'Alert sound: on' : 'Alert sound: off'}
+      </button>
+      {enabled && blocked && (
+        <span className="order-sound-blocked" data-testid="order-sound-blocked">
+          {' '}Your browser is blocking the sound — click the button again to allow it.
+        </span>
+      )}
+    </p>
+  );
+}
+
+function OrderRow({ order, actions, actioning, isNew = false, deadline = null }) {
   const { label, tone } = statusInfo(order.status);
   return (
     <div className={isNew ? 'order-row order-row-new' : 'order-row'} data-new={isNew ? 'true' : undefined}>
@@ -198,6 +258,17 @@ function OrderRow({ order, actions, actioning, isNew = false }) {
         <span className={`status-label status-${tone}`}>{label}</span>
         <span>R{Number(order.total).toFixed(2)}</span>
       </div>
+      {deadline && (
+        <span
+          className={deadline.urgent ? 'order-deadline order-deadline-urgent' : 'order-deadline'}
+          data-testid="order-deadline"
+          data-urgent={deadline.urgent ? 'true' : undefined}
+        >
+          {deadline.overdue
+            ? 'Overdue'
+            : `Accept by ${deadline.clock} · ${deadline.label}`}
+        </span>
+      )}
       {actioning ? <span>Working…</span> : <div className="order-row-actions">{actions}</div>}
     </div>
   );

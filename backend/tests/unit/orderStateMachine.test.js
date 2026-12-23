@@ -71,6 +71,10 @@ beforeEach(() => {
   // would throw on that .catch() call, so give it a real resolved promise.
   notificationService.notifyUserOrderUpdate = jest.fn().mockResolvedValue();
   emailService.sendReturnAwaitingReviewEmail = jest.fn().mockResolvedValue();
+  // FI-313: the store's new-order email, fired from updateOrderStatus's own
+  // post-COMMIT block. Same reason as notifyUserOrderUpdate above — the real
+  // code awaits it, so the automock's undefined return would throw.
+  emailService.sendStoreNewOrderEmail = jest.fn().mockResolvedValue();
   pool.query = jest.fn().mockResolvedValue({ rows: [] });
 });
 
@@ -396,5 +400,144 @@ describe('requeueOrderForDriverSearch', () => {
     const result = await requeueOrderForDriverSearch('o1');
     expect(result.status).toBe('waiting_for_driver');
     expect(result.driver_id).toBeNull();
+  });
+});
+
+// ─── FI-313: the store's new-order alert ───────────────────────────────────
+// A paid order reaching pending_store_acceptance fired four signals and not
+// one reached the store. The alert is hooked on the TRANSITION rather than at
+// each call site, because the call sites had already missed one (the
+// scheduled_for_morning release raised no admin alert at all).
+
+describe('notifyStoreNewOrder, via updateOrderStatus', () => {
+  const PAID = {
+    id: 'o1',
+    status: 'paid',
+    user_id: 'u1',
+    store_id: 's1',
+    order_number: 'FLASH-TEST-0001',
+    total: '400.00',
+    updated_at: '2026-12-23T10:00:00.000Z',
+  };
+
+  test('entering pending_store_acceptance emails the store exactly once', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+    pool.query = jest.fn().mockResolvedValue({ rows: [{ units: '3' }] });
+
+    await updateOrderStatus('o1', 'pending_store_acceptance');
+
+    expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledTimes(1);
+    expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 's1',
+        orderNumber: 'FLASH-TEST-0001',
+        total: '400.00',
+        itemCount: 3,
+      }),
+    );
+  });
+
+  test('the accept-by time is updated_at + 15 minutes, the conservative window', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+
+    await updateOrderStatus('o1', 'pending_store_acceptance');
+
+    const { acceptBy } = emailService.sendStoreNewOrderEmail.mock.calls[0][0];
+    expect(acceptBy.toISOString()).toBe('2026-12-23T10:15:00.000Z');
+  });
+
+  test('any other transition never emails the store', async () => {
+    const client = makeClient({ ...PAID, status: 'waiting_for_driver' }, {
+      applyUpdate: (row) => ({ ...row, status: 'driver_assigned' }),
+    });
+    pool.connect.mockResolvedValue(client);
+
+    await updateOrderStatus('o1', 'driver_assigned');
+
+    expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
+  });
+
+  test('an order with no store_id is skipped, with no email and no throw', async () => {
+    const client = makeClient({ ...PAID, store_id: null }, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+
+    await expect(updateOrderStatus('o1', 'pending_store_acceptance')).resolves.toMatchObject({
+      status: 'pending_store_acceptance',
+    });
+    expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
+  });
+
+  test('an email failure never fails or rolls back the transition', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+    emailService.sendStoreNewOrderEmail = jest.fn().mockRejectedValue(new Error('Resend down'));
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await updateOrderStatus('o1', 'pending_store_acceptance');
+
+    expect(result.status).toBe('pending_store_acceptance');
+    expect(client.calls.some(([sql]) => /ROLLBACK/i.test(sql))).toBe(false);
+    expect(client.calls.some(([sql]) => /COMMIT/i.test(sql))).toBe(true);
+    jest.restoreAllMocks();
+  });
+
+  test('an item-count lookup failure still sends the alert', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+    pool.query = jest.fn().mockRejectedValue(new Error('connection reset'));
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await updateOrderStatus('o1', 'pending_store_acceptance');
+
+    expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ itemCount: 0 }),
+    );
+    jest.restoreAllMocks();
+  });
+
+  test('with externalClient the hook does not fire: side effects are the caller\'s job', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+
+    await updateOrderStatus('o1', 'pending_store_acceptance', { externalClient: client });
+
+    expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
+    // And paymentController.cashOnDelivery, the one such caller, fires it
+    // itself after its own COMMIT — asserted at the source below.
+  });
+});
+
+describe('FI-313: the call sites that must fire the alert themselves', () => {
+  const read = (p) => require('fs').readFileSync(require('path').join(__dirname, '../../src', p), 'utf8');
+
+  test('paymentController fires notifyStoreNewOrder after its own COMMIT (externalClient path)', () => {
+    const src = read('controllers/paymentController.js');
+    expect(src).toMatch(/notifyStoreNewOrder/);
+    // After the admin alert, which is itself after the COMMIT.
+    const commitAt = src.indexOf("await client.query('COMMIT')");
+    expect(commitAt).toBeGreaterThan(-1);
+    expect(src.indexOf('notifyStoreNewOrder(finalOrder)')).toBeGreaterThan(commitAt);
+  });
+
+  test('the overnight release now raises the admin alert it never had', () => {
+    const src = read('server.js');
+    const releaseAt = src.indexOf("[OperatingHours] Released scheduled order");
+    expect(releaseAt).toBeGreaterThan(-1);
+    // The alert sits in the same block as the release log line.
+    const block = src.slice(Math.max(0, releaseAt - 1200), releaseAt);
+    expect(block).toMatch(/notifyAdminNewOrderPendingAcceptance\(released, _io\)/);
   });
 });

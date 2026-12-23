@@ -173,6 +173,22 @@ input, textarea, select {
 /* E3: a new order that arrived since the owner last looked at this tab. */
 .order-row-new { outline: 2px solid #e67e22; background: #fff3e0; }
 
+/* FI-313: how long is left to accept, and the sound switch. The urgent state
+   (under 5 minutes) and Overdue use the same red as .form-error so the page has
+   one vocabulary for "this needs you now", not two. */
+.order-deadline {
+  font-size: 13px; font-weight: 600; color: #8a6d3b; white-space: nowrap;
+  padding: 4px 10px; border-radius: 999px; background: #fdf3e2;
+}
+.order-deadline-urgent { color: #b91c1c; background: #fde8e8; }
+.order-sound-control { margin: -8px 0 16px; font-size: 13px; }
+.btn-sound-toggle {
+  background: #fff; border: 1px solid #d4d4d8; border-radius: 999px;
+  padding: 6px 14px; font-size: 13px; cursor: pointer; color: #3f3f46;
+}
+.btn-sound-toggle[aria-pressed='true'] { border-color: #16a34a; color: #15803d; font-weight: 600; }
+.order-sound-blocked { color: #b91c1c; }
+
 .analytics-summary { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
 .analytics-tile {
   background: #fff; border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);

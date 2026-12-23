@@ -11,6 +11,12 @@
  *  - the admins lookup failing (or finding nobody) still sends to the extras;
  *  - every one of the seven admin alert functions uses this list;
  *  - the "sent" log line gives a count, never the addresses.
+ *
+ * FI-313 (2026-12-23): those seven alerts now send ONE EMAIL PER RECIPIENT
+ * instead of one email addressed to all of them, so that one blocked address
+ * cannot share a request with a working one. Every assertion below about WHO
+ * gets an alert is unchanged; the assertions about HOW MANY requests carry it
+ * were updated, and a new case pins one-address-per-send.
  */
 jest.mock('../../src/config/database');
 
@@ -111,8 +117,12 @@ describe('every admin alert function uses the list (real send through the Resend
     sendAdminAlertEmail: (m) => m.sendAdminAlertEmail({ subject: 'a new driver application', lines: ['x'] }),
   };
 
+  // FI-313: admin alerts are now ONE SEND PER RECIPIENT, so every send is
+  // collected and `recipients` is the list they cover between them. The
+  // property these tests exist for -- every alert reaches the admins plus the
+  // extras -- is unchanged; only the number of requests is.
   async function sendWith(name, { extra, adminsFail = false }) {
-    let sent = null;
+    const sends = [];
     const logs = [];
     await jest.isolateModulesAsync(async () => {
       const savedKey = process.env.RESEND_API_KEY;
@@ -120,7 +130,7 @@ describe('every admin alert function uses the list (real send through the Resend
       if (extra === undefined) delete process.env.ADMIN_ALERT_EXTRA_EMAILS;
       else process.env.ADMIN_ALERT_EXTRA_EMAILS = extra;
       global.fetch = jest.fn(async (_url, init) => {
-        sent = JSON.parse(init.body);
+        sends.push(JSON.parse(init.body));
         return { ok: true, json: async () => ({ id: 'em_1' }) };
       });
       console.log.mockImplementation((...args) => logs.push(args.join(' ')));
@@ -132,28 +142,40 @@ describe('every admin alert function uses the list (real send through the Resend
       await CALLS[name](m);
       if (savedKey === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = savedKey;
     });
-    return { sent, logs };
+    return { sends, recipients: sends.flatMap((s) => s.to), logs };
   }
 
   test.each(Object.keys(CALLS))('%s: admins plus the extra', async (name) => {
-    const { sent } = await sendWith(name, { extra: 'backup@gmail.test' });
-    expect(sent.to).toEqual(['founder@flash.test', 'ops@flash.test', 'backup@gmail.test']);
+    const { recipients } = await sendWith(name, { extra: 'backup@gmail.test' });
+    expect(recipients).toEqual(['founder@flash.test', 'ops@flash.test', 'backup@gmail.test']);
   });
 
   test.each(Object.keys(CALLS))('%s: unset, exactly the admins (today)', async (name) => {
-    const { sent } = await sendWith(name, { extra: undefined });
-    expect(sent.to).toEqual(['founder@flash.test', 'ops@flash.test']);
+    const { recipients } = await sendWith(name, { extra: undefined });
+    expect(recipients).toEqual(['founder@flash.test', 'ops@flash.test']);
   });
 
   test.each(Object.keys(CALLS))('%s: admins lookup fails, the extra still gets it', async (name) => {
-    const { sent } = await sendWith(name, { extra: 'backup@gmail.test', adminsFail: true });
-    expect(sent.to).toEqual(['backup@gmail.test']);
+    const { recipients } = await sendWith(name, { extra: 'backup@gmail.test', adminsFail: true });
+    expect(recipients).toEqual(['backup@gmail.test']);
   });
 
-  test('the "sent" log line gives a count, never an address', async () => {
+  // FI-313: the point of the change. One address can no longer share a request
+  // with another, so one blocked address cannot take the others down with it.
+  test.each(Object.keys(CALLS))('%s: one send per recipient, one address each', async (name) => {
+    const { sends } = await sendWith(name, { extra: 'backup@gmail.test' });
+    expect(sends).toHaveLength(3);
+    for (const send of sends) expect(send.to).toHaveLength(1);
+  });
+
+  test('the log lines give counts and recipient indexes, never an address', async () => {
     const { logs } = await sendWith('sendAdminAlertEmail', { extra: 'backup@gmail.test' });
-    const line = logs.find((l) => l.includes('[Email] Sent to'));
-    expect(line).toMatch(/Sent to 3 recipient\(s\) via Resend API/);
+    // One "Sent to 1 recipient(s)" per send, now that each send is one address.
+    expect(logs.filter((l) => /Sent to 1 recipient\(s\) via Resend API/.test(l))).toHaveLength(3);
+    // And one per-recipient line per send, identified by index, not address.
+    for (const index of [0, 1, 2]) {
+      expect(logs.some((l) => l.includes(`admin_alert: recipient ${index} sent`))).toBe(true);
+    }
     expect(logs.join('\n')).not.toMatch(/@/);
   });
 });

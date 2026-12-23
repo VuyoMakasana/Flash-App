@@ -49,12 +49,15 @@ afterEach(() => jest.restoreAllMocks());
 
 describe('sendAdminAlertEmail', () => {
   test('goes to every admin, with every value escaped (names come from users)', async () => {
-    let sent;
+    // FI-313: admin alerts are now ONE SEND PER RECIPIENT, so every send is
+    // collected rather than only the last. The property under test is
+    // unchanged -- the alert reaches every admin -- only the mechanism is.
+    const sends = [];
     await jest.isolateModulesAsync(async () => {
       const saved = process.env.RESEND_API_KEY;
       process.env.RESEND_API_KEY = 're_test_key_for_unit_tests';
       global.fetch = jest.fn(async (_url, init) => {
-        sent = JSON.parse(init.body);
+        sends.push(JSON.parse(init.body));
         return { ok: true, json: async () => ({ id: 'em_1' }) };
       });
       const db = require('../../src/config/database');
@@ -63,7 +66,12 @@ describe('sendAdminAlertEmail', () => {
       await sendAdminAlertEmail({ subject: 'a new driver application', lines: ['Driver: <script>x</script>'] });
       if (saved === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = saved;
     });
-    expect(sent.to).toEqual(['a@flash.test', 'b@flash.test']);
+    const sent = sends[0];
+    expect(sends).toHaveLength(2);
+    expect(sends.flatMap((s) => s.to)).toEqual(['a@flash.test', 'b@flash.test']);
+    // Each send carries exactly one address — that is the whole point: one
+    // blocked address can no longer be in the same request as a working one.
+    for (const s of sends) expect(s.to).toHaveLength(1);
     expect(sent.subject).toBe('Flash alert — a new driver application');
     expect(sent.html).not.toMatch(/<script>/);
     expect(sent.html).toMatch(/&lt;script&gt;/);
