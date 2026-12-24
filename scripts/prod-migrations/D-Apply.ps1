@@ -15,6 +15,13 @@
 #   5. a local rehearsal on step A's dump of production (no network) produces
 #      exactly the AFTER fingerprint (BEFORE with -Rollback), a second run is a
 #      no-op, and a wrong file_sha is refused;
+#      For a DATA-ONLY file (one whose header says exactly 'data-only: yes',
+#      i.e. it changes rows and no schema), check 5 instead asserts that the
+#      schema is IDENTICAL before and after - on the local copy and between
+#      BEFORE and AFTER - and refuses if it moved at all. For such a file
+#      "the delta matches" is meaningless (the delta is empty) while "the
+#      schema did not move" is a stronger statement. Checks 1-4, 6 and 7 are
+#      exactly the same for both kinds of file.
 #   6. you type the confirmation;
 #   7. production, re-checked just before applying, still matches BEFORE
 #      (AFTER with -Rollback).
@@ -117,7 +124,23 @@ $r3 = Get-FlashFingerprint -WorkDir $work -InName 'rehearsal_after_3.sql' -OutNa
 $rb = Get-FlashFingerprint -WorkDir $work -InName 'rehearsal_rolled_back.sql' -OutName 'rehearsal_rolled_back_normalized.sql'
 Write-FlashCheck 'rehearsal: second apply changes nothing' ($r2.Sha -eq $r1.Sha)
 Write-FlashCheck 'rehearsal: refused wrong file_sha changed nothing' ($r3.Sha -eq $r1.Sha)
-if ($Rollback) {
+if ($m.DataOnly) {
+    # A data-only file must move no schema at all. Two 'equal' comparisons say
+    # so, and both must hold: the local copy's schema is the same before and
+    # after the file ran, and the two fingerprints the header declares really
+    # are the same schema. (schema_delta.py's 'same-delta' mode cannot be used
+    # here: it treats an empty delta as a failure on purpose, so that a schema
+    # migration which silently did nothing can never pass - FI-348.)
+    Write-Host '  DATA-ONLY migration: the schema must be IDENTICAL before and after.'
+    if ($Rollback) {
+        Write-FlashCheck 'rehearsal: rollback changed no schema on the local copy' (Test-FlashSchemaDelta -WorkDir $work -Mode 'equal' -Files @('rehearsal_before_normalized.sql', 'rehearsal_rolled_back_normalized.sql'))
+        Write-FlashCheck 'expected: AFTER and BEFORE are the same schema' (Test-FlashSchemaDelta -WorkDir $work -Mode 'equal' -Files @($afterRef, 'before_normalized.sql'))
+    } else {
+        Write-FlashCheck 'rehearsal: apply changed no schema on the local copy' (Test-FlashSchemaDelta -WorkDir $work -Mode 'equal' -Files @('rehearsal_before_normalized.sql', 'rehearsal_after_1_normalized.sql'))
+        Write-FlashCheck 'expected: BEFORE and AFTER are the same schema' (Test-FlashSchemaDelta -WorkDir $work -Mode 'equal' -Files @('before_normalized.sql', $afterRef))
+        Write-FlashCheck 'rehearsal: rollback returns exactly to the start' ($rb.Sha -eq $r0.Sha)
+    }
+} elseif ($Rollback) {
     Write-FlashCheck 'rehearsal: re-applying on the AFTER schema is a no-op' ($r1.Sha -eq $r0.Sha)
     Write-Host '  rollback change on the local copy vs the expected change AFTER -> BEFORE:'
     Write-FlashCheck 'rehearsal: rollback makes exactly the change AFTER -> BEFORE' (Test-FlashSchemaDelta -WorkDir $work -Mode 'same-delta' -Files @('rehearsal_before_normalized.sql', 'rehearsal_rolled_back_normalized.sql', $afterRef, 'before_normalized.sql'))
@@ -129,6 +152,10 @@ if ($Rollback) {
 
 # 6. confirmation
 Write-FlashStep '6. Confirmation'
+if ($m.DataOnly) {
+    Write-Host '  DATA-ONLY migration: schema must stay unchanged'
+    Write-Host '  It changes ROWS, not structure. Step E must report the same fingerprint it reports now.'
+}
 $sast = Get-FlashSastNow
 $minutes = $sast.Hour * 60 + $sast.Minute
 Write-Host ("  time now (SAST): " + $sast.ToString('yyyy-MM-dd HH:mm'))

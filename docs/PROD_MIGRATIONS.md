@@ -74,6 +74,22 @@ The rule that follows:
   - step C compares the restored backup with step A's dump restored the same way;
   - step D's rehearsal checks that the copy's *change* (before → after) equals BEFORE → AFTER (`schema_delta.py same-delta`), and that the rollback returns the copy exactly to its start.
 
+### Data-only migrations (`-- data-only: yes`, added 2026-12-24, FI-348)
+A migration that corrects **rows** and changes no structure has BEFORE == AFTER, which both of the checks above refuse: the test asserts BEFORE != AFTER for every file, and `same_delta()` ends `return 0 if (ok and (aa or ar)) else 1`, so an *empty* delta exits 1 on purpose (it is what stops a migration that silently did nothing from passing as if it had worked).
+
+Such a file carries one extra header line, spelled exactly:
+
+```
+-- data-only: yes
+```
+
+- The value must be exactly `yes`. `Get-FlashMigration` refuses `Yes`, `YES`, `true`, `no`, `1` and anything else.
+- The pairing is enforced **both ways**, so the header cannot be used to dodge the delta check: a file that says `data-only: yes` must have BEFORE == AFTER, and a file that does not must have BEFORE != AFTER. Both refusals come from `Get-FlashMigration`, which every step calls, and the same pairing is asserted in `migrationFile.test.js` for every file in the repo.
+- **Step D requires everything it requires today**: step A less than 12 h old, the verified backup from B/C less than 24 h old, the second-review link, the production re-check immediately before applying, and the typed `OUTSIDE WINDOW` and `APPLY vNN`. The only difference is check 5, which for a data-only file swaps *delta matches* for `schema_delta.py`'s existing `equal` mode, asserted on **both** sides: the rehearsal must show the apply moved no schema on the local copy, and the file's BEFORE and AFTER must describe the same schema. On `-Rollback` it checks the same two things for the rollback.
+- Step D prints `DATA-ONLY migration: schema must stay unchanged` before both confirmations.
+- `schema_delta.py` is unchanged; `equal` mode already existed. `A-ReadOnlyChecks.ps1`, `E-Verify.ps1` and `rehearse.sh` need nothing: a data-only file leaves the fingerprint where it was, so step E's "production == AFTER == committed baseline" passes unmodified.
+- Step D's own `rehearse.sh` restores a **schema-only** dump, so a data-only file's row guards find nothing and it early-returns with a NOTICE. That proves the schema does not move, and nothing else. The row-level behaviour must be rehearsed separately against a copy that has the measured rows (see `scripts/schema-baseline/v52_rehearsal.sh`, the first example).
+
 ## 4. Writing a migration (developer)
 
 1. Write `vNN_<name>.sql` from v42's pattern:
@@ -84,6 +100,7 @@ The rule that follows:
 
    Then write its `rollback/…rollback.sql`.
    **Guards check the schema, never data.** Step D's rehearsal restores a **schema-only** dump, where every table, the ledger included, is empty. A guard such as "refuse unless the ledger has a v43 row" therefore fails in every rehearsal. Check a schema fact instead: v44 checks RLS on `schema_migrations_ledger`, which is v43's visible effect.
+   **A data-only file** (rows, no structure) adds `-- data-only: yes` to the header, repeats BEFORE as AFTER, skips step 3 below (there is nothing to derive), and is rehearsed separately against a copy that has the real rows — see §3's data-only subsection and `scripts/schema-baseline/v52_rehearsal.sh`.
 2. Add `migrateVNN` to `migrate.js`: one line calling `applyMigrationFile`. Move `pool.end()` to it.
 3. **Compute AFTER** (all local, throwaway containers):
    `baseline_to_restorable.py <baseline>` → a local prod-shaped DB (its re-dump differs from the baseline only by the §3 re-spelling) → `rehearse.sh` → `schema_delta.py apply <baseline> rehearsal_before rehearsal_after_1` → the new baseline → its sha256 = AFTER; the old baseline's sha256 = BEFORE.
@@ -275,7 +292,8 @@ Then revert the migration PR, so the committed baseline matches production again
 | v48 | #125 (merged `bb857da`); the code that uses it is #124 (merged `916b9e0`) | **Applied 2026-12-11 18:20:47 SAST by the founder** (ledger `applied_at`). **No step E record was posted at the time** ([second review](https://github.com/VuyoMakasana/Flash-App/pull/124#issuecomment-7621783572)). Confirmed after the fact by v49 step A; see the v48 details | `4bcf5794…6e66dd43c` | `f199d6f3…9b520ed2` (81,491 bytes, 70 tables) | `ca5145742f5a741d419bdf8913964116b280a6c12bef64811e25863d90ca998e` = file sha; ledger `applied_at 2026-12-11 16:20:47 UTC` |
 | v49 | #133 (merged `50a096c`) | **Applied 2026-12-17 01:02 SAST by the founder**, outside the 06:45–19:45 awake window (rule 8). Steps A–E and the RLS readiness check passed; security advisor 01:04 SAST ([second review](https://github.com/VuyoMakasana/Flash-App/pull/133#issuecomment-7788339598)) | `f199d6f3…9b520ed2` | `3b527319…e012b7ad` (81,539 bytes, 70 tables) | `374fd06867eae5e11e1873a3bda5b48d35da34b1bb731cfbff5fa1b8530c8ea3` = file sha; ledger `applied_at 2026-12-16 23:02:02 UTC` |
 | v50 | #143 (merged `0dc126e`); the Feed code that uses it is PRs 2–5 (PR 2 = backend) | **Applied 2026-12-21 21:34 SAST by the founder**, outside the 06:45–19:45 awake window (rule 8). Step D `APPLY COMMITTED`; step E passed; security advisor 0 ERROR / 0 WARN ([second review](https://github.com/VuyoMakasana/Flash-App/pull/143#issuecomment-7923511376)) | `3b527319…e012b7ad` | `a34e3f32…2d4224e0` (84,473 bytes, 71 tables) | `73a3d32b912089dda4d225600cc54d392a99d907b7a31c6eaa11a5cb70707e43` = file sha (ledger, confirmed by the founder 2026-12-21) |
-| v51 | (this PR, migration only; the code that uses the table is a later Stage A PR) | *pending: second review; the founder runs steps A–E after this PR merges and BEFORE the Stage A PR that moves the counter into it merges* | `a34e3f32…2d4224e0` | `053c2128…08d2fb75` (85,103 bytes, 72 tables) | *pending* (file `7811c23b…32b03b41`, rollback `30984fb2…b55dbbc5`) |
+| v51 | #159 (merged `c77a95e`); the code that uses the table is a later Stage A PR | *pending: the founder runs steps A–E after merge and BEFORE the Stage A PR that moves the counter into it merges* | `a34e3f32…2d4224e0` | `053c2128…08d2fb75` (85,103 bytes, 72 tables) | *pending* (file `7811c23b…32b03b41`, rollback `30984fb2…b55dbbc5`) |
+| v52 | (this PR; **data-only**, see §3) | *pending: second review; the founder runs steps A–E **after v51**, as its own separate run, outside 06:45–19:45* | `053c2128…08d2fb75` | `053c2128…08d2fb75` (**identical — it changes rows, not structure**) | *pending* (file `3764600a…6da4a177`, rollback `ea51b785…37484f1e`) |
 
 **v44 details (from the step E record):**
 - **Backup (step B):** `flash_public_20261121_140851_pre-v44.dump`, sha256 `94563bd59daf5f30e690fe7a72a17317202c3740f038d685ee466a78e717de30`, verified by step C.
@@ -330,3 +348,15 @@ Then revert the migration PR, so the committed baseline matches production again
 - **Review note carried into PR 2:** `feed_post_products.store_id` (and `product_id`) are `varchar(100)`, while `stores.id` and `flash_inventory.id` are `uuid`. They are not foreign keys. The Feed code never trusts them as links: a tagged product is checked to be the store's own active product before it is written, and every customer read matches it against the post's own `store_id`.
 - **Switches:** `feed` seeded **off**, and it stays off until the founder switches it on; `driver_free_month` seeded on.
 - **Applied by the founder through the A–E scripts.** No Claude Code session touched production.
+
+**v52 details (written 2026-12-24, not yet applied):**
+- **Data-only** (§3): the only file in the repo with `-- data-only: yes`. BEFORE == AFTER == `053c212816a5d9cb2b0cd1f9f221472be1653ac623ea132978d54aba08d2fb75`. Step E must report that same fingerprint, unchanged.
+- **What it corrects:** one driver's wallet, which still carries the effects of five cash test orders delivered 2026-08-01/02. `driver_wallets` goes from `wallet_balance 147.45 / pending_balance 202.50 / cash_commission_debt 47.50 / unpaid_cash_deliveries 2` to `135.00 / 0.00 / 0.00 / 0`; 11 `driver_wallet_ledger` rows on the five test orders and 2 `driver_commission_debts` rows are deleted.
+- **The R135.00 is real money and is never touched.** It is the released payout for the one genuine card order. Its two ledger rows (`pending_credit 135.00`, `available_credit 135.00`) are captured by id before the deletes and asserted unchanged afterwards.
+- **It deletes no orders, users or stores.** Removing the test orders themselves is a separate, later plan.
+- **Payment safety (founder's condition):** before any delete it refuses unless all five test orders are `payment_method = 'cash'`, none has a `paystack_reference`, and none has a `payments` row whose provider is paystack and whose status is settled. Any other Paystack row on them raises a NOTICE and does not block.
+- **Guards, then arithmetic:** section 1 checks schema facts only (so step D's schema-only rehearsal can run it); section 2 refuses unless the wallet, the 11 ledger rows, the 2 debt rows and the real order's 2 rows are *exactly* the measured before-state, and asserts the end state (`wallet_balance = Σ available_credit − Σ payout_debit − Σ commission_debit`, `pending_balance = Σ pending_credit − Σ pending_debit − Σ available_credit`). On a database without that driver it writes nothing but its ledger row.
+- **`commission_blocked` is left alone** (it is `false` for this driver in production).
+- **Two oddities, documented in the file itself and not silently "fixed":** the R20 gap between the wallet and the ledger is a −22.50 cash commission collected on 2026-08-02 that was never ledgered, plus **R2.50 that nothing in the schema explains**; and `cash_commission_debt 47.50` exceeds the one outstanding 45.00 debt row by the same R2.50. The cause (a direct database edit, or a cascaded-away debt row) **could not be verified**.
+- **Rollback:** restores the four wallet numbers and both debt rows, and **deliberately does not re-create the 11 ledger rows** — their ids and timestamps are gone, and a fabricated history is harder to reason about later than a known gap. It says to restore step B's backup instead. It refuses unless the state is exactly what v52 leaves.
+- **Rehearsed against a copy with the measured rows:** `bash scripts/schema-baseline/v52_rehearsal.sh` (developer-only, `--network none`, no production access). Step D's own `rehearse.sh` restores a schema-only dump, where v52 early-returns; it proves the schema does not move and nothing else.

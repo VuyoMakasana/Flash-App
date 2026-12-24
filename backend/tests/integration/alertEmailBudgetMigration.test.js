@@ -37,6 +37,15 @@ const d = hasDb ? describe : describe.skip;
 const MIGRATIONS = path.join(__dirname, '..', '..', 'src', 'db', 'migrations');
 const V51 = 'v51_alert_email_budget.sql';
 const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v51_alert_email_budget.rollback.sql');
+// Migrations after v51. v51's rollback refuses while any of them is recorded
+// (the same mechanism as returnsPolicy.test.js, productComingSoonMigration
+// .test.js and feedStorePostsMigration.test.js), so they are rolled back
+// first, newest first, and applied again after v51. A new migration adds one
+// line here.
+const LATER = [
+  { version: 'v52', file: 'v52_wallet_test_data_correction.sql' },
+];
+const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
 d('v51 alert_email_budget (local Postgres)', () => {
   let pool;
@@ -68,7 +77,9 @@ d('v51 alert_email_budget (local Postgres)', () => {
   async function apply() {
     const client = await pool.connect();
     try {
-      return await mf.applyMigrationFile(client, V51);
+      const m = await mf.applyMigrationFile(client, V51);
+      for (const later of LATER) await mf.applyMigrationFile(client, later.file);
+      return m;
     } finally {
       client.release();
     }
@@ -78,7 +89,15 @@ d('v51 alert_email_budget (local Postgres)', () => {
     if (extra) await client.query(extra);
     return client.query(mf.bindFileSha(fs.readFileSync(path.join(MIGRATIONS, V51), 'utf8'), sha));
   });
-  const rollbackV51 = () => inTransaction((client) => client.query(fs.readFileSync(ROLLBACK, 'utf8')));
+  // Exactly as D-Apply.ps1 -Rollback runs it: the whole file in one
+  // transaction (later migrations' rollbacks first, newest first).
+  const rollbackV51 = () => inTransaction(async (client) => {
+    for (const later of [...LATER].reverse()) {
+      const recorded = await client.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]);
+      if (recorded.rows.length) await client.query(fs.readFileSync(rollbackFile(later.file), 'utf8'));
+    }
+    return client.query(fs.readFileSync(ROLLBACK, 'utf8'));
+  });
 
   // Columns, constraints and indexes: equal before and after a re-run means
   // the re-run changed nothing.
@@ -128,6 +147,14 @@ d('v51 alert_email_budget (local Postgres)', () => {
     if (!pool) return;
     // Never leave the shared test database without v51.
     if (!(await hasTable().catch(() => true))) await apply().catch(() => {});
+    // ...and any later migration a failure left rolled back.
+    for (const later of LATER) {
+      const recorded = await pool.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]).catch(() => ({ rows: [1] }));
+      if (!recorded.rows.length) {
+        const client = await pool.connect();
+        try { await mf.applyMigrationFile(client, later.file); } catch (_) { /* reported by the failing test */ } finally { client.release(); }
+      }
+    }
     await pool.query('DELETE FROM public.alert_email_budget').catch(() => {});
     const own = await ledger().catch(() => null);
     const sums = mf.readChecksums();
