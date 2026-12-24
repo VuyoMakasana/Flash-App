@@ -48,6 +48,13 @@ function parseHeader(text) {
     version: get('flash-migration'),
     before: get('before-schema-sha256'),
     after: get('after-schema-sha256'),
+    // Data-only migrations (founder decision, 2026-12-24, FI-348): rows, no
+    // schema. Only the exact header `-- data-only: yes` means data-only, and
+    // such a file must declare BEFORE == AFTER while every other file must
+    // declare BEFORE != AFTER (both directions are pinned by
+    // tests/unit/migrationFile.test.js and by Get-FlashMigration, so the
+    // header can never be used to dodge step D's delta check).
+    dataOnly: get('data-only'),
   };
 }
 

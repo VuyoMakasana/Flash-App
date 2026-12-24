@@ -69,7 +69,20 @@ describe('migration files: format', () => {
     expect(fileName.startsWith(`${h.version}_`)).toBe(true);
     expect(h.before).toMatch(/^[0-9a-f]{64}$/);
     expect(h.after).toMatch(/^[0-9a-f]{64}$/);
-    expect(h.before).not.toBe(h.after);
+    // The data-only header (founder decision, 2026-12-24, FI-348) and the
+    // fingerprints must agree, BOTH ways round:
+    //   - `-- data-only: yes` (exactly that, nothing else) => BEFORE == AFTER;
+    //   - no such header                                   => BEFORE != AFTER.
+    // The second half is what stops a schema-changing file from wearing the
+    // header to escape step D's delta check: with the header it would also
+    // have to claim the schema never moved, and step D then proves on a real
+    // copy of production that it did not (D-Apply.ps1 check 5, 'equal' mode).
+    expect([null, 'yes']).toContain(h.dataOnly);
+    if (h.dataOnly === 'yes') {
+      expect(h.before).toBe(h.after);
+    } else {
+      expect(h.before).not.toBe(h.after);
+    }
   });
 
   test('fingerprints chain: v42 BEFORE = the pre-v42 baseline; each BEFORE = the previous AFTER', () => {
@@ -299,6 +312,168 @@ describe('founder scripts: Windows PowerShell 5.1 and container safety', () => {
 
   test.each(shFiles.map((f) => [f]))('%s (runs inside the container) is LF-only', (f) => {
     expect(fs.readFileSync(path.join(PS_DIR, f)).includes(0x0d)).toBe(false);
+  });
+});
+
+// Data-only migrations (founder decision, 2026-12-24, FI-348). A file whose
+// header says exactly `-- data-only: yes` changes rows and no schema, so step
+// D asserts "the schema did not move" instead of "the delta matches". These
+// tests pin the two halves that make that safe:
+//   - Get-FlashMigration, the gate every A-E step loads the file through,
+//     refuses any header/fingerprint combination that does not agree;
+//   - D-Apply.ps1 reaches the delta check only for a normal file and the
+//     'equal' checks only for a data-only one, and nothing else about step D
+//     is conditional on it (founder condition 2: step A < 12 h, the verified
+//     backup, the review link, OUTSIDE WINDOW and the typed APPLY vNN all
+//     still apply).
+describe('data-only migrations: Get-FlashMigration is the gate', () => {
+  const exe = findPowerShell();
+  const maybe = exe ? test : (process.env.CI ? test : test.skip);
+  const FP_A = 'a'.repeat(64);
+  const FP_B = 'b'.repeat(64);
+
+  // A throwaway repo-shaped tree, because Get-FlashRepoRoot is
+  // $PSScriptRoot\..\.. - so the module loaded from <tmp>\scripts\prod-migrations
+  // reads <tmp>\backend\src\db\migrations.
+  function fixture({ before, after, dataOnly }) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flash-dataonly-'));
+    const mig = path.join(root, 'backend', 'src', 'db', 'migrations');
+    fs.mkdirSync(path.join(mig, 'rollback'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'scripts', 'prod-migrations'), { recursive: true });
+    fs.copyFileSync(PS_MODULE, path.join(root, 'scripts', 'prod-migrations', 'FlashMigration.psm1'));
+    const head = [
+      '-- flash-migration: v99',
+      '-- name: fixture',
+      ...(dataOnly === undefined ? [] : [`-- data-only: ${dataOnly}`]),
+      `-- before-schema-sha256: ${before}`,
+      `-- after-schema-sha256: ${after}`,
+      '',
+      "SET LOCAL lock_timeout = '5s';",
+      '',
+    ].join('\n');
+    const rb = '-- flash-rollback: v99\n';
+    const name = 'v99_fixture.sql';
+    const rbName = 'v99_fixture.rollback.sql';
+    fs.writeFileSync(path.join(mig, name), head);
+    fs.writeFileSync(path.join(mig, 'rollback', rbName), rb);
+    fs.writeFileSync(path.join(mig, 'SHA256SUMS'),
+      `${sha(Buffer.from(head))}  ${name}\n${sha(Buffer.from(rb))}  rollback/${rbName}\n`);
+    return root;
+  }
+
+  // Returns { ok, err }: what Get-FlashMigration did with that fixture.
+  function load(opts) {
+    const root = fixture(opts);
+    const mod = path.join(root, 'scripts', 'prod-migrations', 'FlashMigration.psm1');
+    const r = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+      `Import-Module '${mod.replace(/'/g, "''")}' -Force; try { $m = Get-FlashMigration -Version v99; 'OK DataOnly=' + $m.DataOnly } catch { 'ERR ' + $_.Exception.Message }`],
+    { encoding: 'utf8' });
+    fs.rmSync(root, { recursive: true, force: true });
+    const out = (r.stdout || '').trim();
+    return { ok: out.startsWith('OK'), out, stderr: r.stderr };
+  }
+
+  maybe('accepts a data-only file: BEFORE == AFTER with the exact header', () => {
+    if (!exe) throw new Error('PowerShell (pwsh) is required in CI');
+    const r = load({ before: FP_A, after: FP_A, dataOnly: 'yes' });
+    expect(r.out).toBe('OK DataOnly=True');
+  });
+
+  maybe('accepts a normal file: BEFORE != AFTER with no data-only header', () => {
+    if (!exe) throw new Error('PowerShell (pwsh) is required in CI');
+    const r = load({ before: FP_A, after: FP_B });
+    expect(r.out).toBe('OK DataOnly=False');
+  });
+
+  // THE one that matters: a file that really does change the schema cannot
+  // put the header on to skip the delta check, because the header forces it
+  // to claim BEFORE == AFTER as well.
+  maybe('REFUSES a schema-changing file that wears the data-only header', () => {
+    if (!exe) throw new Error('PowerShell (pwsh) is required in CI');
+    const r = load({ before: FP_A, after: FP_B, dataOnly: 'yes' });
+    expect(r.ok).toBe(false);
+    expect(r.out).toMatch(/data-only: yes', so BEFORE and AFTER must be the same fingerprint/);
+  });
+
+  maybe('REFUSES BEFORE == AFTER without the header (a migration that changes nothing)', () => {
+    if (!exe) throw new Error('PowerShell (pwsh) is required in CI');
+    const r = load({ before: FP_A, after: FP_A });
+    expect(r.ok).toBe(false);
+    expect(r.out).toMatch(/BEFORE == AFTER but no 'data-only: yes' header/);
+  });
+
+  maybe.each([['Yes'], ['YES'], ['true'], ['no'], ['1']])(
+    "REFUSES the near-miss header value '%s' rather than reading it as not-data-only", (value) => {
+      if (!exe) throw new Error('PowerShell (pwsh) is required in CI');
+      // With BEFORE == AFTER: if the value were read as "not data-only" this
+      // would pass as a normal file, which is exactly the silent downgrade
+      // the exact-match rule exists to prevent.
+      const r = load({ before: FP_A, after: FP_A, dataOnly: value });
+      expect(r.ok).toBe(false);
+      expect(r.out).toMatch(/must read exactly 'data-only: yes'/);
+    },
+  );
+});
+
+describe('data-only migrations: D-Apply.ps1 keeps every other check', () => {
+  const text = fs.readFileSync(path.join(PS_DIR, 'D-Apply.ps1'), 'utf8');
+  // Exactly two places look at the flag: check 5's branch, and the notice in
+  // section 6. Nothing else in step D is conditional on it.
+  const checkFiveStart = text.indexOf('if ($m.DataOnly) {');
+  const checkFiveEnd = text.indexOf('# 6. confirmation');
+  const checkFive = text.slice(checkFiveStart, checkFiveEnd);
+
+  test('the flag is read in exactly two places: check 5 and the section 6 notice', () => {
+    expect(text.match(/\$m\.DataOnly/g)).toHaveLength(2);
+    expect(checkFiveStart).toBeGreaterThan(-1);
+    expect(checkFiveStart).toBeLessThan(checkFiveEnd);
+    // The second one is the notice, inside section 6.
+    expect(text.indexOf('$m.DataOnly', checkFiveStart + 'if ($m.DataOnly) {'.length)).toBeGreaterThan(checkFiveEnd);
+  });
+
+  test('the delta check is reachable only for a normal file, the equal checks only for a data-only one', () => {
+    const split = checkFive.indexOf('} elseif ($Rollback) {');
+    expect(split).toBeGreaterThan(-1);
+    const dataOnlyPart = checkFive.slice(0, split);
+    const normalPart = checkFive.slice(split);
+    expect(dataOnlyPart).toContain("-Mode 'equal'");
+    expect(dataOnlyPart).not.toContain("-Mode 'same-delta'");
+    expect(normalPart).toContain("-Mode 'same-delta'");
+    expect(normalPart).not.toContain("-Mode 'equal'");
+    // Both kinds assert the schema twice: apply/rollback on the local copy,
+    // and the pair of fingerprints the header declares.
+    expect(dataOnlyPart.match(/Test-FlashSchemaDelta/g)).toHaveLength(4); // 2 per mode
+    // The second apply and the wrong file_sha are proved above the branch, so
+    // they are unconditional for both kinds.
+    const above = text.slice(0, checkFiveStart);
+    expect(above).toMatch(/rehearsal: second apply changes nothing/);
+    expect(above).toMatch(/rehearsal: refused wrong file_sha changed nothing/);
+  });
+
+  test('step A, the verified backup, the review link and both confirmations apply to a data-only file too', () => {
+    for (const re of [
+      /Write-FlashCheck 'step A is less than 12 hours old'/,
+      /Write-FlashCheck 'step C verified this backup'/,
+      /Write-FlashCheck 'the backup file is unchanged since step C'/,
+      /Write-FlashCheck 'step C is less than 24 hours old'/,
+      /Write-FlashCheck 'second review link given'/,
+      /Write-FlashCheck 'sha256 == value in the merged PR'/,
+      /Confirm-FlashTyped -Expected 'OUTSIDE WINDOW'/,
+      /Confirm-FlashTyped -Expected \(\$mode \+ ' ' \+ \$Migration\)/,
+      /Write-FlashCheck 'production == expected fingerprint, re-checked now'/,
+    ]) {
+      expect(text).toMatch(re);
+      // ...and none of them sits inside check 5's data-only branch, so none
+      // can be skipped by the flag.
+      expect(checkFive).not.toMatch(re);
+    }
+  });
+
+  test('it prints the data-only warning before asking for any confirmation', () => {
+    const warn = text.indexOf("Write-Host '  DATA-ONLY migration: schema must stay unchanged'");
+    expect(warn).toBeGreaterThan(-1);
+    expect(warn).toBeLessThan(text.indexOf("Confirm-FlashTyped -Expected 'OUTSIDE WINDOW'"));
+    expect(warn).toBeLessThan(text.indexOf("Confirm-FlashTyped -Expected ($mode + ' ' + $Migration)"));
   });
 });
 

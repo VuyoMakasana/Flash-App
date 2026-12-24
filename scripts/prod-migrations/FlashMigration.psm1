@@ -72,6 +72,17 @@ function Get-FlashMigration {
     $rbPath = Join-Path (Join-Path $p.Migrations 'rollback') $rbName
     if (-not (Test-Path -LiteralPath $rbPath)) { throw "rollback file $rbName not found" }
     $sums = Read-FlashChecksums
+    # Data-only migrations (founder decision, 2026-12-24, FI-348): a file that
+    # changes ROWS and no schema at all. ONLY the exact header
+    #   -- data-only: yes
+    # turns that mode on. Any other value is an error rather than "not
+    # data-only", so a typo ('Yes', 'true', 'no') can never silently move a
+    # file between the two sets of rules. Everything else about step D is
+    # unchanged for such a file; see D-Apply.ps1 check 5.
+    $dataOnlyRaw = Get-FlashHeaderValue -Text $text -Key 'data-only'
+    if ($null -ne $dataOnlyRaw -and $dataOnlyRaw -cne 'yes') {
+        throw "$($file.Name): the data-only header must read exactly 'data-only: yes' (got '$dataOnlyRaw')"
+    }
     $m = [pscustomobject]@{
         Version         = $Version
         FileName        = $file.Name
@@ -80,6 +91,7 @@ function Get-FlashMigration {
         HeaderVersion   = Get-FlashHeaderValue -Text $text -Key 'flash-migration'
         Before          = Get-FlashHeaderValue -Text $text -Key 'before-schema-sha256'
         After           = Get-FlashHeaderValue -Text $text -Key 'after-schema-sha256'
+        DataOnly        = ($dataOnlyRaw -ceq 'yes')
         RollbackName    = $rbName
         RollbackPath    = $rbPath
         RollbackSha     = Get-FlashFileSha256 -Path $rbPath
@@ -88,6 +100,15 @@ function Get-FlashMigration {
     }
     if ($m.HeaderVersion -ne $Version) { throw "header says '$($m.HeaderVersion)', expected $Version" }
     if ($m.Before -notmatch '^[0-9a-f]{64}$' -or $m.After -notmatch '^[0-9a-f]{64}$') { throw 'header fingerprints are missing or malformed' }
+    # The header and the fingerprints must agree, both ways round. This is what
+    # stops a schema-changing file from wearing the data-only header to escape
+    # the delta check: with the header it must also declare BEFORE == AFTER,
+    # and step D then proves the schema really did not move.
+    if ($m.DataOnly) {
+        if ($m.Before -ne $m.After) { throw "$($file.Name) says 'data-only: yes', so BEFORE and AFTER must be the same fingerprint" }
+    } elseif ($m.Before -eq $m.After) {
+        throw "$($file.Name) has BEFORE == AFTER but no 'data-only: yes' header; a schema migration must change the schema"
+    }
     if ($m.Sha -ne $m.SumsSha) { throw "$($m.FileName): sha256 $($m.Sha) does not match SHA256SUMS ($($m.SumsSha))" }
     if ($m.RollbackSha -ne $m.SumsRollbackSha) { throw "$rbName`: sha256 does not match SHA256SUMS" }
     return $m
