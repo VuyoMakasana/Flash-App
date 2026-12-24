@@ -315,13 +315,19 @@ function redactEmails(message) {
 // sends are not counted either -- the 60 is a budget for alerts, not a
 // measure of the whole account.
 //
-// KNOWN LIMIT, stated rather than hidden: the counter is in memory, so a
-// deploy or restart resets it. On a day that already reached the limit, a
-// mid-day deploy can let alert email run past it. The guard still does its
-// real job -- stopping a runaway alert storm inside a running process -- but
-// the reserved remainder is not a hard floor until the count is persisted.
-// Persisting it is a one-row table, queued for the standalone SQL plan
-// (founder, 2026-12-24) rather than smuggled in here.
+// WHERE THE COUNT LIVES (v51 + this PR). public.alert_email_budget holds one
+// row -- the SAST date and the day's sent/suppressed totals -- so the count
+// survives a deploy or restart. Before v51 the counter was in memory only,
+// which meant a mid-day deploy on a day that had already reached the limit
+// let alert email run past it; the reserved remainder was not a hard floor.
+// It is now.
+//
+// The in-memory counter did not go away: it is the FALLBACK. If the row
+// cannot be read or written -- a database error, a hung server, or a
+// developer database that has not run v51 -- the guard decides on the
+// in-memory count instead, and says so once a day. A database problem can
+// never block an alert send; the only thing that refuses a send is a count
+// that genuinely reached the limit.
 const ALERT_EMAIL_DEFAULT_LIMIT = 60;
 const ALERT_EMAIL_WARNING_AT = 45;
 
@@ -374,6 +380,232 @@ function alertEmailBudget(now = new Date()) {
 function resetAlertEmailBudget() {
   alertDay = { date: null, sent: 0, suppressed: 0, warned: false, blockLogged: false };
   alertLimitParsed = { raw: undefined, limit: ALERT_EMAIL_DEFAULT_LIMIT };
+  budgetFallback = { date: null, logged: new Set() };
+}
+
+// ─── The persisted count: public.alert_email_budget (v51) ──────────────────
+//
+// One row, keyed by a boolean primary key that makes a second row impossible,
+// holding the SAST date and the day's totals. Three statements, each atomic on
+// its own, so two instances can never both claim the last slot:
+//
+//   RESERVE  claims a slot and returns the new totals. A different sast_date
+//            IS the daily reset -- no separate midnight job, no read-then-
+//            write race at the rollover.
+//   SUPPRESS hands a claimed slot back when it turned out to be over budget,
+//            and records it as suppressed instead.
+//   RELEASE  hands a claimed slot back when the send itself failed, with no
+//            suppressed bump, because only SUCCESSFUL sends are counted.
+const RESERVE_SQL = `
+  INSERT INTO public.alert_email_budget (id, sast_date, sent, suppressed, updated_at)
+  VALUES (true, $1, 1, 0, now())
+  ON CONFLICT (id) DO UPDATE
+     SET sent       = CASE WHEN public.alert_email_budget.sast_date <> EXCLUDED.sast_date
+                           THEN 1 ELSE public.alert_email_budget.sent + 1 END,
+         suppressed = CASE WHEN public.alert_email_budget.sast_date <> EXCLUDED.sast_date
+                           THEN 0 ELSE public.alert_email_budget.suppressed END,
+         sast_date  = EXCLUDED.sast_date,
+         updated_at = now()
+  RETURNING sent, suppressed`;
+
+const SUPPRESS_SQL = `
+  UPDATE public.alert_email_budget
+     SET sent = GREATEST(sent - 1, 0), suppressed = suppressed + 1, updated_at = now()
+   WHERE id AND sast_date = $1
+  RETURNING sent, suppressed`;
+
+const RELEASE_SQL = `
+  UPDATE public.alert_email_budget
+     SET sent = GREATEST(sent - 1, 0), updated_at = now()
+   WHERE id AND sast_date = $1
+  RETURNING sent, suppressed`;
+
+const READ_SQL = `
+  SELECT sast_date::text AS sast_date, sent, suppressed
+    FROM public.alert_email_budget
+   WHERE id`;
+
+// A connected-but-hung server has no bound of its own (the pool's
+// connectionTimeoutMillis only covers getting a connection), and an alert must
+// never delay the thing it is reporting on.
+const ALERT_BUDGET_DB_TIMEOUT_MS = 2000;
+
+// Which fallback reasons have already been logged today. Logged once per
+// process per day PER REASON CLASS: there are only three, so it cannot spam,
+// and a timeout at 09:00 does not hide a missing table at 15:00.
+let budgetFallback = { date: null, logged: new Set() };
+
+// 'missing table' | 'timeout' | 'error' -- a class, never the raw text, and
+// the text is redacted anyway in case the server quoted an address.
+function budgetFailureReason(err) {
+  if (err && err.flashBudgetTimeout) return 'timeout';
+  if (err && err.code === '42P01') return 'missing table';
+  return 'error';
+}
+
+function noteBudgetFallback(err, date) {
+  const reason = budgetFailureReason(err);
+  if (budgetFallback.date !== date) budgetFallback = { date, logged: new Set() };
+  if (!budgetFallback.logged.has(reason)) {
+    budgetFallback.logged.add(reason);
+    console.warn(
+      `[Email] Alert-email budget: the persisted count is unavailable (${reason}) — `
+      + 'the guard is running on the in-memory count for the rest of the day, so a restart '
+      + `would reset it. Detail: ${redactEmails(err && err.message)}`,
+    );
+  }
+  return reason;
+}
+
+// Promise.race subscribes to the query, so a later rejection is still handled
+// and never surfaces as an unhandled rejection.
+async function withBudgetTimeout(queryPromise) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      queryPromise,
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(Object.assign(new Error('the alert-budget query did not answer in time'), { flashBudgetTimeout: true })),
+          ALERT_BUDGET_DB_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Claim one alert-email send.
+ *
+ * @returns {{allowed: boolean, reserved: boolean, sent: number,
+ *            suppressed: number, source: 'db'|'memory'}}
+ *   `reserved` is true only when a database slot was actually claimed, which
+ *   is what tells the caller whether this send is already counted (database
+ *   path: counted up front, released if the send fails) or still has to be
+ *   counted after the fact (in-memory fallback path, unchanged from before).
+ *
+ * Never throws and never refuses because of a database problem: the only
+ * thing that refuses a send is a count that genuinely reached the limit.
+ */
+async function reserveAlertEmailSlot({ limit, bypass = false, now = new Date() }) {
+  const date = sastDateKey(now);
+  const day = currentAlertDay(now);
+
+  try {
+    const reserved = await withBudgetTimeout(pool.query(RESERVE_SQL, [date]));
+    const row = reserved && reserved.rows ? reserved.rows[0] : null;
+    // An answer that is not a counted row is a database problem, not a
+    // verdict: fall back rather than refuse. Without this, anything that
+    // answers the query with something else -- a proxy, a stubbed pool -- would
+    // read as "over budget" and silently stop every alert.
+    if (!row || !Number.isInteger(row.sent) || !Number.isInteger(row.suppressed)) {
+      throw new Error('the alert-budget row came back without its counts');
+    }
+    // Adopt the stored totals. After a restart they are the only real ones,
+    // and keeping them mirrored means a mid-day database outage continues from
+    // the true number instead of from zero.
+    day.sent = row.sent;
+    day.suppressed = row.suppressed;
+
+    if (bypass || row.sent <= limit) {
+      return { allowed: true, reserved: true, sent: row.sent, suppressed: row.suppressed, source: 'db' };
+    }
+
+    // Over budget: hand the slot back and record it as suppressed instead.
+    try {
+      const back = await withBudgetTimeout(pool.query(SUPPRESS_SQL, [date]));
+      if (back.rows[0]) {
+        day.sent = back.rows[0].sent;
+        day.suppressed = back.rows[0].suppressed;
+      }
+    } catch (err) {
+      // The slot stays counted. Over-counting by one is the safe direction --
+      // it protects the transactional remainder, which is the whole point of
+      // the budget -- so it is deliberately NOT corrected. Same reasoning as
+      // a reservation that answers after the 2 s race has already given up
+      // (founder's condition 2): that slot stays counted too, because by then
+      // nobody knows whether the server applied it.
+      noteBudgetFallback(err, date);
+    }
+    return { allowed: false, reserved: false, sent: day.sent, suppressed: day.suppressed, source: 'db' };
+  } catch (err) {
+    noteBudgetFallback(err, date);
+  }
+
+  // ── In-memory fallback: exactly the decision this guard made before v51 ──
+  if (!bypass && day.sent >= limit) {
+    day.suppressed += 1;
+    return { allowed: false, reserved: false, sent: day.sent, suppressed: day.suppressed, source: 'memory' };
+  }
+  return { allowed: true, reserved: false, sent: day.sent, suppressed: day.suppressed, source: 'memory' };
+}
+
+// Hand a claimed slot back after the send itself failed. Only successful
+// sends are counted, so a failed one must not keep its slot. Best effort: if
+// this fails the slot stays counted, which errs the safe way.
+async function releaseAlertEmailSlot(now = new Date()) {
+  const date = sastDateKey(now);
+  const day = currentAlertDay(now);
+  day.sent = Math.max(day.sent - 1, 0);
+  try {
+    const back = await withBudgetTimeout(pool.query(RELEASE_SQL, [date]));
+    if (back.rows[0]) {
+      day.sent = back.rows[0].sent;
+      day.suppressed = back.rows[0].suppressed;
+    }
+  } catch (err) {
+    noteBudgetFallback(err, date);
+  }
+}
+
+/**
+ * The day's real totals, for the 19:30 SAST digest (Stage A PR 3).
+ *
+ * `source` says where THESE numbers came from: 'db' when the row was read,
+ * 'memory' when it could not be and the in-memory count answered instead.
+ * `fellBackToday` is separate on purpose: the guard may have run on memory at
+ * 09:00 and the database may be healthy again by 19:30, and the digest should
+ * still be able to say "the alert counter fell back to memory today".
+ *
+ * Never throws.
+ */
+async function alertEmailBudgetToday(now = new Date()) {
+  const date = sastDateKey(now);
+  const day = currentAlertDay(now);
+  const limit = alertEmailDailyLimit();
+  const fellBackToday = budgetFallback.date === date && budgetFallback.logged.size > 0;
+  const shape = (sent, suppressed, source) => ({
+    date,
+    sent,
+    suppressed,
+    limit,
+    warning: sent >= ALERT_EMAIL_WARNING_AT,
+    blocked: sent >= limit,
+    source,
+    fellBackToday,
+    fallbackReasons: fellBackToday ? [...budgetFallback.logged] : [],
+  });
+
+  try {
+    const read = await withBudgetTimeout(pool.query(READ_SQL));
+    const row = read && read.rows ? read.rows[0] : null;
+    if (row && !Number.isInteger(row.sent)) {
+      // Same rule as the reserve: an answer that is not a counted row means
+      // the stored total is unknown, not that it is zero.
+      throw new Error('the alert-budget row came back without its counts');
+    }
+    // No row yet, or a row still holding yesterday's date: nothing has been
+    // sent since midnight SAST. The next reserve rewrites it.
+    if (!row || row.sast_date !== date) return shape(0, 0, 'db');
+    day.sent = row.sent;
+    day.suppressed = row.suppressed;
+    return shape(row.sent, row.suppressed, 'db');
+  } catch (err) {
+    noteBudgetFallback(err, date);
+    return shape(day.sent, day.suppressed, 'memory');
+  }
 }
 
 // The one place a multi-recipient alert is fanned out, so a second channel
@@ -395,19 +627,24 @@ async function sendPerRecipient({ label, to, subject, html, text, bypassDailyBud
     const day = currentAlertDay();
     const limit = alertEmailDailyLimit();
 
-    // Checked per recipient, not once per alert, so the limit is respected
+    // Claimed per recipient, not once per alert, so the limit is respected
     // exactly: an alert that starts at 59 sends its first recipient and
     // suppresses the rest rather than overshooting by the whole fan-out.
-    if (!bypassDailyBudget && day.sent >= limit) {
+    // The slot is claimed BEFORE the send (reserve-then-release), so two
+    // instances can never both take the last one.
+    const slot = await reserveAlertEmailSlot({ limit, bypass: bypassDailyBudget });
+
+    if (!slot.allowed) {
       // One per recipient, counted as the loop reaches it -- not the whole
       // remainder each time, which double-counted every recipient after the
       // first (caught by alertEmailBudget.test.js before this ever ran).
+      // reserveAlertEmailSlot has already recorded it, in the row or in
+      // memory, so it is only tallied for this call's return value here.
       suppressed += 1;
-      day.suppressed += 1;
       if (!day.blockLogged) {
         day.blockLogged = true;
         console.warn(
-          `[Email] Daily alert-email budget reached (${day.sent}/${limit} on ${day.date}) — `
+          `[Email] Daily alert-email budget reached (${slot.sent}/${limit} on ${day.date}) — `
           + 'alert and store emails are paused until tomorrow so verification and password-reset '
           + 'emails keep working. It will be in the evening digest.',
         );
@@ -419,7 +656,10 @@ async function sendPerRecipient({ label, to, subject, html, text, bypassDailyBud
     try {
       const info = await sendEmail({ to: recipients[i], subject, html, text });
       sent += 1;
-      day.sent += 1;
+      // The database path counted this send when it claimed the slot; the
+      // in-memory fallback path counts it here, after the fact, exactly as
+      // the guard did before v51.
+      if (!slot.reserved) day.sent += 1;
       if (!day.warned && day.sent >= ALERT_EMAIL_WARNING_AT) {
         day.warned = true;
         console.warn(`[Email] Alert-email budget warning: ${day.sent}/${limit} used on ${day.date}.`);
@@ -427,6 +667,8 @@ async function sendPerRecipient({ label, to, subject, html, text, bypassDailyBud
       results.push({ index: i, ok: true, messageId: info?.messageId ?? null });
       console.log(`[Email] ${label}: recipient ${i} sent — id: ${info?.messageId ?? 'none'}`);
     } catch (err) {
+      // Only successful sends are counted, so a claimed slot goes back.
+      if (slot.reserved) await releaseAlertEmailSlot();
       const reason = redactEmails(err.message);
       results.push({ index: i, ok: false, error: reason });
       console.warn(`[Email] ${label}: recipient ${i} failed — ${reason}`);
@@ -1196,11 +1438,15 @@ module.exports = {
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,
   sendStorePayoutDestinationChangedEmail,
   sendStoreNewOrderEmail,
-  // The daily alert-email budget (founder, 2026-12-24). alertEmailBudget is
-  // read by the 19:30 digest; the rest are exported for tests.
+  // The daily alert-email budget (founder, 2026-12-24). The 19:30 digest
+  // reads alertEmailBudgetToday (the persisted row, with the in-memory count
+  // as its fallback); alertEmailBudget is the synchronous in-memory view of
+  // this process only. The rest are exported for tests.
+  alertEmailBudgetToday,
   alertEmailBudget,
   alertEmailDailyLimit, resetAlertEmailBudget,
-  ALERT_EMAIL_DEFAULT_LIMIT, ALERT_EMAIL_WARNING_AT,
+  reserveAlertEmailSlot, releaseAlertEmailSlot,
+  ALERT_EMAIL_DEFAULT_LIMIT, ALERT_EMAIL_WARNING_AT, ALERT_BUDGET_DB_TIMEOUT_MS,
   // Used by alertService to keep a provider's own error text out of the logs.
   redactEmails,
   // Exported for tests.

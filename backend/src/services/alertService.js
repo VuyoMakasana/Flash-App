@@ -102,6 +102,12 @@ const announcedMissingChannel = new Set();
 // never blocked by it, because the digest is how the founder finds out the
 // budget tripped at all -- blocking it would hide the one message that
 // reports the problem.
+//
+// The digest reads the day's totals from emailService.alertEmailBudgetToday()
+// -- the persisted public.alert_email_budget row (v51) -- NOT the synchronous
+// alertEmailBudget(), which only knows what this process has sent since it
+// started. It also reports `fellBackToday`, so a day on which the counter ran
+// on the in-memory count is visible rather than silently under-reported.
 async function sendOnEmail({ event, subject, lines }) {
   const { sendAdminAlertEmail } = require('./emailService');
   const result = await sendAdminAlertEmail({ subject, lines });

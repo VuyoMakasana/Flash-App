@@ -4,6 +4,32 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-24 — the alert-email budget now survives a restart (`feat/alert-budget-persist`)
+
+FI-347, closed. v51 and v52 were applied to production and verified earlier the same evening (step E records on #159 and #160), so `public.alert_email_budget` exists in production and the counter can move into it.
+
+- **What was wrong.** The 60-a-day alert-email guard from #158 kept its count in one module-level object in `emailService.js`. Every deploy, Render sleep or crash reset `sent` to 0, so on a day that had already spent the budget a mid-day deploy handed out the whole allowance again — and the 40 sends reserved for customer and store transactional email (verification, password reset, welcome) were not actually reserved. The file said so in its own comment block rather than hiding it; that block is now replaced with what the code really does.
+- **Reserve-then-release** (the founder's choice between the two designs I put up). `reserveAlertEmailSlot()` claims a slot in ONE atomic upsert **before** the send and returns the new totals. Over budget → the slot is handed straight back and recorded as `suppressed`. The send itself fails → the slot is released with no suppressed bump, because only successful sends are counted. A different `sast_date` **is** the daily reset, inside the same statement, so there is no midnight job and no read-then-write race at the rollover.
+- **Why that mattered more than the simpler option:** two instances cannot both take the last slot. Proved against real Postgres with ten concurrent reservations against four slots — exactly four allowed, `sent` 4, `suppressed` 6, nothing negative. The simpler read-then-send design would have let both read 59 and both send.
+- **The in-memory counter did not go away: it is the fallback** (founder's conditions 1 and 3). A database error, a 2-second timeout or a missing table (a developer database that has not run v51) all fall back to the in-memory decision, which is exactly the guard's pre-v51 behaviour, and the fallback is logged once per process per day **per reason class** (`error` / `timeout` / `missing table`) with the Postgres text passed through `redactEmails()` first. `alertEmailBudgetToday()` returns `source: 'memory'` and `fellBackToday`, so PR 3's digest can say the counter fell back today even if the database recovered by 19:30. **A database problem can never block a send**; the only thing that refuses one is a count that genuinely reached the limit.
+- **A hung server is bounded.** The pool's `connectionTimeoutMillis` only covers getting a connection, so each statement is wrapped in a 2-second race. If the reservation then answers afterwards, **the slot stays counted and is deliberately not corrected** (founder's condition 2): nobody can know whether the server applied it, and over-counting by one protects the transactional remainder, which is the whole point of the budget. Said so in a comment at the branch.
+- **Transactional email is still exempt structurally** (condition 3). The guard lives only in `sendPerRecipient`; verification, password resets and the store welcome call `sendEmail()` directly and are not in its code path at all. The test that proves three transactional sends still go out after the alert budget is spent is unchanged and still passes.
+- **A real bug the full suite caught, before any of this ran in anger.** Two admin-alert suites stub the pool so that EVERY query answers with admin rows. Reading `sent` off such a row gave `undefined`, which compared as over budget — and silently stopped every alert. An answer that is not a counted row is now treated as a database problem (fall back and send), not as a verdict, and that rule has its own test. Without the full-suite run this would have shipped.
+- **Files changed:** `emailService.js` (the four statements, the reserve/release helpers, the fallback logging, the 2 s race, `alertEmailBudgetToday()`, and the rewritten comment block), `alertService.js` (the digest rule now points PR 3 at `alertEmailBudgetToday`), `tests/unit/alertEmailBudget.test.js` (+17 tests; the existing 20 now deliberately exercise the fallback path, which is stated in its header), `tests/integration/alertEmailBudgetPersistence.test.js` (new, 11 tests), `FOUND_ISSUES.md` (FI-347 → fixed), `PROD_MIGRATIONS.md` (§9: v51 and v52 recorded as applied, from the founder's step E records).
+- **Tests — real numbers, all run locally:**
+  - `tests/unit/alertEmailBudget.test.js`: **37 passed** (was 20).
+  - New `tests/integration/alertEmailBudgetPersistence.test.js`: **11 passed**, against the real table.
+  - **Full backend unit suite: 116 suites / 2207 tests, all passed** (was 116 / 2190). The run before the malformed-row fix failed 2 suites / 23 tests — the bug above, not a test problem.
+  - **Full backend integration suite: 29 suites / 288 tests, all passed** (was 28 / 277).
+  - **Store portal: 12 files / 163 tests, all passed** (untouched by this PR).
+- **How to confirm it in production after deploy** (read-only, in the Supabase SQL editor):
+  `SELECT sast_date, sent, suppressed, updated_at FROM public.alert_email_budget;`
+  One row, `sast_date` = today in SAST, `sent` matching the day's alert emails, `updated_at` moving as alerts go out. No row yet means no alert email has gone out since midnight SAST, which is also the correct answer.
+- **Risks:** every alert-email recipient now costs one small upsert, and a database outage adds up to 2 s per recipient before the fallback takes over (bounded, and alerts are already fired without `await`). A crash between reserving and sending leaks one count. The suppressed total is now more honest than it was, so days that quietly over-sent in the past will start showing the guard tripping.
+- **Open:** Stage A PR 2 (the remaining silent events that need no flag), then PR 3 (the 19:30 SAST digest, which reads `alertEmailBudgetToday()`).
+
+---
+
 ## 2026-12-24 — v52 (data-only) and the `-- data-only: yes` tooling mode (`feat/v52-wallet-correction`)
 
 The founder approved the data-only mode on 2026-12-24 with five conditions, and asked for the tooling change, FI-348 and v52 in **one** PR. All five are met.
