@@ -39,6 +39,14 @@ const V50 = 'v50_feed_store_posts.sql';
 const V44 = 'v44_feature_switches.sql';
 const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v50_feed_store_posts.rollback.sql');
 const FEED_TABLES = ['feed_posts', 'feed_comments', 'feed_post_products', 'feed_likes', 'feed_reports', 'feature_switches'];
+// Migrations after v50. v50's rollback refuses while any of them is recorded
+// (the same mechanism as returnsPolicy.test.js and
+// productComingSoonMigration.test.js), so they are rolled back first and
+// applied again after v50. A new migration adds one line here.
+const LATER = [
+  { version: 'v51', file: 'v51_alert_email_budget.sql' },
+];
+const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
 d('v50 Feed store posts (local Postgres)', () => {
   let pool;
@@ -95,7 +103,9 @@ d('v50 Feed store posts (local Postgres)', () => {
   async function apply(fileName) {
     const client = await pool.connect();
     try {
-      return await mf.applyMigrationFile(client, fileName);
+      const m = await mf.applyMigrationFile(client, fileName);
+      if (fileName === V50) for (const later of LATER) await mf.applyMigrationFile(client, later.file);
+      return m;
     } finally {
       client.release();
     }
@@ -104,7 +114,15 @@ d('v50 Feed store posts (local Postgres)', () => {
   const runSql = (fileName, sha) => inTransaction((client) => client.query(
     mf.bindFileSha(fs.readFileSync(path.join(MIGRATIONS, fileName), 'utf8'), sha),
   ));
-  const rollbackV50 = () => inTransaction((client) => client.query(fs.readFileSync(ROLLBACK, 'utf8')));
+  // Exactly as D-Apply.ps1 -Rollback runs it: the whole file in one
+  // transaction (later migrations' rollbacks first, newest first).
+  const rollbackV50 = () => inTransaction(async (client) => {
+    for (const later of [...LATER].reverse()) {
+      const recorded = await client.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]);
+      if (recorded.rows.length) await client.query(fs.readFileSync(rollbackFile(later.file), 'utf8'));
+    }
+    return client.query(fs.readFileSync(ROLLBACK, 'utf8'));
+  });
 
   async function customerPost() {
     n += 1;
@@ -160,6 +178,14 @@ d('v50 Feed store posts (local Postgres)', () => {
     if (!(await hasTable('feed_reports').catch(() => true))) {
       await pool.query('DELETE FROM feed_posts WHERE store_id = $1', [storeId]).catch(() => {});
       await apply(V50).catch(() => {});
+    }
+    // ...and any later migration a failure left rolled back.
+    for (const later of LATER) {
+      const recorded = await pool.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]).catch(() => ({ rows: [1] }));
+      if (!recorded.rows.length) {
+        const client = await pool.connect();
+        try { await mf.applyMigrationFile(client, later.file); } catch (_) { /* reported by the failing test */ } finally { client.release(); }
+      }
     }
     await setSwitch('feed', false).catch(() => {});
     await setSwitch('driver_free_month', true).catch(() => {});
