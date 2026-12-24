@@ -348,6 +348,25 @@ async function updateOrderStatus(orderId, nextState, context = {}) {
       if (targetState === 'completed') {
         await notifyReturnAwaitingReview(updatedOrder);
       }
+      // FI-313 — the store's own new-order alert. Hooked on the TRANSITION
+      // rather than at each call site (the way notifyAdminNewOrderPendingAccep-
+      // tance was) because the call sites have already missed one: the
+      // scheduled_for_morning release in server.js raises no admin alert at
+      // all, and an overnight order is the likeliest of all to be missed.
+      // Safe to fire exactly once per order: ALLOWED_TRANSITIONS lets
+      // pending_store_acceptance be entered only from paid and
+      // scheduled_for_morning, and it exits to preparing or cancelled, neither
+      // of which leads back -- so no idempotency flag and no schema change.
+      //
+      // NOT awaited (founder, 2026-12-24): the Paystack webhook and every other
+      // caller must not sit waiting on an email provider. notifyStoreNewOrder
+      // already swallows its own errors, and the .catch is a second net so an
+      // unhandled rejection is impossible even if that ever changes.
+      if (targetState === 'pending_store_acceptance') {
+        notifyStoreNewOrder(updatedOrder).catch((err) => {
+          console.warn('[OrderStateMachine] Store new-order notification rejected:', err.message);
+        });
+      }
     }
 
     return updatedOrder;
@@ -1164,6 +1183,59 @@ async function recoverStuckPaidOrders(context = {}) {
 // (system-timeout path only) and cancelStalePreparingOrders above.
 // ─────────────────────────────────────────────────────────────────────────────
 
+// FI-313 — tell the STORE a new order is waiting.
+//
+// The §2.12 audit built three tiers of alert for this transition and aimed
+// every one of them at admins: the socket alert below goes to the 'admin'
+// room, and the 5-minute escalation email goes to getAdminEmails(). The store
+// itself got nothing, so "the store saw the order" depended entirely on
+// somebody having the portal open. On 2026-12-23 a real R400 Flash Closet
+// order was auto-cancelled and refunded because nobody did.
+//
+// The accept-by time is deliberately the CONSERVATIVE one, updated_at + 15
+// minutes (founder, 2026-12-23). The cancel-store-acceptance-timeout cron runs
+// every 15 minutes against a 15-minute threshold, so an order actually
+// survives 15-30 minutes depending on where it lands between runs -- a store
+// must never be promised time the order might not have.
+//
+// Best effort, exactly like notifyOrderStatusChange and
+// notifyAdminNewOrderPendingAcceptance: an email problem must never fail or
+// roll back an order transition. It never rejects.
+const STORE_ACCEPTANCE_WINDOW_MINUTES = 15;
+
+async function notifyStoreNewOrder(order) {
+  try {
+    if (!order?.store_id) return;
+
+    // Total units, not line count: what the store has to physically pick.
+    let itemCount = 0;
+    try {
+      const items = await pool.query(
+        'SELECT COALESCE(SUM(quantity), 0) AS units FROM order_items WHERE order_id = $1',
+        [order.id],
+      );
+      itemCount = Number(items.rows[0]?.units || 0);
+    } catch (itemsErr) {
+      // A missing item count is not a reason to withhold the whole alert.
+      console.warn('[OrderStateMachine] New-order item count lookup failed:', itemsErr.message);
+    }
+
+    const updatedAt = order.updated_at ? new Date(order.updated_at) : new Date();
+    const acceptBy = new Date(updatedAt.getTime() + STORE_ACCEPTANCE_WINDOW_MINUTES * 60_000);
+
+    const { sendStoreNewOrderEmail } = require('./emailService');
+    await sendStoreNewOrderEmail({
+      storeId:     order.store_id,
+      orderNumber: order.order_number,
+      total:       order.total,
+      itemCount,
+      acceptBy,
+    });
+  } catch (err) {
+    console.warn('[OrderStateMachine] Store new-order notification failed:', err.message);
+  }
+}
+
 function notifyAdminNewOrderPendingAcceptance(order, io) {
   if (!io) return;
   io.to('admin').emit('fleet_alert', {
@@ -1272,6 +1344,7 @@ module.exports = {
   cancelNoDriverOrders,
   recoverPaidOrdersStuckAtPaymentPending,
   notifyAdminNewOrderPendingAcceptance,
+  notifyStoreNewOrder,
   escalateStuckPendingAcceptanceOrders,
   escalateStuckPreparingOrders,
 };

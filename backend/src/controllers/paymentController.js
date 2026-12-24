@@ -15,7 +15,7 @@ const Payment           = require('../models/Payment');
 const Order             = require('../models/Order');
 const paystackService   = require('../services/paystackService');
 const db                = require('../config/database');
-const { updateOrderStatus, emitOrderUpdate, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance } = require('../services/orderStateMachineService');
+const { updateOrderStatus, emitOrderUpdate, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance, notifyStoreNewOrder } = require('../services/orderStateMachineService');
 const cashOtpService               = require('../services/cashOtpService');
 const { pushInBackground } = require('../services/notificationService');
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
@@ -263,6 +263,17 @@ class PaymentController {
     // Only reached here when !scheduled (finalOrder.status is genuinely
     // 'pending_store_acceptance', not 'scheduled_for_morning').
     notifyAdminNewOrderPendingAcceptance(finalOrder, io);
+
+    // FI-313: this call site passes externalClient, so updateOrderStatus's own
+    // post-COMMIT hook deliberately does not fire here -- side effects are the
+    // caller's responsibility once its transaction has committed (the
+    // convention stated above). Same reason the admin alert sits on this line.
+    // Not awaited, for the same reason as the hook in updateOrderStatus: the
+    // customer's response must not wait on an email provider. It already
+    // swallows its own errors; the .catch is a second net.
+    notifyStoreNewOrder(finalOrder).catch((err) => {
+      console.warn('[Payment] Store new-order notification rejected:', err.message);
+    });
 
     return res.json(result);
   }

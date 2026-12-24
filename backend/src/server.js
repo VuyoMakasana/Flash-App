@@ -467,7 +467,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     catchUpIf: (now) => require('./services/operatingHoursService').isWithinOperatingHours(now),
   }), async () => {
     try {
-      const { updateOrderStatus } = require('./services/orderStateMachineService');
+      const { updateOrderStatus, notifyAdminNewOrderPendingAcceptance } = require('./services/orderStateMachineService');
       const scheduledOrders = await pool.query(
         `SELECT id, user_id FROM orders
          WHERE status = 'scheduled_for_morning'
@@ -475,11 +475,18 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       );
       for (const order of scheduledOrders.rows) {
         try {
-          await updateOrderStatus(order.id, 'pending_store_acceptance', {
+          const released = await updateOrderStatus(order.id, 'pending_store_acceptance', {
             actorId: 'system',
             actorRole: 'system',
             io: _io,
           });
+          // FI-313: this was the ONE path into pending_store_acceptance that
+          // raised no admin alert at all -- the card, cash and both recovery
+          // paths all call this, only the overnight release did not, and an
+          // overnight order is the likeliest of all to be missed. The store's
+          // own email fires from updateOrderStatus's post-COMMIT hook (no
+          // externalClient here), so only the admin side was missing.
+          notifyAdminNewOrderPendingAcceptance(released, _io);
           if (_io) {
             _io.to(`user:${order.user_id}`).emit('order_update', {
               orderId: order.id,
