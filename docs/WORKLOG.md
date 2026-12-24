@@ -4,6 +4,29 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-24 — v51: the alert-email budget table (`feat/v51-alert-email-budget`)
+
+The first item of the standalone SQL plan the founder approved on 2026-12-24. **One new table, nothing else.** The founder applies it through steps A–E after this PR merges, before the Stage A PR that moves the counter into it.
+
+- **What is in it, and what deliberately is not.** `public.alert_email_budget` holds the SAST date plus the day's `sent` and `suppressed` counts, so the 60-a-day alert-email guard added in #158 survives a restart (FI-347). The plan's de-duplication flag columns for events #7, #11, #19 and #21 are **not** here: the founder accepted the argument that none of those events can fire twice (a state transition leaves the scan's status set and refreshes `updated_at`; #19 and #21 are one-off inline user actions; `return_requests` already has `UNIQUE(order_id)`), so a flag column would be dead weight. That reasoning stays written in `alertService.js` and `orderStateMachineService.js`.
+- **`id boolean PRIMARY KEY DEFAULT true CHECK (id)`** makes a second row impossible: `true` collides with the primary key, and `false` is refused by the CHECK. No code can ever pick the wrong row, and two instances cannot keep separate counters. `sast_date` is a `date`, not a timestamp, so the reset point cannot drift with the server's time zone. `sent` and `suppressed` cannot go negative. RLS on, no policies, nothing granted to `anon`/`authenticated` (rule 9), proved inside the transaction.
+- **Fingerprints, derived the documented way** (`docs/PROD_MIGRATIONS.md` §4 step 3), all in throwaway `--network none` containers: committed baseline → `baseline_to_restorable.py` → a local prod-shaped database → apply → dump → `normalize_schema.py --baseline` → `schema_delta.py apply` → the new baseline. BEFORE `a34e3f32…2d4224e0` (v50's AFTER, unchanged), AFTER `053c2128…08d2fb75` (85,103 bytes, 72 tables). The change is exactly **3 added statements, 0 removed**: the `CREATE TABLE`, its `PRIMARY KEY`, and `ENABLE ROW LEVEL SECURITY`.
+- **The rehearsal, run twice** (the second time against the exact committed bytes, file sha `7811c23b…32b03b41`): apply leaves 0 rows with RLS on and one ledger row; the table refuses a second row either way, a negative count and a NULL `id`/`sast_date`; a re-apply leaves the full dump byte-identical; a wrong `file_sha` is refused and changes nothing; the rollback restores the starting normalized schema exactly and a second rollback is refused; and the guards refuse without v50, without v43, and when a table of another shape already exists.
+- **A–E check the founder asked for, and a blocker found (FI-348).** `A-ReadOnlyChecks.ps1`, `E-Verify.ps1`, `Get-FlashMigration` and `rehearse.sh` all accept a **data-only** migration such as the planned v52. Two guards do not: `migrationFile.test.js` asserts `BEFORE != AFTER` for every file, and `D-Apply.ps1`'s `same-delta` check treats an empty delta as a failure (`return 0 if (ok and (aa or ar)) else 1` — a deliberate protection against a migration that silently did nothing). **Nothing was changed**: both are production tooling and the founder's instruction was to report first. **v52 is therefore not in this PR**; v51 needs none of it.
+- **Files changed:** `v51_alert_email_budget.sql` and its rollback (new), `SHA256SUMS` (+2 lines), `migrate.js` (`migrateV51`, and `pool.end()` moved onto it), `adminCoverage.js` (the table's exclusion decision), `production_schema_baseline.sql` (the new baseline), `alertEmailBudgetMigration.test.js` (new), the `LATER` lists in `returnsPolicy.test.js`, `productComingSoonMigration.test.js` and `feedStorePostsMigration.test.js` (each earlier migration's rollback refuses while a later one is recorded, so v51 has to be rolled back first — the same one-line convention v50 introduced), `FOUND_ISSUES.md` (FI-347, FI-348), `PROD_MIGRATIONS.md` (§9 row).
+- **Two of my own mistakes, caught before the PR:** the regenerated `SHA256SUMS` used `sha256sum`'s binary-mode ` *` separator instead of the committed two-space form, which rewrote all 18 existing lines and broke the v49 test that reads the file (fixed: the diff is now exactly the 2 new lines); and the new test compared the row's `updated_at` with the **host** clock, which flaked against the container's — it now compares against the database's own `now()`.
+- **Tests — real numbers, all run locally:**
+  - New `tests/integration/alertEmailBudgetMigration.test.js`: **9 passed**.
+  - `tests/unit/migrationFile.test.js`: **103 passed** (the contract tests accept v51's header, chain and checksums).
+  - **Full backend unit suite: 116 suites / 2173 tests, all passed** (was 116 / 2169).
+  - **Full backend integration suite: 27 suites / 271 tests, all passed** (was 26 / 262).
+  - **Store portal: 12 files / 163 tests, all passed** (unchanged by this PR).
+  - `scripts/schema-baseline/schema_check.sh`: **PASS**, 0 unaccepted differences against the new baseline.
+- **Risks:** applying v51 changes nothing about how Flash behaves, because no code reads or writes the table yet; the only lock it takes is on the table it creates. The real risk is **deploy order** — the Stage A PR that moves the counter must not merge before step E passes, or alert email would hit a missing table. Stated in the file, the rollback and the PR body.
+- **Open:** FI-348 (the founder's call on the data-only guards), then v52, then Stage A PR 2 and PR 3.
+
+---
+
 ## 2026-12-24 — Founder alert centre, Stage A PR 1 (`feat/alert-service-stage-a1`)
 
 The first build step of the alert-centre plan the founder approved on 2026-12-24. **Email only. No WhatsApp, no schema change, no new dependency, no change to any existing alert's wording or recipients.**

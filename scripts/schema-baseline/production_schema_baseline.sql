@@ -25,6 +25,9 @@ ALTER TABLE ONLY public.admins
 ALTER TABLE ONLY public.admins
     ADD CONSTRAINT admins_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY public.alert_email_budget
+    ADD CONSTRAINT alert_email_budget_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY public.app_ratings
     ADD CONSTRAINT app_ratings_pkey PRIMARY KEY (id);
 
@@ -591,6 +594,8 @@ ALTER TABLE public.admin_mfa_recovery_codes ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.alert_email_budget ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.app_ratings ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.brand_size_mappings ENABLE ROW LEVEL SECURITY;
@@ -1015,6 +1020,17 @@ CREATE TABLE public.admins (
     totp_enrolled_at timestamp with time zone,
     totp_last_step bigint,
     CONSTRAINT admins_totp_check CHECK ((((totp_secret_enc IS NULL) = (totp_enrolled_at IS NULL)) AND ((totp_last_step IS NULL) OR ((totp_enrolled_at IS NOT NULL) AND (totp_last_step >= 0))) AND ((totp_secret_enc IS NULL) OR (totp_secret_enc ~ '^v[0-9]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$'::text))))
+);
+
+CREATE TABLE public.alert_email_budget (
+    id boolean DEFAULT true NOT NULL,
+    sast_date date NOT NULL,
+    sent integer DEFAULT 0 NOT NULL,
+    suppressed integer DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT alert_email_budget_one_row_check CHECK (id),
+    CONSTRAINT alert_email_budget_sent_check CHECK ((sent >= 0)),
+    CONSTRAINT alert_email_budget_suppressed_check CHECK ((suppressed >= 0))
 );
 
 CREATE TABLE public.app_ratings (
