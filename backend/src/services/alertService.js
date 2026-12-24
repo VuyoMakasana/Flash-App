@@ -1,0 +1,206 @@
+'use strict';
+
+// ─── The founder alert centre, Stage A (founder plan approved 2026-12-24) ──
+//
+// WHY THIS EXISTS. A read of every alert in the codebase on 2026-12-24 found
+// two structural faults:
+//
+//   1. Eleven real events alerted NOBODY, and four more alerted only
+//      `io.to('admin')` -- a socket room nothing is connected to, because the
+//      admin panel has no socket client at all (FI-345). Among the silent
+//      ones: an order auto-cancelled and REFUNDED because no driver was
+//      available, and a wallet-ledger mismatch that only Sentry ever saw.
+//   2. Every alert hard-coded its own channel, so adding a second channel
+//      would mean editing fifteen call sites.
+//
+// This is the one place an event names its tier and its channels. A call site
+// says WHAT happened; this file decides WHERE it goes. Adding WhatsApp in
+// Stage B means writing one adapter and adding 'whatsapp' to channel lists --
+// no call site changes.
+//
+// WHAT IT DELIBERATELY DOES NOT DO:
+//   - It does not compose email. The email channel hands off to
+//     emailService.sendAdminAlertEmail, so existing alert wording, recipients
+//     and the one-send-per-recipient fan-out from #156 are all unchanged.
+//   - It never rejects. Every call site fires it WITHOUT await behind a
+//     .catch net, the pattern proven in FI-313: an alert must never delay,
+//     fail or roll back the thing it is reporting on.
+//   - It logs by event key, channel and recipient index -- NEVER an address,
+//     a number, a name or anything else personal (founder's condition 6).
+
+const CHANNELS = Object.freeze({
+  EMAIL:    'email',
+  WHATSAPP: 'whatsapp',
+});
+
+const TIERS = Object.freeze({
+  INSTANT: 'instant',  // somebody is waiting, or money is at risk
+  DIGEST:  'digest',   // counted and reported at 19:30 SAST
+});
+
+// The approved §1 table as data. `channels: []` means "no channel in Stage A":
+// the event is WhatsApp-tier and waits for Stage B, and until then the evening
+// digest is what reports it. Raising such an event is not an error -- it is
+// recorded and skipped, so PR 2 can wire call sites before the channel exists.
+const ALERT_EVENTS = Object.freeze({
+  // ── Wired in this PR ──────────────────────────────────────────────────
+  order_no_driver_cancelled: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'an order was cancelled because no driver was available',
+  },
+  wallet_reconciliation_mismatch: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a wallet balance does not match its ledger',
+  },
+
+  // ── Email-tier, already wired to their own senders; listed so the table
+  //    is the whole picture and Stage B can add WhatsApp in one place. ────
+  order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },
+  order_missed_preparation:  { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed while preparing' },
+  refund_failed:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a refund failed' },
+  payment_unanswered:        { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment got no answer from Paystack' },
+  payment_stray:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment arrived that does not match an order' },
+  sos:                       { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an SOS was raised' },
+
+  // ── WhatsApp-tier: no channel until Stage B, digest reports them. ──────
+  order_new_paid:            { tier: TIERS.INSTANT, channels: [], subject: 'a new paid order is waiting' },
+  order_escalation:          { tier: TIERS.INSTANT, channels: [], subject: 'an order needs attention' },
+  driver_reassigned:         { tier: TIERS.INSTANT, channels: [], subject: 'an order was taken off a driver' },
+  driver_suspended:          { tier: TIERS.INSTANT, channels: [], subject: 'a driver was suspended' },
+  driver_connection_lost:    { tier: TIERS.INSTANT, channels: [], subject: 'a driver stopped reporting their location' },
+  order_stuck_delivered:     { tier: TIERS.INSTANT, channels: [], subject: 'an order is stuck at delivered' },
+  chat_report:               { tier: TIERS.INSTANT, channels: [], subject: 'a chat report was filed' },
+  feed_report:               { tier: TIERS.INSTANT, channels: [], subject: 'a Feed report was filed' },
+  return_requested:          { tier: TIERS.INSTANT, channels: [], subject: 'a return was requested' },
+  return_awaiting_review:    { tier: TIERS.INSTANT, channels: [], subject: 'a return is waiting for review' },
+  driver_documents_submitted:{ tier: TIERS.INSTANT, channels: [], subject: 'a driver application is ready to review' },
+  store_application:         { tier: TIERS.INSTANT, channels: [], subject: 'a new store applied' },
+  delivery_code_cancelled:   { tier: TIERS.INSTANT, channels: [], subject: 'a delivery code was cancelled after 5 wrong tries' },
+
+  // ── Digest-tier: counted, never sent on their own. ────────────────────
+  order_cancelled_by_customer: { tier: TIERS.DIGEST, channels: [], subject: 'a customer cancelled an order' },
+  refund_completed:            { tier: TIERS.DIGEST, channels: [], subject: 'a refund completed' },
+  rating_low:                  { tier: TIERS.DIGEST, channels: [], subject: 'a 1-2 star rating was left' },
+  driver_signup:               { tier: TIERS.DIGEST, channels: [], subject: 'a driver signed up' },
+  contact_message:             { tier: TIERS.DIGEST, channels: [], subject: 'a contact form message arrived' },
+  waitlist_signup:             { tier: TIERS.DIGEST, channels: [], subject: 'somebody joined the waitlist' },
+  product_sold_out:            { tier: TIERS.DIGEST, channels: [], subject: 'a product sold out' },
+});
+
+// Logged once per event key, not per raise: an unwired WhatsApp-tier event
+// fires on every order, and a line per order would bury the log it sits in.
+const announcedMissingChannel = new Set();
+
+// ─── Channel adapters ──────────────────────────────────────────────────────
+//
+// Each returns a plain result and throws nothing the caller has to handle;
+// raise() isolates them from each other regardless.
+//
+// THE DIGEST RULE, recorded here so PR 3 follows it (founder, 2026-12-24):
+// the 19:30 evening digest must pass `bypassDailyBudget: true` to
+// sendPerRecipient. It COUNTS towards the day's alert-email total but is
+// never blocked by it, because the digest is how the founder finds out the
+// budget tripped at all -- blocking it would hide the one message that
+// reports the problem.
+async function sendOnEmail({ event, subject, lines }) {
+  const { sendAdminAlertEmail } = require('./emailService');
+  const result = await sendAdminAlertEmail({ subject, lines });
+  // null means "no admin accounts and no extras" -- a real condition, not a
+  // failure, and already logged by emailService without an address.
+  if (result === null) return { channel: CHANNELS.EMAIL, event, sent: 0, skipped: 'no recipients' };
+  return {
+    channel:    CHANNELS.EMAIL,
+    event,
+    sent:       result.sent ?? 0,
+    total:      result.total ?? 0,
+    suppressed: result.suppressed ?? 0,
+  };
+}
+
+const ADAPTERS = Object.freeze({
+  [CHANNELS.EMAIL]: sendOnEmail,
+  // [CHANNELS.WHATSAPP]: added in Stage B, once Meta setup is done.
+});
+
+/**
+ * Raise an alert.
+ *
+ * @param {string} event  a key of ALERT_EVENTS.
+ * @param {string} [title] overrides the event's default subject.
+ * @param {string[]} [lines] the body. Order number, amount, what happened --
+ *        never a name, address, phone number, email or chat content.
+ * @param {string} [link] an admin-panel URL, appended as the last line.
+ * @returns {Promise<{event, tier, delivered, results}>} never rejects.
+ */
+async function raise({ event, title = null, lines = [], link = null }) {
+  const results = [];
+  try {
+    const definition = ALERT_EVENTS[event];
+    if (!definition) {
+      // A typo in an event key must not cost the alert silently.
+      console.warn(`[Alert] Unknown event "${event}" — nothing was sent. Add it to ALERT_EVENTS.`);
+      return { event, tier: null, delivered: 0, results };
+    }
+
+    const subject = title || definition.subject;
+    const body = [...lines.map((l) => String(l ?? ''))];
+    if (link) body.push(`Open: ${link}`);
+
+    if (!definition.channels.length) {
+      if (!announcedMissingChannel.has(event)) {
+        announcedMissingChannel.add(event);
+        console.log(
+          `[Alert] ${event} (${definition.tier}) has no channel configured yet — `
+          + 'it will be reported in the evening digest.',
+        );
+      }
+      return { event, tier: definition.tier, delivered: 0, results };
+    }
+
+    let delivered = 0;
+    for (const channel of definition.channels) {
+      const adapter = ADAPTERS[channel];
+      if (!adapter) {
+        console.warn(`[Alert] ${event}: channel "${channel}" has no adapter — skipped.`);
+        results.push({ channel, ok: false, error: 'no adapter' });
+        continue;
+      }
+      // Isolated on purpose (founder's condition 5): a WhatsApp failure must
+      // never stop the email, and the other way round.
+      try {
+        const result = await adapter({ event, subject, lines: body });
+        delivered += result.sent ?? 0;
+        results.push({ channel, ok: true, ...result });
+        console.log(`[Alert] ${event}: ${channel} sent ${result.sent ?? 0}/${result.total ?? 0}`
+          + `${result.suppressed ? `, ${result.suppressed} over budget` : ''}`);
+      } catch (err) {
+        // The message can quote an address the provider rejected, so it is
+        // redacted before it reaches a log line.
+        const { redactEmails } = require('./emailService');
+        const reason = redactEmails(err.message);
+        results.push({ channel, ok: false, error: reason });
+        console.warn(`[Alert] ${event}: ${channel} failed — ${reason}`);
+      }
+    }
+
+    return { event, tier: definition.tier, delivered, results };
+  } catch (err) {
+    // raise() never rejects: the thing being reported on has already
+    // happened, and an alert problem must not become its problem.
+    console.warn(`[Alert] raise(${event}) failed — ${err.message}`);
+    return { event, tier: null, delivered: 0, results };
+  }
+}
+
+// Test-only: the "logged once" set is process-wide state.
+function resetAnnouncedChannels() {
+  announcedMissingChannel.clear();
+}
+
+module.exports = {
+  raise,
+  ALERT_EVENTS,
+  CHANNELS,
+  TIERS,
+  resetAnnouncedChannels,
+};

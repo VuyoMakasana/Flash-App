@@ -16,6 +16,10 @@ const Order        = require('../models/Order');
 const { computeStoreCommission } = require('./commissionService');
 const { UNPAID_ORDER_HOLD_MINUTES } = require('../utils/constants');
 const { afterUnpaidOrderCancelled } = require('./unpaidOrderCancellation');
+// The alert centre (founder plan, 2026-12-24). Required at the top because it
+// requires emailService only lazily, inside its channel adapter, so there is
+// no cycle back to this file.
+const alertService = require('./alertService');
 
 // pending_store_acceptance / preparing: the store-facing accept/reject/
 // preparing gate (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §0). A paid order
@@ -987,7 +991,7 @@ async function cancelNoDriverOrders(context = {}) {
   const thresholdMinutes = context.thresholdMinutes ?? 30;
 
   const result = await pool.query(
-    `SELECT id, user_id, payment_method, payment_status, total FROM orders
+    `SELECT id, order_number, user_id, payment_method, payment_status, total FROM orders
      WHERE status = 'waiting_for_driver'
        AND driver_id IS NULL
        AND (payment_status = 'paid' OR (payment_method = 'cash' AND payment_status = 'pending_cash'))
@@ -1054,6 +1058,42 @@ async function cancelNoDriverOrders(context = {}) {
       // never rejects (notifyOrderStatusChange swallows its own errors).
       notifyOrderStatusChange(cancelledOrder || order, 'cancelled', noDriverMessage);
       console.log(`[OrderStateMachine] Auto-cancelled no-driver order ${order.id} (${order.payment_method || 'unknown'})`);
+
+      // ALERT CENTRE event #6 (founder plan, 2026-12-24). Until now this was
+      // the worst gap in the whole system: a paid order was cancelled and the
+      // customer's money sent back, and NOBODY at Flash was told -- no email,
+      // no socket, nothing. It is also the one place that knows whether
+      // Paystack actually ACCEPTED the refund, which is the difference
+      // between money returned and money still owed.
+      //
+      // NO DE-DUPLICATION FLAG IS NEEDED HERE, and that is a property of the
+      // query above rather than luck: it selects only status =
+      // 'waiting_for_driver' and this branch has just moved the order to
+      // 'cancelled', which is terminal in ALLOWED_TRANSITIONS. The row can
+      // never be selected a second time, so the alert fires at most once per
+      // order -- the same argument that let FI-313 ship with no flag and no
+      // schema change.
+      //
+      // Not awaited, with a .catch net: raise() never rejects, and an alert
+      // must never stall this loop or the next cron run (FI-313 pattern).
+      // Carries the order number, the amount and what happened. No customer,
+      // no address, no phone number (founder's condition 6).
+      alertService.raise({
+        event: 'order_no_driver_cancelled',
+        lines: [
+          `Order: ${order.order_number || order.id}`,
+          `Amount: R${Number(order.total || 0).toFixed(2)}`,
+          `Payment: ${order.payment_method === 'cash' ? 'cash (never charged)' : 'card'}`,
+          isCardPaid
+            ? (refundAccepted
+              ? 'Cancelled after 30 minutes with no driver. Paystack accepted the full refund.'
+              : 'Cancelled after 30 minutes with no driver. THE REFUND WAS NOT ACCEPTED — this money still has to be returned.')
+            : 'Cancelled after 30 minutes with no driver. Nothing was charged, so there is nothing to refund.',
+        ],
+      }).catch((alertErr) => {
+        console.warn('[OrderStateMachine] No-driver alert rejected:', alertErr.message);
+      });
+
       cancelled += 1;
     } catch (orderErr) {
       console.warn(`[OrderStateMachine] Failed to auto-cancel no-driver order ${order.id}:`, orderErr.message);

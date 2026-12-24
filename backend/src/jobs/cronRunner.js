@@ -41,6 +41,16 @@ function sastMinutes(now = new Date()) {
   return (now.getUTCHours() * 60 + now.getUTCMinutes() + SAST_OFFSET_MINUTES) % 1440;
 }
 
+// The calendar day in South African time, as YYYY-MM-DD. Anything that has to
+// reset "once a day" (the alert-email budget in emailService) asks for it here,
+// so there is ONE notion of what day it is rather than a second offset
+// constant somewhere else drifting out of step with this one.
+function sastDateKey(now = new Date()) {
+  return new Date(now.getTime() + SAST_OFFSET_MINUTES * 60_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
 function isInAwakeWindow(now = new Date()) {
   const m = sastMinutes(now);
   return m >= WINDOW_START && m <= WINDOW_END;
@@ -134,4 +144,4 @@ function createCronRunner({ cron, log, now = () => new Date() }) {
   return { claimScheduler, runJob, dueForCatchUp, runStartupCatchUp, listJobs };
 }
 
-module.exports = { createCronRunner, dailySast, isInAwakeWindow, sastMinutes, AWAKE_WINDOW };
+module.exports = { createCronRunner, dailySast, isInAwakeWindow, sastMinutes, sastDateKey, AWAKE_WINDOW };
