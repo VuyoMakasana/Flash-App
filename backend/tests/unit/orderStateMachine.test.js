@@ -410,6 +410,12 @@ describe('requeueOrderForDriverSearch', () => {
 // scheduled_for_morning release raised no admin alert at all).
 
 describe('notifyStoreNewOrder, via updateOrderStatus', () => {
+  // The alert is fired WITHOUT await (founder, 2026-12-24) so no transition
+  // waits on an email provider, and notifyStoreNewOrder awaits an item-count
+  // query before it sends. So assertions about the email have to let those
+  // microtasks run first; updateOrderStatus itself returns before any of it.
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
   const PAID = {
     id: 'o1',
     status: 'paid',
@@ -428,6 +434,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     pool.query = jest.fn().mockResolvedValue({ rows: [{ units: '3' }] });
 
     await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush();
 
     expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledTimes(1);
     expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledWith(
@@ -447,6 +454,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     pool.connect.mockResolvedValue(client);
 
     await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush();
 
     const { acceptBy } = emailService.sendStoreNewOrderEmail.mock.calls[0][0];
     expect(acceptBy.toISOString()).toBe('2026-12-23T10:15:00.000Z');
@@ -459,6 +467,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     pool.connect.mockResolvedValue(client);
 
     await updateOrderStatus('o1', 'driver_assigned');
+    await flush();
 
     expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
   });
@@ -472,6 +481,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     await expect(updateOrderStatus('o1', 'pending_store_acceptance')).resolves.toMatchObject({
       status: 'pending_store_acceptance',
     });
+    await flush();
     expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
   });
 
@@ -484,6 +494,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     const result = await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush();
 
     expect(result.status).toBe('pending_store_acceptance');
     expect(client.calls.some(([sql]) => /ROLLBACK/i.test(sql))).toBe(false);
@@ -500,10 +511,61 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
 
     await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush();
 
     expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledWith(
       expect.objectContaining({ itemCount: 0 }),
     );
+    jest.restoreAllMocks();
+  });
+
+  // Founder's condition, 2026-12-24: the Paystack webhook must not wait on an
+  // email provider. This is the test that would fail if the await came back.
+  test('returns before a slow email send finishes', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+
+    let releaseEmail;
+    let emailFinished = false;
+    emailService.sendStoreNewOrderEmail = jest.fn(() => new Promise((resolve) => {
+      releaseEmail = () => { emailFinished = true; resolve(); };
+    }));
+
+    const result = await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush(); // let the item-count query and the send actually start
+
+    // The transition is finished and committed while the email is still open.
+    expect(result.status).toBe('pending_store_acceptance');
+    expect(client.calls.some(([sql]) => /COMMIT/i.test(sql))).toBe(true);
+    expect(emailService.sendStoreNewOrderEmail).toHaveBeenCalledTimes(1);
+    expect(emailFinished).toBe(false);
+
+    releaseEmail();
+    await flush();
+    expect(emailFinished).toBe(true);
+  });
+
+  test('a rejected notification cannot become an unhandled rejection', async () => {
+    const client = makeClient(PAID, {
+      applyUpdate: (row) => ({ ...row, status: 'pending_store_acceptance' }),
+    });
+    pool.connect.mockResolvedValue(client);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // notifyStoreNewOrder swallows its own errors today; this proves the
+    // second net holds even if that ever stops being true.
+    const unhandled = jest.fn();
+    process.once('unhandledRejection', unhandled);
+    emailService.sendStoreNewOrderEmail = jest.fn().mockRejectedValue(new Error('Resend down'));
+
+    await updateOrderStatus('o1', 'pending_store_acceptance');
+    await flush();
+    await flush();
+
+    expect(unhandled).not.toHaveBeenCalled();
+    process.removeListener('unhandledRejection', unhandled);
     jest.restoreAllMocks();
   });
 
@@ -513,6 +575,7 @@ describe('notifyStoreNewOrder, via updateOrderStatus', () => {
     });
 
     await updateOrderStatus('o1', 'pending_store_acceptance', { externalClient: client });
+    await flush();
 
     expect(emailService.sendStoreNewOrderEmail).not.toHaveBeenCalled();
     // And paymentController.cashOnDelivery, the one such caller, fires it

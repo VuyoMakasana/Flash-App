@@ -45,6 +45,20 @@ d('FI-313 store new-order alert', () => {
   const email = (local) => `${tag}-${local}@example.test`;
   const CUSTOMER_NAME = 'Qq Shopper Qq';
 
+  // The alert is fired WITHOUT await (founder, 2026-12-24), so updateOrderStatus
+  // returns before the recipient lookups and sends have run. These wait for the
+  // real work rather than assuming a fixed number of microtasks.
+  const waitForSends = async (n, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (sends.length < n && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return sends.length;
+  };
+  // For "nothing should be sent": give it a real chance to send, then assert.
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+  const recipientsOf = () => sends.flatMap((x) => x.to);
+
   const addStoreUser = (local, role, isActive = true) => pool.query(
     `INSERT INTO store_users (store_id, name, email, password_hash, role, is_active)
      VALUES ($1, $2, $3, 'x', $4, $5) RETURNING id`,
@@ -163,8 +177,11 @@ d('FI-313 store new-order alert', () => {
     const updated = await updateOrderStatus(order.id, 'pending_store_acceptance');
     expect(updated.status).toBe('pending_store_acceptance');
 
-    expect(sends).toHaveLength(1);
-    expect(sends[0].to.sort()).toEqual([email('owner'), email('sales')].sort());
+    // One send per recipient, so two recipients means two requests.
+    await waitForSends(2);
+    expect(sends).toHaveLength(2);
+    for (const one of sends) expect(one.to).toHaveLength(1);
+    expect(recipientsOf().sort()).toEqual([email('owner'), email('sales')].sort());
     expect(sends[0].subject).toContain(order.order_number);
     // 2 + 1 units, summed from order_items by the real SQL.
     expect(sends[0].text).toContain('3 items');
@@ -176,6 +193,7 @@ d('FI-313 store new-order alert', () => {
     const order = await makePaidOrder('b', { items: [1] });
 
     await updateOrderStatus(order.id, 'pending_store_acceptance');
+    await waitForSends(1);
 
     const body = `${sends[0].subject}\n${sends[0].text}\n${sends[0].html}`;
     expect(body).not.toContain(CUSTOMER_NAME);
@@ -189,6 +207,7 @@ d('FI-313 store new-order alert', () => {
     const order = await makePaidOrder('c', { items: [1] });
 
     const updated = await updateOrderStatus(order.id, 'pending_store_acceptance');
+    await settle();
 
     expect(updated.status).toBe('pending_store_acceptance');
     expect(sends).toHaveLength(0);
@@ -199,11 +218,13 @@ d('FI-313 store new-order alert', () => {
     const order = await makePaidOrder('d', { items: [1] });
 
     await updateOrderStatus(order.id, 'pending_store_acceptance');
+    await waitForSends(1);
     expect(sends).toHaveLength(1);
 
-    // pending_store_acceptance -> pending_store_acceptance is not a legal
+    // pending_store_acceptance -> pending_store_acceptance is not a real
     // transition, which is exactly why no idempotency flag is needed.
     await updateOrderStatus(order.id, 'pending_store_acceptance');
+    await settle();
     expect(sends).toHaveLength(1);
   });
 });

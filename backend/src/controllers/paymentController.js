@@ -268,7 +268,12 @@ class PaymentController {
     // post-COMMIT hook deliberately does not fire here -- side effects are the
     // caller's responsibility once its transaction has committed (the
     // convention stated above). Same reason the admin alert sits on this line.
-    await notifyStoreNewOrder(finalOrder);
+    // Not awaited, for the same reason as the hook in updateOrderStatus: the
+    // customer's response must not wait on an email provider. It already
+    // swallows its own errors; the .catch is a second net.
+    notifyStoreNewOrder(finalOrder).catch((err) => {
+      console.warn('[Payment] Store new-order notification rejected:', err.message);
+    });
 
     return res.json(result);
   }

@@ -290,7 +290,11 @@ function redactEmails(message) {
   return String(message ?? '').replace(/[^\s@,;<>"']+@[^\s@,;<>"']+\.[^\s@,;<>"']+/g, '[address]');
 }
 
-async function sendAdminAlert({ alertType, to, subject, html, text }) {
+// The one place a multi-recipient alert is fanned out, so a second channel
+// (WhatsApp, SMS) can later be added here rather than in every sender.
+// `label` identifies the alert in the log and is never an address: the alert
+// type for an admin alert, the store id for a store alert.
+async function sendPerRecipient({ label, to, subject, html, text }) {
   const recipients = Array.isArray(to) ? to : [to];
   const results = [];
   let sent = 0;
@@ -300,19 +304,23 @@ async function sendAdminAlert({ alertType, to, subject, html, text }) {
       const info = await sendEmail({ to: recipients[i], subject, html, text });
       sent += 1;
       results.push({ index: i, ok: true, messageId: info?.messageId ?? null });
-      console.log(`[Email] ${alertType}: recipient ${i} sent — id: ${info?.messageId ?? 'none'}`);
+      console.log(`[Email] ${label}: recipient ${i} sent — id: ${info?.messageId ?? 'none'}`);
     } catch (err) {
       const reason = redactEmails(err.message);
       results.push({ index: i, ok: false, error: reason });
-      console.warn(`[Email] ${alertType}: recipient ${i} failed — ${reason}`);
+      console.warn(`[Email] ${label}: recipient ${i} failed — ${reason}`);
     }
   }
 
   if (recipients.length > 0 && sent === 0) {
-    throw new Error(`${alertType}: all ${recipients.length} recipient(s) failed`);
+    throw new Error(`${label}: all ${recipients.length} recipient(s) failed`);
   }
 
   return { sent, total: recipients.length, results };
+}
+
+async function sendAdminAlert({ alertType, to, subject, html, text }) {
+  return sendPerRecipient({ label: alertType, to, subject, html, text });
 }
 
 // ─── Password Reset ────────────────────────────────────────────────────────
@@ -992,7 +1000,13 @@ async function sendStoreNewOrderEmail({ storeId, orderNumber, total, itemCount, 
     ? `Accept or reject it by ${acceptByText}, or Flash cancels and refunds it automatically.`
     : 'Accept or reject it soon, or Flash cancels and refunds it automatically.';
 
-  return sendEmail({
+  // ONE SEND PER RECIPIENT, for the same reason the admin alerts do it, and in
+  // this case the proven one: Flash Closet's recipients are both of the
+  // founder's own addresses, and a single combined email to exactly that pair
+  // is what Resend suppressed on 2026-12-23. Logged by store id and recipient
+  // index, never by address; one failed recipient does not stop the others.
+  return sendPerRecipient({
+    label:   `store ${storeId}`,
     to:      recipients,
     subject: `New Flash order ${orderNumber} — action needed`,
     text:    `A new order is waiting for your store.
@@ -1058,5 +1072,5 @@ module.exports = {
   sendStorePayoutDestinationChangedEmail,
   sendStoreNewOrderEmail,
   // Exported for tests.
-  getAdminEmails, extraAdminAlertEmails, getStoreOrderRecipients, sendAdminAlert,
+  getAdminEmails, extraAdminAlertEmails, getStoreOrderRecipients, sendAdminAlert, sendPerRecipient,
 };

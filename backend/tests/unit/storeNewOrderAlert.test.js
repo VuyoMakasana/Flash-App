@@ -115,14 +115,18 @@ describe('sendStoreNewOrderEmail', () => {
     acceptBy:    new Date('2026-12-23T10:15:00.000Z'), // 12:15 SAST
   };
 
-  async function send(order = ORDER) {
-    let sent = null;
+  // FI-313: the store email is ONE SEND PER RECIPIENT, so every send is
+  // collected. `sent` stays as the first one for the content assertions, which
+  // all use a single recipient.
+  async function send(order = ORDER, { fetchImpl } = {}) {
+    const sends = [];
     const logs = [];
     await jest.isolateModulesAsync(async () => {
       const savedKey = process.env.RESEND_API_KEY;
       process.env.RESEND_API_KEY = 're_test_key_for_unit_tests';
-      global.fetch = jest.fn(async (_url, init) => {
-        sent = JSON.parse(init.body);
+      global.fetch = jest.fn(async (url, init) => {
+        sends.push(JSON.parse(init.body));
+        if (fetchImpl) return fetchImpl(url, init);
         return { ok: true, json: async () => ({ id: 'em_1' }) };
       });
       console.log.mockImplementation((...args) => logs.push(args.join(' ')));
@@ -133,7 +137,7 @@ describe('sendStoreNewOrderEmail', () => {
       if (savedKey === undefined) delete process.env.RESEND_API_KEY;
       else process.env.RESEND_API_KEY = savedKey;
     });
-    return { sent, logs };
+    return { sent: sends[0], sends, recipients: sends.flatMap((x) => x.to), logs };
   }
 
   test('no recipients: returns null, sends nothing, throws nothing', async () => {
@@ -205,10 +209,46 @@ describe('sendStoreNewOrderEmail', () => {
     expect(sent.text).toMatch(/\/orders/);
   });
 
-  test('goes to every recipient', async () => {
+  test('goes to every recipient, as one send each', async () => {
     mockLookups({ ownerEmail: 'owner@store.test', staff: [{ email: 'sales@store.test' }] });
-    const { sent } = await send();
-    expect(sent.to).toEqual(['owner@store.test', 'sales@store.test']);
+    const { sends, recipients } = await send();
+    expect(recipients).toEqual(['owner@store.test', 'sales@store.test']);
+    expect(sends).toHaveLength(2);
+    // The point (founder, 2026-12-24): Flash Closet's recipients are both of
+    // the founder's own addresses, and one combined email to exactly that pair
+    // is what Resend suppressed. They must never share a request again.
+    for (const one of sends) expect(one.to).toHaveLength(1);
+  });
+
+  test('one failed recipient does not stop the others', async () => {
+    mockLookups({ ownerEmail: 'blocked@store.test', staff: [{ email: 'works@store.test' }] });
+    const { sends } = await send(ORDER, {
+      fetchImpl: (_url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.to[0] === 'blocked@store.test') {
+          return { ok: false, status: 422, json: async () => ({ message: 'suppressed' }) };
+        }
+        return { ok: true, json: async () => ({ id: 'em_ok' }) };
+      },
+    });
+    // Both were attempted; the working address still got the order.
+    expect(sends.map((x) => x.to[0])).toEqual(['blocked@store.test', 'works@store.test']);
+  });
+
+  test('sends are logged by store id and recipient index, never by address', async () => {
+    mockLookups({ ownerEmail: 'owner@store.test', staff: [{ email: 'sales@store.test' }] });
+    const { logs } = await send();
+    for (const index of [0, 1]) {
+      expect(logs.some((l) => l.includes(`store ${STORE_ID}: recipient ${index} sent`))).toBe(true);
+    }
+    expect(logs.join('\n')).not.toMatch(/@/);
+  });
+
+  test('every recipient failing is reported, and the caller never sees a silent success', async () => {
+    mockLookups({ ownerEmail: 'owner@store.test', staff: [] });
+    await expect(send(ORDER, {
+      fetchImpl: () => ({ ok: false, status: 500, json: async () => ({ message: 'down' }) }),
+    })).rejects.toThrow(new RegExp(`store ${STORE_ID}: all 1 recipient`));
   });
 });
 

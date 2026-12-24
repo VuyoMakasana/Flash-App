@@ -357,8 +357,15 @@ async function updateOrderStatus(orderId, nextState, context = {}) {
       // pending_store_acceptance be entered only from paid and
       // scheduled_for_morning, and it exits to preparing or cancelled, neither
       // of which leads back -- so no idempotency flag and no schema change.
+      //
+      // NOT awaited (founder, 2026-12-24): the Paystack webhook and every other
+      // caller must not sit waiting on an email provider. notifyStoreNewOrder
+      // already swallows its own errors, and the .catch is a second net so an
+      // unhandled rejection is impossible even if that ever changes.
       if (targetState === 'pending_store_acceptance') {
-        await notifyStoreNewOrder(updatedOrder);
+        notifyStoreNewOrder(updatedOrder).catch((err) => {
+          console.warn('[OrderStateMachine] Store new-order notification rejected:', err.message);
+        });
       }
     }
 
