@@ -4,6 +4,9 @@
 
 const nodemailer = require('nodemailer');
 const pool = require('../config/database');
+// One notion of "what day is it in South Africa", owned by the cron runner
+// (it has no requires of its own, so this adds nothing to the load path).
+const { sastDateKey } = require('../jobs/cronRunner');
 
 // FLASH — deploy/Sentry/admin-email pass: real, individual admin accounts
 // have existed since Phase 0 (the `admins` table), but these operational
@@ -290,19 +293,137 @@ function redactEmails(message) {
   return String(message ?? '').replace(/[^\s@,;<>"']+@[^\s@,;<>"']+\.[^\s@,;<>"']+/g, '[address]');
 }
 
+// ─── The daily alert-email budget (founder, 2026-12-24) ────────────────────
+//
+// Resend's free plan allows 100 emails a day and 3,000 a month, shared by
+// EVERY email Flash sends. At 50 orders a day the store new-order alert alone
+// is 100 sends -- the whole daily cap -- and the next email verification or
+// password reset simply fails. A customer who cannot verify an address or
+// reset a password is a worse outcome than an alert Flash misses, so alert
+// email gets a budget and transactional email gets the rest.
+//
+// WHY THE GUARD LIVES IN sendPerRecipient AND NOWHERE ELSE: this is the only
+// function both the admin alerts and the store alert pass through, and the
+// 19:30 digest will use it too. Everything transactional -- email
+// verification, customer and driver password resets, store welcome, store
+// password reset, payout-destination-changed -- calls sendEmail() DIRECTLY
+// and so is exempt structurally, not by a flag somebody could set wrong. The
+// guard is not in its code path at all.
+//
+// Only SUCCESSFUL alert sends are counted: a rejected send costs no Resend
+// quota, so counting it would stop alerts early for nothing. Transactional
+// sends are not counted either -- the 60 is a budget for alerts, not a
+// measure of the whole account.
+//
+// KNOWN LIMIT, stated rather than hidden: the counter is in memory, so a
+// deploy or restart resets it. On a day that already reached the limit, a
+// mid-day deploy can let alert email run past it. The guard still does its
+// real job -- stopping a runaway alert storm inside a running process -- but
+// the reserved remainder is not a hard floor until the count is persisted.
+// Persisting it is a one-row table, queued for the standalone SQL plan
+// (founder, 2026-12-24) rather than smuggled in here.
+const ALERT_EMAIL_DEFAULT_LIMIT = 60;
+const ALERT_EMAIL_WARNING_AT = 45;
+
+let alertLimitParsed = { raw: undefined, limit: ALERT_EMAIL_DEFAULT_LIMIT };
+
+// Optional. Unset, empty, or anything that is not a positive whole number
+// falls back to the default, and says so WITHOUT printing the value -- the
+// same shape as extraAdminAlertEmails() above, and parsed once per value so
+// the warning is logged once rather than on every alert.
+function alertEmailDailyLimit(raw = process.env.ALERT_EMAIL_DAILY_LIMIT) {
+  if (raw === alertLimitParsed.raw) return alertLimitParsed.limit;
+  let limit = ALERT_EMAIL_DEFAULT_LIMIT;
+  const candidate = String(raw ?? '').trim();
+  if (candidate) {
+    const parsed = Number(candidate);
+    if (Number.isInteger(parsed) && parsed > 0) limit = parsed;
+    else console.warn('[Email] ALERT_EMAIL_DAILY_LIMIT: invalid value ignored, using the default');
+  }
+  alertLimitParsed = { raw, limit };
+  return limit;
+}
+
+let alertDay = { date: null, sent: 0, suppressed: 0, warned: false, blockLogged: false };
+
+function currentAlertDay(now = new Date()) {
+  const date = sastDateKey(now);
+  if (alertDay.date !== date) {
+    alertDay = { date, sent: 0, suppressed: 0, warned: false, blockLogged: false };
+  }
+  return alertDay;
+}
+
+// What the 19:30 digest reads to tell the founder the guard tripped, and the
+// only way anybody finds out that it did.
+function alertEmailBudget(now = new Date()) {
+  const day = currentAlertDay(now);
+  const limit = alertEmailDailyLimit();
+  return {
+    date:       day.date,
+    sent:       day.sent,
+    suppressed: day.suppressed,
+    limit,
+    warning:    day.sent >= ALERT_EMAIL_WARNING_AT,
+    blocked:    day.sent >= limit,
+  };
+}
+
+// Test-only: the budget is process-wide state, so a test that fills it would
+// otherwise leak into the next one.
+function resetAlertEmailBudget() {
+  alertDay = { date: null, sent: 0, suppressed: 0, warned: false, blockLogged: false };
+  alertLimitParsed = { raw: undefined, limit: ALERT_EMAIL_DEFAULT_LIMIT };
+}
+
 // The one place a multi-recipient alert is fanned out, so a second channel
 // (WhatsApp, SMS) can later be added here rather than in every sender.
 // `label` identifies the alert in the log and is never an address: the alert
 // type for an admin alert, the store id for a store alert.
-async function sendPerRecipient({ label, to, subject, html, text }) {
+//
+// `bypassDailyBudget` is for the 19:30 evening digest and nothing else
+// (founder, 2026-12-24): the digest is how the founder learns the guard
+// tripped at all, so blocking it would hide exactly the thing it reports. It
+// still COUNTS towards the day's total -- it is simply never refused.
+async function sendPerRecipient({ label, to, subject, html, text, bypassDailyBudget = false }) {
   const recipients = Array.isArray(to) ? to : [to];
   const results = [];
   let sent = 0;
+  let suppressed = 0;
 
   for (let i = 0; i < recipients.length; i += 1) {
+    const day = currentAlertDay();
+    const limit = alertEmailDailyLimit();
+
+    // Checked per recipient, not once per alert, so the limit is respected
+    // exactly: an alert that starts at 59 sends its first recipient and
+    // suppresses the rest rather than overshooting by the whole fan-out.
+    if (!bypassDailyBudget && day.sent >= limit) {
+      // One per recipient, counted as the loop reaches it -- not the whole
+      // remainder each time, which double-counted every recipient after the
+      // first (caught by alertEmailBudget.test.js before this ever ran).
+      suppressed += 1;
+      day.suppressed += 1;
+      if (!day.blockLogged) {
+        day.blockLogged = true;
+        console.warn(
+          `[Email] Daily alert-email budget reached (${day.sent}/${limit} on ${day.date}) — `
+          + 'alert and store emails are paused until tomorrow so verification and password-reset '
+          + 'emails keep working. It will be in the evening digest.',
+        );
+      }
+      results.push({ index: i, ok: false, suppressed: true });
+      continue;
+    }
+
     try {
       const info = await sendEmail({ to: recipients[i], subject, html, text });
       sent += 1;
+      day.sent += 1;
+      if (!day.warned && day.sent >= ALERT_EMAIL_WARNING_AT) {
+        day.warned = true;
+        console.warn(`[Email] Alert-email budget warning: ${day.sent}/${limit} used on ${day.date}.`);
+      }
       results.push({ index: i, ok: true, messageId: info?.messageId ?? null });
       console.log(`[Email] ${label}: recipient ${i} sent — id: ${info?.messageId ?? 'none'}`);
     } catch (err) {
@@ -312,11 +433,15 @@ async function sendPerRecipient({ label, to, subject, html, text }) {
     }
   }
 
-  if (recipients.length > 0 && sent === 0) {
+  // Being over budget is not a failure, so it must not throw: every caller
+  // treats a rejection as "the alert broke". The throw still fires when every
+  // recipient was actually ATTEMPTED and every attempt failed, which is the
+  // contract the seven admin-alert callers were written against.
+  if (recipients.length > 0 && sent === 0 && suppressed === 0) {
     throw new Error(`${label}: all ${recipients.length} recipient(s) failed`);
   }
 
-  return { sent, total: recipients.length, results };
+  return { sent, total: recipients.length, suppressed, results };
 }
 
 async function sendAdminAlert({ alertType, to, subject, html, text }) {
@@ -1071,6 +1196,13 @@ module.exports = {
   sendStorePasswordResetEmail, sendStoreWelcomeEmail,
   sendStorePayoutDestinationChangedEmail,
   sendStoreNewOrderEmail,
+  // The daily alert-email budget (founder, 2026-12-24). alertEmailBudget is
+  // read by the 19:30 digest; the rest are exported for tests.
+  alertEmailBudget,
+  alertEmailDailyLimit, resetAlertEmailBudget,
+  ALERT_EMAIL_DEFAULT_LIMIT, ALERT_EMAIL_WARNING_AT,
+  // Used by alertService to keep a provider's own error text out of the logs.
+  redactEmails,
   // Exported for tests.
   getAdminEmails, extraAdminAlertEmails, getStoreOrderRecipients, sendAdminAlert, sendPerRecipient,
 };

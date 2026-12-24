@@ -959,6 +959,21 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // exactly this, confirmed by reading them directly; it safely no-ops
   // with no SENTRY_DSN/non-prod, same as everywhere else it's used).
   job("wallet-and-refund-reconciliation", dailySast("06:56"), async () => {
+    // ALERT CENTRE event #16 (founder plan, 2026-12-24). Until now a wallet
+    // that disagreed with its own ledger was captured to Sentry and nothing
+    // else -- real money, visible only to whoever happened to open Sentry.
+    //
+    // ONE COMBINED EMAIL PER RUN, never one per driver (founder's answer 3):
+    // the job runs daily, so an unresolved mismatch is a daily reminder, and
+    // a per-driver email would turn one bad migration into an inbox full of
+    // them. It carries the COUNT and the TOTAL amount only -- no driver id and
+    // no name, because neither is needed to know something is wrong and both
+    // are personal data (founder's condition 6). The admin panel has the
+    // detail, and Sentry still has the per-driver exception below.
+    let walletMismatches = 0;
+    let walletMismatchTotal = 0;
+    let refundMismatches = 0;
+
     try {
       const wallets = await pool.query(`
         SELECT dw.driver_id, dw.wallet_balance,
@@ -988,6 +1003,8 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           );
           console.error(mismatchErr.message);
           Sentry.captureException(mismatchErr);
+          walletMismatches += 1;
+          walletMismatchTotal += Math.abs(expected - actual);
         }
       }
     } catch (e) {
@@ -1013,6 +1030,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             );
             console.error(mismatchErr.message);
             Sentry.captureException(mismatchErr);
+            refundMismatches += 1;
           }
         } catch (fetchErr) {
           console.warn(`[Cron] Reconciliation refund spot-check failed for refund ${refund.id}:`, fetchErr.message);
@@ -1020,6 +1038,25 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       }
     } catch (e) {
       console.warn('[Cron] Refund reconciliation error:', e.message);
+    }
+
+    // Raised after BOTH checks so one run produces at most one email, whether
+    // the mismatch is in a wallet, in a refund, or both. Not awaited, with a
+    // .catch net: raise() never rejects, and an alert must never fail a cron
+    // run (FI-313 pattern).
+    if (walletMismatches > 0 || refundMismatches > 0) {
+      const lines = [];
+      if (walletMismatches > 0) {
+        lines.push(`Wallets that disagree with their ledger: ${walletMismatches}`);
+        lines.push(`Total difference: R${walletMismatchTotal.toFixed(2)}`);
+      }
+      if (refundMismatches > 0) {
+        lines.push(`Refunds marked completed here but not processed at Paystack: ${refundMismatches}`);
+      }
+      lines.push('Each one is also in Sentry with its full detail. This repeats daily until it is resolved.');
+      const alertService = require('./services/alertService');
+      alertService.raise({ event: 'wallet_reconciliation_mismatch', lines })
+        .catch((alertErr) => console.warn('[Cron] Reconciliation alert rejected:', alertErr.message));
     }
   });
 
