@@ -132,8 +132,23 @@ d('card order delivery code (real database, real HTTP)', () => {
       unpaid: Number(w.unpaid_cash_deliveries),
     };
   };
+  // FI-344: ordered by the entry's place in the payout lifecycle, not by
+  // created_at. created_at cannot give a stable order here: it defaults to
+  // NOW(), which is the TRANSACTION timestamp, so rows written in one
+  // transaction tie, and under heavy load a tie or a clock adjustment can hand
+  // the rows back either way round. A full integration run on 2026-12-23
+  // returned this order's two rows reversed (release first, pending second,
+  // same amounts) and reddened CI; the same file passed 12/12 on a re-run.
+  // A ', id' tiebreaker would not have helped - id is a random UUID. Ranking
+  // the entry types makes the order deterministic and still asserts what the
+  // tests mean: a payout is staged pending, then released.
   const ledgerFor = async (orderId) => (await pool.query(
-    'SELECT amount, entry_type, note FROM driver_wallet_ledger WHERE order_id = $1 ORDER BY created_at',
+    `SELECT amount, entry_type, note FROM driver_wallet_ledger WHERE order_id = $1
+     ORDER BY CASE entry_type
+                WHEN 'pending_credit'    THEN 0
+                WHEN 'available_credit'  THEN 1
+                ELSE 2
+              END, created_at, note, amount`,
     [orderId],
   )).rows.map((r) => ({ ...r, amount: Number(r.amount) }));
   const debtsFor = async (orderId) => (await pool.query(
