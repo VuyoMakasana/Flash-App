@@ -22,7 +22,7 @@ const {
 const paystackService = require('../services/paystackService');
 const { saveDriverPushToken, pushInBackground, isValidPushToken } = require('../services/notificationService');
 // FI-029 (#58): admin alerts go by email (the 'admin' socket room has no listener).
-const { sendAdminAlertEmail } = require('../services/emailService');
+const alertService = require('../services/alertService');
 const bcrypt = require('bcryptjs');
 const { isClosedNow } = require('../services/operatingHoursService');
 const {
@@ -153,9 +153,12 @@ class DriverController {
 
       if (allDone) {
         const submitted = await db.query(
+          // Only the id is selected now. The name and the email address were
+          // selected solely to put them in the alert body, and an alert body
+          // never carries personal data (founder, 2026-12-25).
           `UPDATE drivers SET status = 'documents_submitted', updated_at = NOW()
            WHERE id = $1 AND status = 'pending_documents'
-           RETURNING id, name, email`,
+           RETURNING id`,
           [req.userId],
         );
 
@@ -163,18 +166,29 @@ class DriverController {
         // admins are emailed. Only on the real transition (the UPDATE moved
         // the driver to documents_submitted), so a re-upload doesn't email
         // again. Best effort: never fails the upload.
+        //
+        // Stage A PR 2: routed through alertService.raise() so Stage B can
+        // add WhatsApp without touching this controller. Same recipients and
+        // the same subject -- raise() hands off to the same
+        // sendAdminAlertEmail. The body changed in one way, deliberately:
+        // the driver's NAME and EMAIL ADDRESS are gone. The driver id is what
+        // opens their application in the admin panel, and the name and the
+        // address are on that page.
         if (submitted.rows?.length) {
           const d = submitted.rows[0];
-          sendAdminAlertEmail({
-            subject: 'a new driver application is ready to review',
+          alertService.raise({
+            event: 'driver_documents_submitted',
+            title: 'a new driver application is ready to review',
             lines: [
-              `Driver: ${d.name || '(no name)'} (${d.email || 'no email'})`,
               `Driver ID: ${d.id}`,
               'All required documents are uploaded. Review and approve or reject the driver in the admin panel.',
             ],
-          }).catch((mailErr) => console.warn('[Driver] Could not email the application alert:', mailErr.message));
+          }).catch((alertErr) => console.warn('[Driver] Could not raise the application alert:', alertErr.message));
         }
 
+        // FI-345: nothing is connected to the 'admin' socket room, so this
+        // emit reaches nobody. Left in place deliberately; the alert above is
+        // the real channel.
         const io = req.app.get('io');
         if (io) {
           io.to('admin').emit('driver_application_ready', {

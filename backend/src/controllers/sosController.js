@@ -14,7 +14,7 @@
 
 const db = require('../config/database');
 const SosAlert = require('../models/SosAlert');
-const { sendSosAlertEmail } = require('../services/emailService');
+const alertService = require('../services/alertService');
 
 class SosController {
   static async trigger(req, res) {
@@ -42,6 +42,10 @@ class SosController {
 
       const alert = await SosAlert.create(orderId, req.userRole, req.userId, lat, lng);
 
+      // FI-345: nothing is connected to the 'admin' socket room, so this emit
+      // reaches nobody. Left in place deliberately; the alert below is the
+      // real channel. (This payload stays as it is: it never leaves the
+      // server, because there is no client to receive it.)
       if (io) {
         io.to('admin').emit('sos_alert', {
           id: alert.id,
@@ -62,21 +66,38 @@ class SosController {
 
       // Fired without awaiting — the in-app "help is on the way" response
       // below must never wait on an SMTP round trip. The .catch() here
-      // means a bug in the email path can NEVER affect the response a user
+      // means a bug in the alert path can NEVER affect the response a user
       // in a real emergency is waiting on. Addendum 2 §4's own notification
       // tiering named this the single most important item to wire up first,
       // ahead of every other return/cancellation/threshold notification
       // named alongside it.
-      sendSosAlertEmail({
-        alertId: alert.id,
-        orderId,
-        orderNumber: order.order_number,
-        triggeredByRole: req.userRole,
-        pickupAddress: order.pickup_address,
-        dropoffAddress: order.dropoff_address,
-        lat: alert.lat,
-        lng: alert.lng,
-      }).catch((emailErr) => console.error('[SOS] Failed to send alert email:', emailErr.message));
+      //
+      // Stage A PR 2: this goes through alertService.raise() now, so Stage B
+      // adds WhatsApp here without touching this controller -- the channel an
+      // SOS most wants. Same recipients: raise() hands off to the same
+      // sendAdminAlertEmail.
+      //
+      // WHAT IS DELIBERATELY NOT IN THE BODY (founder, 2026-12-25): the
+      // pickup and dropoff addresses and the live-location maps link that the
+      // old email carried. An alert body holds the order number, the amount,
+      // what happened, ids and the admin panel -- never an address or a
+      // location. Both are one click away on the alert's own admin-panel
+      // page, which is what the last line points at.
+      alertService.raise({
+        event: 'sos',
+        title: `SOS ALERT — order ${order.order_number || orderId}`,
+        lines: [
+          `Order: ${order.order_number || orderId}`,
+          `Order ID: ${orderId}`,
+          `Order status: ${order.status}`,
+          `Triggered by: the ${req.userRole} on this order`,
+          `Alert ID: ${alert.id}`,
+          alert.lat != null && alert.lng != null
+            ? 'The live location was recorded with the alert: open it in the admin panel.'
+            : 'No live location was provided with the alert.',
+          "Acknowledge it in the admin panel as soon as you've responded.",
+        ],
+      }).catch((alertErr) => console.error('[SOS] Failed to raise the alert:', alertErr.message));
 
       return res.status(201).json({
         success: true,

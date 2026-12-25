@@ -754,6 +754,23 @@ async function markReadyForPickup(orderId, context = {}) {
     ).catch(() => null);
   }
 
+  // Stage A PR 2: a new paid order alerted nobody (FI-346). This is the one
+  // canonical place an order becomes available to drivers, for both the card
+  // and the cash path, so one raise here covers both without duplicating it.
+  // At most once per order: updateOrderStatus above is the state machine's
+  // guarded transition, and waiting_for_driver cannot be re-entered from
+  // itself. Order number, amount and payment method only -- no customer, no
+  // address.
+  alertService.raise({
+    event: 'order_new_paid',
+    lines: [
+      `Order: ${updatedOrder.order_number || orderId}`,
+      `Amount: R${Number(updatedOrder.total || 0).toFixed(2)}`,
+      `Payment: ${updatedOrder.payment_method === 'cash' ? 'cash on delivery' : 'card (paid)'}`,
+      'It is waiting for a driver to accept it.',
+    ],
+  }).catch((alertErr) => console.warn('[OrderStateMachine] New-paid-order alert rejected:', alertErr.message));
+
   return updatedOrder;
 }
 

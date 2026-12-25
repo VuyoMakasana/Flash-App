@@ -450,6 +450,9 @@ class WebhookController {
     // customer.
     console.error(`[Webhook] REFUND FAILED orderId=${result.orderId} refundId=${refundId} — needs manual attention`);
 
+    // FI-345: nothing is connected to the 'admin' socket room, so this emit
+    // reaches nobody. Left in place deliberately; the email below is the real
+    // channel (RefundService.alertRefundFailed).
     if (io) {
       io.to('admin').emit('fleet_alert', {
         type: 'refund_failed',

@@ -31,6 +31,10 @@ function mockStubModule() {
 }
 jest.mock('../../src/services/emailService', () => mockStubModule());
 jest.mock('../../src/services/notificationService', () => mockStubModule());
+// Stage A PR 2: the stray-charge alerts go through alertService.raise() now
+// (one place for Stage B to add WhatsApp). The stub counts the raises; the
+// email stub above would otherwise see nothing and the counts would read 0.
+jest.mock('../../src/services/alertService', () => ({ raise: jest.fn().mockResolvedValue({ delivered: 1 }) }));
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 const d = hasDb ? describe : describe.skip;
@@ -48,6 +52,7 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
   let Payment;
   let notificationService;
   let emailService;
+  let alertService;
   let UNPAID_CANCEL_MESSAGE;
 
   const tag = `hold-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
@@ -65,7 +70,9 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
   const io = { to: (room) => ({ emit: (event, data) => events.push({ room, event, data }) }) };
   const eventsFor = (orderId, event) => events.filter((e) => e.event === event && e.data && e.data.orderId === orderId);
   const pushesFor = (orderId) => notificationService.notifyUserOrderUpdate.mock.calls.filter((c) => c[1] === orderId);
-  const alertsFor = (orderId) => emailService.sendPaymentAlertEmail.mock.calls.filter((c) => c[0] && c[0].orderId === orderId);
+  const alertsFor = (orderId) => alertService.raise.mock.calls.filter(
+    ([a]) => a && a.event === 'payment_stray' && (a.lines || []).some((l) => String(l) === `Order: ${orderId}`),
+  );
 
   const stockOf = async () => {
     const r = await pool.query('SELECT stock_by_size FROM flash_inventory WHERE id = $1', [productId]);
@@ -172,6 +179,7 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
     Payment = require('../../src/models/Payment');
     notificationService = require('../../src/services/notificationService');
     emailService = require('../../src/services/emailService');
+    alertService = require('../../src/services/alertService');
     ({ UNPAID_CANCEL_MESSAGE } = require('../../src/services/unpaidOrderCancellation'));
 
     const s = await pool.query(
