@@ -189,7 +189,7 @@ describe('the SOS alert', () => {
   let db;
   let SosAlert;
   let SosController;
-  const APP_URL_BEFORE = process.env.APP_URL;
+  const NODE_ENV_BEFORE = process.env.NODE_ENV;
 
   beforeEach(() => {
     jest.resetModules();
@@ -206,9 +206,9 @@ describe('the SOS alert', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.resetModules();
-    // The link tests set and unset APP_URL; nothing may leak out of here.
-    if (APP_URL_BEFORE === undefined) delete process.env.APP_URL;
-    else process.env.APP_URL = APP_URL_BEFORE;
+    // The link tests set NODE_ENV; nothing may leak out of here.
+    if (NODE_ENV_BEFORE === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = NODE_ENV_BEFORE;
   });
 
   const trigger = async () => {
@@ -255,14 +255,24 @@ describe('the SOS alert', () => {
   // person still stays out, which is the half of the exception that is easy
   // to lose later -- so both halves are pinned here.
   test('carries the live-location maps link and a direct admin-panel link', async () => {
-    process.env.APP_URL = 'https://flash.example.test';
+    process.env.NODE_ENV = 'production';
     await trigger();
     const call = alertService.raise.mock.calls[0][0];
     const body = call.lines.join('\n');
     expect(body).toContain('https://www.google.com/maps/search/?api=1&query=-26.1076,28.0567');
     expect(call.link).toBe(
-      'https://flash.example.test/admin-panel/resources/sos_alerts/records/sos-1/show',
+      'https://api.flashdelivery.co.za/admin-panel/resources/sos_alerts/records/sos-1/show',
     );
+  });
+
+  // The link has to reach the ADMIN PANEL, which the backend serves at
+  // api.flashdelivery.co.za -- NOT APP_URL, which is the public site
+  // (founder, 2026-12-25: a link built on APP_URL would be dead).
+  test('the production link starts with the API host and the admin-panel path', async () => {
+    process.env.NODE_ENV = 'production';
+    await trigger();
+    expect(alertService.raise.mock.calls[0][0].link)
+      .toMatch(/^https:\/\/api\.flashdelivery\.co\.za\/admin-panel\//);
   });
 
   test('says so plainly when no location was recorded, with no empty maps link', async () => {
@@ -280,14 +290,14 @@ describe('the SOS alert', () => {
     expect(body).not.toContain('google.com/maps');
   });
 
-  test('the link is left out rather than pointing at localhost when APP_URL is unset', async () => {
-    delete process.env.APP_URL;
+  test('outside production the link is left out rather than pointing at localhost', async () => {
+    process.env.NODE_ENV = 'test';
     await trigger();
     expect(alertService.raise.mock.calls[0][0].link).toBeNull();
   });
 
   test('carries no address and nobody\'s name, even with the exception', async () => {
-    process.env.APP_URL = 'https://flash.example.test';
+    process.env.NODE_ENV = 'production';
     await trigger();
     const call = alertService.raise.mock.calls[0][0];
     const body = [call.title, ...call.lines, call.link].join('\n');

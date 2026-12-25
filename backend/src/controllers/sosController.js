@@ -94,15 +94,21 @@ class SosController {
       const mapsLink = alert.lat != null && alert.lng != null
         ? `https://www.google.com/maps/search/?api=1&query=${alert.lat},${alert.lng}`
         : null;
-      // APP_URL is the backend's own public URL (`.env.example`, and already
-      // used for the links in emailService), and the admin panel is mounted
-      // on it at ADMIN_PANEL_PATH = '/admin-panel'. AdminJS builds a record
-      // URL as {rootPath}/resources/{resourceId}/records/{id}/{action}, and
+      // NOT APP_URL: that is the PUBLIC SITE (flashdelivery.co.za), as
+      // middleware/cors.js and routes/paymentReturnRoutes.js both record, so
+      // a link built on it would be dead (founder, 2026-12-25). The admin
+      // panel is served by the BACKEND at ADMIN_PANEL_PATH = '/admin-panel',
+      // which in production is https://api.flashdelivery.co.za/admin-panel.
+      // Built the same way paymentReturnUrl() builds its production address:
+      // the API's own public host in production, and no link at all anywhere
+      // else — a localhost link in an admin's inbox is worse than none, and
+      // the body still names the alert id. No new env var.
+      //
+      // The path: AdminJS builds a record URL as
+      // {rootPath}/resources/{resourceId}/records/{id}/{action}, and
       // @adminjs/sql's Resource.id() returns the table name — so sos_alerts.
-      // With APP_URL unset (a local run) the link is left out rather than
-      // pointing at localhost, and the body still names the alert id.
-      const adminLink = process.env.APP_URL
-        ? `${String(process.env.APP_URL).replace(/\/+$/, '')}/admin-panel/resources/sos_alerts/records/${alert.id}/show`
+      const adminLink = process.env.NODE_ENV === 'production'
+        ? `https://api.flashdelivery.co.za/admin-panel/resources/sos_alerts/records/${alert.id}/show`
         : null;
 
       alertService.raise({
