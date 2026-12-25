@@ -10,6 +10,8 @@
 jest.mock('../../src/config/database');
 jest.mock('https');
 jest.mock('../../src/services/emailService', () => ({ sendPaymentAlertEmail: jest.fn().mockResolvedValue() }));
+// Stage A PR 2: the stray-charge alert now goes through alertService.raise().
+jest.mock('../../src/services/alertService', () => ({ raise: jest.fn().mockResolvedValue({ delivered: 1 }) }));
 jest.mock('../../src/services/refundService', () => ({
   STRAY: 'stray',
   MAX_AUTOMATIC_REFUND_ATTEMPTS: 3,
@@ -19,7 +21,7 @@ jest.mock('../../src/middleware/cache', () => ({ clearCache: jest.fn().mockResol
 
 const https = require('https');
 const pool = require('../../src/config/database');
-const { sendPaymentAlertEmail } = require('../../src/services/emailService');
+const { raise } = require('../../src/services/alertService');
 const RefundService = require('../../src/services/refundService');
 const { clearCache } = require('../../src/middleware/cache');
 const notificationService = require('../../src/services/notificationService');
@@ -203,7 +205,7 @@ describe('applyOrderCharge: the same success seen twice at once', () => {
     const result = await applyOrderCharge({ ...charge, transactionId: 777 }, { source: 'reconciliation' });
     expect(result).toEqual({ outcome: 'duplicate' });
     expect(RefundService.refundStrayPayment).not.toHaveBeenCalled();
-    expect(sendPaymentAlertEmail).not.toHaveBeenCalled();
+    expect(raise).not.toHaveBeenCalled();
   });
 
   test('a genuinely different second payment is still refunded with an alert', async () => {
@@ -211,6 +213,7 @@ describe('applyOrderCharge: the same success seen twice at once', () => {
     const result = await applyOrderCharge({ ...charge, transactionId: 778 }, { source: 'webhook' });
     expect(result).toEqual(expect.objectContaining({ outcome: 'stray', reason: 'duplicate_charge', paymentId: 'pay-2' }));
     expect(RefundService.refundStrayPayment).toHaveBeenCalledWith('pay-2');
-    expect(sendPaymentAlertEmail).toHaveBeenCalledTimes(1);
+    expect(raise).toHaveBeenCalledTimes(1);
+    expect(raise.mock.calls[0][0].event).toBe('payment_stray');
   });
 });

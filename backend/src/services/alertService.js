@@ -53,6 +53,14 @@ const ALERT_EVENTS = Object.freeze({
     subject: 'a wallet balance does not match its ledger',
   },
 
+  // ── Wired in Stage A PR 2 ─────────────────────────────────────────────
+  // These two already emailed before PR 2, from their own call sites. They
+  // are email-tier HERE so that routing them through raise() keeps sending
+  // exactly what they sent before: with `channels: []` the adapter loop
+  // would find nothing to do and two working alerts would go silent.
+  driver_connection_lost:     { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a driver stopped reporting their location' },
+  driver_documents_submitted: { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a driver application is ready to review' },
+
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────
   order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },
@@ -60,6 +68,9 @@ const ALERT_EVENTS = Object.freeze({
   refund_failed:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a refund failed' },
   payment_unanswered:        { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment got no answer from Paystack' },
   payment_stray:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment arrived that does not match an order' },
+  // SOS is the ONE event whose body may carry personal data: the live
+  // location and a direct admin-panel link (founder decision 2026-12-25, for
+  // safety -- in an emergency speed beats the rule). See sosController.
   sos:                       { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an SOS was raised' },
 
   // ── WhatsApp-tier: no channel until Stage B, digest reports them. ──────
@@ -67,13 +78,11 @@ const ALERT_EVENTS = Object.freeze({
   order_escalation:          { tier: TIERS.INSTANT, channels: [], subject: 'an order needs attention' },
   driver_reassigned:         { tier: TIERS.INSTANT, channels: [], subject: 'an order was taken off a driver' },
   driver_suspended:          { tier: TIERS.INSTANT, channels: [], subject: 'a driver was suspended' },
-  driver_connection_lost:    { tier: TIERS.INSTANT, channels: [], subject: 'a driver stopped reporting their location' },
   order_stuck_delivered:     { tier: TIERS.INSTANT, channels: [], subject: 'an order is stuck at delivered' },
   chat_report:               { tier: TIERS.INSTANT, channels: [], subject: 'a chat report was filed' },
   feed_report:               { tier: TIERS.INSTANT, channels: [], subject: 'a Feed report was filed' },
   return_requested:          { tier: TIERS.INSTANT, channels: [], subject: 'a return was requested' },
   return_awaiting_review:    { tier: TIERS.INSTANT, channels: [], subject: 'a return is waiting for review' },
-  driver_documents_submitted:{ tier: TIERS.INSTANT, channels: [], subject: 'a driver application is ready to review' },
   store_application:         { tier: TIERS.INSTANT, channels: [], subject: 'a new store applied' },
   delivery_code_cancelled:   { tier: TIERS.INSTANT, channels: [], subject: 'a delivery code was cancelled after 5 wrong tries' },
 

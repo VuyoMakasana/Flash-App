@@ -19,9 +19,13 @@ jest.mock('../../src/services/orderStateMachineService', () => ({
 jest.mock('../../src/services/operatingHoursService', () => ({ isClosedNow: jest.fn(() => false), getNextOpenTime: jest.fn() }));
 jest.mock('../../src/models/Payment', () => ({ saveCard: jest.fn().mockResolvedValue() }));
 jest.mock('../../src/services/emailService', () => ({ sendPaymentAlertEmail: jest.fn().mockResolvedValue() }));
+// Stage A PR 2: the stray-charge alerts now go through alertService.raise()
+// (one place for Stage B to add WhatsApp), which hands off to the same
+// admin-alert email. The assertions below check the raise() body.
+jest.mock('../../src/services/alertService', () => ({ raise: jest.fn().mockResolvedValue({ delivered: 1 }) }));
 
 const pool = require('../../src/config/database');
-const { sendPaymentAlertEmail } = require('../../src/services/emailService');
+const { raise } = require('../../src/services/alertService');
 const { updateOrderStatus } = require('../../src/services/orderStateMachineService');
 const WebhookController = require('../../src/controllers/webhookController');
 const RefundService = require('../../src/services/refundService');
@@ -118,7 +122,13 @@ describe('a charge that must not pay the order is recorded and refunded in full,
     // ...refunded automatically...
     expect(RefundService.refundStrayPayment).toHaveBeenCalledWith('pay-stray-1');
     // ...and an admin is alerted.
-    expect(sendPaymentAlertEmail).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'order-1', amount: over.amount ? over.amount / 100 : 180 }));
+    expect(raise).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'payment_stray',
+      lines: expect.arrayContaining([
+        'Order: order-1',
+        `Amount: R${(over.amount ? over.amount / 100 : 180).toFixed(2)}`,
+      ]),
+    }));
     expect(errorSpy).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`CRITICAL.*${reason}`)));
   });
 
@@ -148,7 +158,8 @@ describe('a charge that must not pay the order is recorded and refunded in full,
     const result = await applyOrderCharge(charge());
     expect(result.reason).toBe('late_charge_cancelled_order');
     expect(refundSpy).toHaveBeenCalledWith('555', null, 'stray_charge:late_charge_cancelled_order');
-    expect(sendPaymentAlertEmail).toHaveBeenCalledWith(expect.objectContaining({
+    expect(raise).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'payment_stray',
       title: expect.stringMatching(/cancelled order was paid/),
     }));
   });
@@ -158,8 +169,8 @@ describe('a charge that must not pay the order is recorded and refunded in full,
     RefundService.refundStrayPayment.mockRejectedValueOnce(new Error('Paystack unreachable'));
     const result = await applyOrderCharge(charge());
     expect(result.outcome).toBe('stray');
-    expect(sendPaymentAlertEmail).toHaveBeenCalledWith(expect.objectContaining({
-      details: expect.arrayContaining([expect.stringMatching(/refund failed.*retried automatically/)]),
+    expect(raise).toHaveBeenCalledWith(expect.objectContaining({
+      lines: expect.arrayContaining([expect.stringMatching(/refund failed.*retried automatically/)]),
     }));
   });
 });
@@ -190,6 +201,6 @@ describe('money for an order that does not exist', () => {
     const [insert] = sqlMatching(calls, /INSERT INTO payments/);
     expect(insert[0]).toMatch(/VALUES \(NULL, NULL/);
     expect(JSON.parse(insert[1][3])).toEqual(expect.objectContaining({ strayReason: 'unknown_order', orderId: 'order-1' }));
-    expect(sendPaymentAlertEmail).toHaveBeenCalled();
+    expect(raise).toHaveBeenCalledWith(expect.objectContaining({ event: 'payment_stray' }));
   });
 });

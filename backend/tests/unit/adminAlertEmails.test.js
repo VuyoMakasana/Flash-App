@@ -262,7 +262,9 @@ describe('a new driver application ready to review', () => {
       const s = String(sql);
       if (/SELECT document_type FROM driver_documents/.test(s)) return { rows: ALL.map((document_type) => ({ document_type })) };
       if (/UPDATE drivers SET status = 'documents_submitted'/.test(s)) {
-        return { rows: transitioned ? [{ id: 'd1', name: '<b>Thandi</b>', email: 't@example.test' }] : [] };
+        // Stage A PR 2: the UPDATE now returns the id only -- the name and the
+        // address were removed from both the query and the alert body.
+        return { rows: transitioned ? [{ id: 'd1' }] : [] };
       }
       return { rows: [] };
     });
@@ -283,7 +285,13 @@ describe('a new driver application ready to review', () => {
     await DriverController.uploadDocument(req, res);
     expect(res.status).not.toHaveBeenCalledWith(500);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0][0].lines).toEqual(expect.arrayContaining(['Driver: <b>Thandi</b> (t@example.test)']));
+    // Stage A PR 2: raised through alertService, which still reaches
+    // sendAdminAlertEmail -- but the body carries the driver id alone.
+    expect(spy.mock.calls[0][0].subject).toBe('a new driver application is ready to review');
+    expect(spy.mock.calls[0][0].lines).toEqual(expect.arrayContaining(['Driver ID: d1']));
+    const body = spy.mock.calls[0][0].lines.join('\n');
+    expect(body).not.toMatch(/Thandi/);
+    expect(body).not.toMatch(/@/);
   });
 
   test('a later re-upload (already documents_submitted) does not email again', async () => {

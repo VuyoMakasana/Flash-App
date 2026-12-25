@@ -52,6 +52,29 @@ class ChatReport extends BaseModel {
       [orderId, reporterId, reporterRole, reportedId, reportedRole, validMessageId, reason],
     );
 
+    // Stage A PR 2: a chat report alerted NOBODY (FI-346) -- it sat in the
+    // table until somebody happened to look. One raise per row, after the
+    // insert, so a report is never announced that was not stored.
+    //
+    // The REASON IS DELIBERATELY NOT IN THE BODY: it is free text the
+    // reporter typed, so it can contain a name, a phone number or quoted
+    // chat. Nor is the message itself, or either party's name. What is here
+    // is what opens the report in the admin panel; the rest is on that page.
+    // Not awaited, with a .catch net: reporting must never fail because an
+    // alert did.
+    require('../services/alertService').raise({
+      event: 'chat_report',
+      lines: [
+        `Report: ${result.rows[0].id}`,
+        `Order: ${orderId}`,
+        `Reported: the ${reportedRole} on this order (${reportedId})`,
+        `Filed by: the ${reporterRole}`,
+        validMessageId
+          ? 'A specific message was flagged. Read it and the reason in the admin panel.'
+          : 'The whole conversation was reported. Read it and the reason in the admin panel.',
+      ],
+    }).catch((alertErr) => console.warn('[ChatReport] Alert rejected:', alertErr.message));
+
     return result.rows[0];
   }
 

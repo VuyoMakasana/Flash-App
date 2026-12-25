@@ -510,7 +510,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     try {
       // Find orders stuck in driver_assigned or driver_arrived_store for more than 45 minutes
       const stuckOrders = await pool.query(`
-        SELECT o.id, o.driver_id, o.user_id, o.delivery_mode, o.status,
+        SELECT o.id, o.order_number, o.driver_id, o.user_id, o.delivery_mode, o.status,
                o.driver_payout, o.delivery_fee,
                d.push_token as driver_push_token
         FROM orders o
@@ -610,6 +610,21 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             } catch (penaltyErr) {
               console.warn(`[Cron] Failed to record auto-suspension penalty row for driver ${order.driver_id}:`, penaltyErr.message);
             }
+
+            // Stage A PR 2: this alerted nobody (FI-346). At most once per
+            // driver -- the UPDATE above sets status = 'suspended', and a
+            // suspended driver cannot accept an order, so they cannot reach
+            // this cron again. No name, no phone: the driver id and the
+            // count are what an admin needs to find them in the panel.
+            require('./services/alertService').raise({
+              event: 'driver_suspended',
+              lines: [
+                `Driver: ${order.driver_id}`,
+                `Cancellations: ${driverCheck.rows[0].cancel_count}`,
+                `Order that triggered it: ${order.order_number || order.id}`,
+                'Auto-suspended after 5 cancellations. They are offline and cannot accept orders until an admin reinstates them in the admin panel.',
+              ],
+            }).catch((alertErr) => console.warn('[Cron] Driver-suspended alert rejected:', alertErr.message));
           }
 
           // Notify user with a friendlier message than the generic order_update.
@@ -629,6 +644,22 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           await offerRequeuedOrder(requeued || order, ioInstance).catch(() => null);
 
           console.log(`[Cron] Auto-reassigned stuck order ${order.id} from driver ${order.driver_id}`);
+
+          // Stage A PR 2: this alerted nobody (FI-346). At most once per
+          // order per stall -- the query above selects only
+          // driver_assigned/driver_arrived_store and the order has just been
+          // requeued to waiting_for_driver, so the same stall cannot be
+          // picked up twice. Not awaited, with a .catch net: an alert must
+          // never stall the loop or the next cron run.
+          require('./services/alertService').raise({
+            event: 'driver_reassigned',
+            lines: [
+              `Order: ${order.order_number || order.id}`,
+              `Driver it was taken from: ${order.driver_id}`,
+              `It was stuck in: ${order.status}`,
+              'No movement for over 45 minutes, so the order was offered to other drivers again and the driver\'s cancellation count went up.',
+            ],
+          }).catch((alertErr) => console.warn('[Cron] Driver-reassigned alert rejected:', alertErr.message));
         } catch (orderErr) {
           console.warn(`[Cron] Failed to reassign order ${order.id}:`, orderErr.message);
         }
@@ -669,6 +700,9 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           [order.id],
         );
         console.warn(`[Cron] Order ${order.id} (${order.order_number}) — driver ${order.driver_id} hasn't sent a location update in over ${DRIVER_SILENT_MINUTES} minutes while ${order.status}. Flagged for admin review.`);
+        // FI-345: nothing is connected to the 'admin' socket room, so this
+        // emit reaches nobody. Left in place deliberately; the alert below is
+        // the real channel.
         if (_io) {
           _io.to('admin').emit('fleet_alert', {
             type: 'driver_connection_lost',
@@ -681,22 +715,27 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
         // the alert channel. Sent once per order (the flag above). Not
         // awaited (review of #110), so a slow mail provider never delays the
         // next order's flag; failures are logged.
+        //
+        // Stage A PR 2: this goes through alertService.raise() now instead of
+        // calling the email sender directly, so Stage B can add WhatsApp here
+        // without touching this cron. Same wording, same recipients -- raise()
+        // hands off to the same sendAdminAlertEmail.
         try {
-          const { sendAdminAlertEmail } = require('./services/emailService');
           const orderRef = order.id;
-          sendAdminAlertEmail({
-            subject: `driver connection lost on order ${order.order_number}`,
+          require('./services/alertService').raise({
+            event: 'driver_connection_lost',
+            title: `driver connection lost on order ${order.order_number}`,
             lines: [
               `Order: ${order.order_number} (${order.id})`,
               `Status: ${order.status}`,
               `Driver: ${order.driver_id}`,
               `No location update from the driver for over ${DRIVER_SILENT_MINUTES} minutes while the order is with them. Contact the driver and the customer.`,
             ],
-          }).catch((mailErr) => {
-            console.warn(`[Cron] Could not email the driver-connection alert for order ${orderRef}:`, mailErr.message);
+          }).catch((alertErr) => {
+            console.warn(`[Cron] Could not raise the driver-connection alert for order ${orderRef}:`, alertErr.message);
           });
-        } catch (mailErr) {
-          console.warn(`[Cron] Could not email the driver-connection alert for order ${order.id}:`, mailErr.message);
+        } catch (alertErr) {
+          console.warn(`[Cron] Could not raise the driver-connection alert for order ${order.id}:`, alertErr.message);
         }
       }
     } catch (e) {
@@ -745,6 +784,10 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           [order.id],
         );
         console.warn(`[Cron] Order ${order.id} (${order.order_number}) stuck at 'delivered' for over 2 hours — driver ${order.driver_id}'s payout is pending until resolved. Flagged for admin review.`);
+        // FI-345: nothing is connected to the 'admin' socket room (the admin
+        // panel has no socket client), so this emit reaches nobody. Left in
+        // place deliberately -- removing it is a separate decision about the
+        // panel's future -- with the alert below as the real channel.
         if (_io) {
           _io.to('admin').emit('fleet_alert', {
             type: 'stuck_delivery',
@@ -753,6 +796,19 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
             message: `Order ${order.order_number} has been stuck at 'delivered' for over 2 hours — the customer may be unreachable to confirm delivery. The driver's payout is pending until this is resolved.`,
           });
         }
+
+        // Stage A PR 2: until now the dead socket room was the ONLY
+        // notification (FI-346). At most once per order: the UPDATE above
+        // sets stuck_delivery_flagged_at and the query requires it to be
+        // NULL. No customer, no address, no phone.
+        require('./services/alertService').raise({
+          event: 'order_stuck_delivered',
+          lines: [
+            `Order: ${order.order_number || order.id}`,
+            `Driver: ${order.driver_id}`,
+            "Stuck at 'delivered' for over 2 hours: the customer has not confirmed delivery. The driver's payout stays pending until this is resolved in the admin panel.",
+          ],
+        }).catch((alertErr) => console.warn('[Cron] Stuck-delivered alert rejected:', alertErr.message));
       }
     } catch (e) {
       console.warn('[Cron] Stuck-at-delivered detection error:', e.message);

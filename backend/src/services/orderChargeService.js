@@ -33,7 +33,6 @@
 const pool = require('../config/database');
 const paystackService = require('./paystackService');
 const RefundService = require('./refundService');
-const { sendPaymentAlertEmail } = require('./emailService');
 
 const STRAY_REASONS = {
   CANCELLED_ORDER: 'late_charge_cancelled_order',
@@ -206,12 +205,20 @@ async function applyOrderCharge(charge, context = {}) {
       `[Charge] CRITICAL: Paystack charge for unknown order ${orderId}, reference=${reference}, `
       + `transaction=${transactionId}. Recorded with no order; refund it in the Paystack dashboard.`,
     );
-    await sendPaymentAlertEmail({
+    // Stage A PR 2: through alertService.raise() instead of the email sender
+    // directly, so Stage B adds WhatsApp in one place. Same wording, same
+    // recipients -- raise() hands off to the same admin-alert send. Nothing
+    // personal here: an order id, an amount and a Paystack reference.
+    await require('./alertService').raise({
+      event: 'payment_stray',
       title: 'A payment arrived for an order that does not exist',
-      orderId,
-      amount: amountRand,
-      details: [`Paystack reference: ${reference}`, 'Refund it manually in the Paystack dashboard.'],
-    }).catch((e) => console.error('[Charge] alert email failed:', e.message));
+      lines: [
+        `Order: ${orderId || 'unknown'}`,
+        `Amount: ${amountRand != null ? `R${parseFloat(amountRand).toFixed(2)}` : 'unknown amount'}`,
+        `Paystack reference: ${reference}`,
+        'Refund it manually in the Paystack dashboard.',
+      ],
+    }).catch((e) => console.error('[Charge] stray-payment alert failed:', e.message));
     return result;
   }
 
@@ -230,12 +237,16 @@ async function applyOrderCharge(charge, context = {}) {
       console.error(`[Charge] stray refund failed for payment ${result.paymentId}:`, refundErr.message);
     }
   }
-  await sendPaymentAlertEmail({
+  await require('./alertService').raise({
+    event: 'payment_stray',
     title: STRAY_TITLES[result.reason],
-    orderId,
-    amount: amountRand,
-    details: [`Paystack reference: ${reference}`, refundNote],
-  }).catch((e) => console.error('[Charge] alert email failed:', e.message));
+    lines: [
+      `Order: ${orderId || 'unknown'}`,
+      `Amount: ${amountRand != null ? `R${parseFloat(amountRand).toFixed(2)}` : 'unknown amount'}`,
+      `Paystack reference: ${reference}`,
+      refundNote,
+    ],
+  }).catch((e) => console.error('[Charge] stray-payment alert failed:', e.message));
   return result;
 }
 

@@ -32,7 +32,7 @@ class Return extends BaseModel {
   // there's no way to verify its window, and silently allowing it through
   // would reintroduce the exact "no timestamp check" gap this column fixes).
   static async requestReturn(orderId, userId, items, reason, io) {
-    return await this.transaction(async (client) => {
+    const created = await this.transaction(async (client) => {
       const orderResult = await client.query(
         `SELECT id, status, user_id, delivered_at FROM orders WHERE id = $1`,
         [orderId],
@@ -144,6 +144,29 @@ class Return extends BaseModel {
 
       return { ...returnRow, items: lineItems };
     });
+
+    // Stage A PR 2: a return REQUEST alerted nobody (FI-346) -- only
+    // "awaiting review" later in the flow did, so a request could sit unseen.
+    // Raised AFTER the transaction commits, so a rolled-back request is never
+    // announced, and at most once per order: return_requests has
+    // UNIQUE(order_id) and the insert above is ON CONFLICT DO NOTHING, so a
+    // second request throws before reaching here.
+    //
+    // The REASON IS DELIBERATELY NOT IN THE BODY: it is free text the
+    // customer typed and can contain anything. No customer name or address
+    // either -- the return's admin-panel page has all of it.
+    require('../services/alertService').raise({
+      event: 'return_requested',
+      lines: [
+        `Return: ${created.id}`,
+        `Order: ${orderId}`,
+        `Items: ${created.items.length}`,
+        `Refund if approved: R${Number(created.refund_amount || 0).toFixed(2)} (after the R${Number(created.fee_amount || 0).toFixed(2)} return fee)`,
+        'A customer asked to return part of an order. Approve or decline it in the admin panel.',
+      ],
+    }).catch((alertErr) => console.warn('[Return] Request alert rejected:', alertErr.message));
+
+    return created;
   }
 
   // Admin authorizes pickup — creates the reverse-delivery order for a
