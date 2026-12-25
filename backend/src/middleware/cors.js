@@ -23,15 +23,25 @@ function normalizeOrigin(value) {
 // attacker can't make these match — they'd have to already be on this origin,
 // at which point CORS was never the control protecting anything.
 //
-// This exists because config alone cannot be relied on to cover it. Confirmed
-// live (2026-09-22, from production): APP_URL resolves to the public app
-// domain (flashdelivery.co.za), NOT to this backend's own origin, which is
-// where AdminJS is actually served. So every fetch-based admin action —
-// bulk delete, edit/save, the custom approve/reject/acknowledge/resolve
-// actions — was being rejected with "Not allowed by CORS", while plain page
-// loads kept working because navigations send no Origin header at all.
-// Deriving it from the request means a future redeploy, domain change or
-// env-var edit can't silently reintroduce this.
+// This exists because config alone cannot be relied on to cover it. When this
+// was written (2026-09-22, confirmed live from production) APP_URL resolved to
+// the public app domain (flashdelivery.co.za), NOT to this backend's own
+// origin, which is where AdminJS is actually served. So every fetch-based
+// admin action — bulk delete, edit/save, the custom
+// approve/reject/acknowledge/resolve actions — was being rejected with "Not
+// allowed by CORS", while plain page loads kept working because navigations
+// send no Origin header at all.
+//
+// CORRECTION (FI-350, 2026-12-25): APP_URL is NOT the public site any more.
+// Production evidence from the founder — the verification email Resend sent
+// on 2026-12-22 links to https://api.flashdelivery.co.za/verify-email — shows
+// it is this backend's own host today, which is also what the email
+// verification and password-reset pages in routes/emailLinkPages.js need it
+// to be. Both observations were true when they were made; the value changed
+// in between. That is exactly why self-origin is derived from the request and
+// not from APP_URL: a redeploy, a domain change or an env-var edit cannot
+// silently reintroduce the bug, whichever host APP_URL happens to hold. No
+// logic here depends on which one it is.
 function getSelfOrigin(req) {
   const host = req.headers.host;
   if (!host) return null;
