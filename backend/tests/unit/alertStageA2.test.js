@@ -28,6 +28,12 @@
  * Then the two cheapest call sites are driven for real (the SOS controller
  * and ChatReport.create), because those two bodies are the ones where
  * personal data would be most tempting and most harmful.
+ *
+ * SOS is the ONE exception, by the founder's decision of 2026-12-25, for
+ * safety: its body carries the live-location maps link and a direct link to
+ * the alert in the admin panel, because in an emergency speed beats the
+ * rule. The tests below pin BOTH halves of that exception -- what it must
+ * now carry, and the addresses and names that stay out even here.
  */
 const fs = require('fs');
 const path = require('path');
@@ -93,10 +99,15 @@ describe('no alert body carries personal data', () => {
   // one cannot slip in -- it has to be added here, deliberately, with a
   // reason somebody can argue with in review.
   const ALLOWED = {
-    // A null CHECK on the coordinates, choosing between two fixed sentences.
-    // Neither sentence contains a coordinate: the 'carries neither address
-    // nor the live coordinates' test below proves that against real values.
-    'controllers/sosController.js': ['.lat', '.lng'],
+    // THE FOUNDER'S SAFETY EXCEPTION (2026-12-25), for SOS and nothing else:
+    // an SOS body carries the live-location maps link, because in an
+    // emergency speed beats the rule. The coordinates are read into
+    // `mapsLink` above the raise() call, so they do not appear as a property
+    // read inside the body -- the 'the SOS alert' tests below pin the
+    // exception itself, against real coordinates, including the addresses
+    // and names that stay out even here. Nothing is allowed through the
+    // sweep for this file.
+
     // An INTERNAL enum ('duplicate', 'cancelled_order', ...) indexing a table
     // of fixed English titles. Never user text, never a person.
     'services/orderChargeService.js': ['.reason'],
@@ -178,6 +189,7 @@ describe('the SOS alert', () => {
   let db;
   let SosAlert;
   let SosController;
+  const APP_URL_BEFORE = process.env.APP_URL;
 
   beforeEach(() => {
     jest.resetModules();
@@ -194,6 +206,9 @@ describe('the SOS alert', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.resetModules();
+    // The link tests set and unset APP_URL; nothing may leak out of here.
+    if (APP_URL_BEFORE === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = APP_URL_BEFORE;
   });
 
   const trigger = async () => {
@@ -234,15 +249,52 @@ describe('the SOS alert', () => {
     expect(call.title).toContain('FLASH-TEST-0001');
   });
 
-  test('carries neither address nor the live coordinates', async () => {
+  // THE FOUNDER'S SAFETY EXCEPTION (2026-12-25). SOS is the only alert whose
+  // body may carry personal data, and only these two pieces of it: the live
+  // location, and a link straight to the alert. Everything else about a
+  // person still stays out, which is the half of the exception that is easy
+  // to lose later -- so both halves are pinned here.
+  test('carries the live-location maps link and a direct admin-panel link', async () => {
+    process.env.APP_URL = 'https://flash.example.test';
     await trigger();
+    const call = alertService.raise.mock.calls[0][0];
+    const body = call.lines.join('\n');
+    expect(body).toContain('https://www.google.com/maps/search/?api=1&query=-26.1076,28.0567');
+    expect(call.link).toBe(
+      'https://flash.example.test/admin-panel/resources/sos_alerts/records/sos-1/show',
+    );
+  });
+
+  test('says so plainly when no location was recorded, with no empty maps link', async () => {
+    SosAlert.create.mockResolvedValue({ id: 'sos-2', lat: null, lng: null });
+    db.query.mockResolvedValue({
+      rows: [{ id: 'order-1', order_number: 'FLASH-TEST-0001', user_id: 'user-1', status: 'in_transit' }],
+    });
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await SosController.trigger(
+      { params: { orderId: 'order-1' }, body: {}, userRole: 'user', userId: 'user-1', app: { get: () => null } },
+      res,
+    );
     const body = alertService.raise.mock.calls[0][0].lines.join('\n');
+    expect(body).toContain('No live location was provided');
+    expect(body).not.toContain('google.com/maps');
+  });
+
+  test('the link is left out rather than pointing at localhost when APP_URL is unset', async () => {
+    delete process.env.APP_URL;
+    await trigger();
+    expect(alertService.raise.mock.calls[0][0].link).toBeNull();
+  });
+
+  test('carries no address and nobody\'s name, even with the exception', async () => {
+    process.env.APP_URL = 'https://flash.example.test';
+    await trigger();
+    const call = alertService.raise.mock.calls[0][0];
+    const body = [call.title, ...call.lines, call.link].join('\n');
     expect(body).not.toContain('Secret Street');
     expect(body).not.toContain('Private Road');
     expect(body).not.toContain('Sandton');
-    expect(body).not.toContain('-26.1076');
-    expect(body).not.toContain('28.0567');
-    expect(body).not.toContain('google.com/maps');
+    expect(body).not.toContain('Rosebank');
     // What it does carry: the order, the alert, and where to look.
     expect(body).toContain('FLASH-TEST-0001');
     expect(body).toContain('sos-1');

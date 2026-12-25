@@ -77,12 +77,34 @@ class SosController {
       // SOS most wants. Same recipients: raise() hands off to the same
       // sendAdminAlertEmail.
       //
-      // WHAT IS DELIBERATELY NOT IN THE BODY (founder, 2026-12-25): the
-      // pickup and dropoff addresses and the live-location maps link that the
-      // old email carried. An alert body holds the order number, the amount,
-      // what happened, ids and the admin panel -- never an address or a
-      // location. Both are one click away on the alert's own admin-panel
-      // page, which is what the last line points at.
+      // ───────────────────────────────────────────────────────────────────
+      // THE ONE EXCEPTION TO THE NO-PERSONAL-DATA RULE IN AN ALERT BODY.
+      // Founder decision, 2026-12-25, for SAFETY: in an emergency speed
+      // matters more than the rule, so an SOS alert — and ONLY an SOS alert —
+      // carries the live-location Google Maps link (when a location was
+      // recorded) and a direct link to this alert in the admin panel. Every
+      // other alert in the system stays free of personal data; do not copy
+      // this pattern into one.
+      //
+      // Still deliberately absent, even here: the pickup and dropoff
+      // addresses, and anybody's name, phone number or email address. The
+      // addresses are on the alert's own admin-panel page, which the link
+      // below opens directly.
+      // ───────────────────────────────────────────────────────────────────
+      const mapsLink = alert.lat != null && alert.lng != null
+        ? `https://www.google.com/maps/search/?api=1&query=${alert.lat},${alert.lng}`
+        : null;
+      // APP_URL is the backend's own public URL (`.env.example`, and already
+      // used for the links in emailService), and the admin panel is mounted
+      // on it at ADMIN_PANEL_PATH = '/admin-panel'. AdminJS builds a record
+      // URL as {rootPath}/resources/{resourceId}/records/{id}/{action}, and
+      // @adminjs/sql's Resource.id() returns the table name — so sos_alerts.
+      // With APP_URL unset (a local run) the link is left out rather than
+      // pointing at localhost, and the body still names the alert id.
+      const adminLink = process.env.APP_URL
+        ? `${String(process.env.APP_URL).replace(/\/+$/, '')}/admin-panel/resources/sos_alerts/records/${alert.id}/show`
+        : null;
+
       alertService.raise({
         event: 'sos',
         title: `SOS ALERT — order ${order.order_number || orderId}`,
@@ -92,11 +114,12 @@ class SosController {
           `Order status: ${order.status}`,
           `Triggered by: the ${req.userRole} on this order`,
           `Alert ID: ${alert.id}`,
-          alert.lat != null && alert.lng != null
-            ? 'The live location was recorded with the alert: open it in the admin panel.'
+          mapsLink
+            ? `Live location when the alert was raised: ${mapsLink}`
             : 'No live location was provided with the alert.',
           "Acknowledge it in the admin panel as soon as you've responded.",
         ],
+        link: adminLink,
       }).catch((alertErr) => console.error('[SOS] Failed to raise the alert:', alertErr.message));
 
       return res.status(201).json({

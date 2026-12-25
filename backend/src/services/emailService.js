@@ -859,10 +859,12 @@ async function sendReturnAwaitingReviewEmail({ returnId, orderNumber, refundAmou
 // sendReturnAwaitingReviewEmail already proved out for returns.
 
 // NO LONGER THE SOS PATH (Stage A PR 2, 2026-12-25). sosController raises
-// the alert through alertService now, and that body deliberately carries no
-// address and no location. This function is kept only because it is still
-// covered by tests; do not wire it back up without dropping the address and
-// location arguments first.
+// the alert through alertService now. That body carries the live-location
+// maps link and a direct admin-panel link -- the founder's deliberate SAFETY
+// EXCEPTION to the no-personal-data rule, for SOS only -- but it carries
+// neither the pickup nor the dropoff address, which this function still
+// takes. Kept only because it is still covered by tests; do not wire it back
+// up without dropping the two address arguments first.
 async function sendSosAlertEmail({ alertId, orderId, orderNumber, triggeredByRole, pickupAddress, dropoffAddress, lat, lng }) {
   const adminEmails = await getAdminEmails();
   if (!adminEmails.length) {

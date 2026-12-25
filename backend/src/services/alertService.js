@@ -68,6 +68,9 @@ const ALERT_EVENTS = Object.freeze({
   refund_failed:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a refund failed' },
   payment_unanswered:        { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment got no answer from Paystack' },
   payment_stray:             { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a payment arrived that does not match an order' },
+  // SOS is the ONE event whose body may carry personal data: the live
+  // location and a direct admin-panel link (founder decision 2026-12-25, for
+  // safety -- in an emergency speed beats the rule). See sosController.
   sos:                       { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an SOS was raised' },
 
   // ── WhatsApp-tier: no channel until Stage B, digest reports them. ──────
