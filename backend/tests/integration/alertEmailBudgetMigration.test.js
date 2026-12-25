@@ -44,6 +44,7 @@ const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v51_alert_email_budget.rollb
 // line here.
 const LATER = [
   { version: 'v52', file: 'v52_wallet_test_data_correction.sql' },
+  { version: 'v53', file: 'v53_daily_job_runs.sql' },
 ];
 const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 

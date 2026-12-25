@@ -34,6 +34,15 @@ const d = hasDb ? describe : describe.skip;
 const MIGRATIONS = path.join(__dirname, '..', '..', 'src', 'db', 'migrations');
 const V52 = 'v52_wallet_test_data_correction.sql';
 const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v52_wallet_test_data_correction.rollback.sql');
+// Migrations after v52. v52's rollback refuses while any of them is recorded
+// (the same mechanism as returnsPolicy.test.js, productComingSoonMigration
+// .test.js, feedStorePostsMigration.test.js and alertEmailBudgetMigration
+// .test.js), so they are rolled back first, newest first, and applied again
+// after v52. A new migration adds one line here.
+const LATER = [
+  { version: 'v53', file: 'v53_daily_job_runs.sql' },
+];
+const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
 const DRIVER = '4f8c8b40-d6ed-4464-b225-40ccbeec8e32';
 const REAL_NO = 'FLASH-MXUQK7V8-7B59';
@@ -61,6 +70,12 @@ d('v52 wallet test-data correction (local Postgres)', () => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Exactly as D-Apply.ps1 -Rollback runs it: later migrations' rollbacks
+      // first, newest first, or v52's own refuses while they are recorded.
+      for (const later of [...LATER].reverse()) {
+        const recorded = await client.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]);
+        if (recorded.rows.length) await client.query(fs.readFileSync(rollbackFile(later.file), 'utf8'));
+      }
       await client.query(fs.readFileSync(ROLLBACK, 'utf8'));
       await client.query('COMMIT');
     } catch (err) {
@@ -140,6 +155,14 @@ d('v52 wallet test-data correction (local Postgres)', () => {
   afterAll(async () => {
     if (!pool) return;
     if (!(await ledger().catch(() => true))) await apply().catch(() => {});
+    // ...and any later migration this suite's rollback test removed.
+    for (const later of LATER) {
+      const recorded = await pool.query('SELECT 1 FROM public.schema_migrations_ledger WHERE version = $1', [later.version]).catch(() => ({ rows: [1] }));
+      if (!recorded.rows.length) {
+        const client = await pool.connect();
+        try { await mf.applyMigrationFile(client, later.file); } catch (_) { /* reported by the failing test */ } finally { client.release(); }
+      }
+    }
     const own = await ledger().catch(() => null);
     const sums = mf.readChecksums();
     if (own && own.sha256 !== sums[V52]) {
@@ -172,6 +195,12 @@ d('v52 wallet test-data correction (local Postgres)', () => {
     await expect(rollbackV52()).rejects.toThrow(/v52 rollback: the ledger has no v52 row/);
     expect((await apply()).skipped).toBeUndefined();
     expect((await ledger()).sha256).toBe(mf.readChecksums()[V52]);
+    // Put the later migrations back, so the rest of this suite and every
+    // other suite sees the database it expects.
+    for (const later of LATER) {
+      const client = await pool.connect();
+      try { await mf.applyMigrationFile(client, later.file); } finally { client.release(); }
+    }
   });
 
   test('on the measured rows it ends at 135.00 / 0 / 0 / 0 with the real order untouched', async () => {

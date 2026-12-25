@@ -67,6 +67,9 @@ ALTER TABLE ONLY public.commission_rates
 ALTER TABLE ONLY public.commission_rates
     ADD CONSTRAINT commission_rates_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
 
+ALTER TABLE ONLY public.daily_job_runs
+    ADD CONSTRAINT daily_job_runs_pkey PRIMARY KEY (job_name, sast_date);
+
 ALTER TABLE ONLY public.driver_commission_debts
     ADD CONSTRAINT driver_commission_debts_driver_id_fkey FOREIGN KEY (driver_id) REFERENCES public.drivers(id) ON DELETE CASCADE;
 
@@ -606,6 +609,8 @@ ALTER TABLE public.chat_reports ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.commission_rates ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.daily_job_runs ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.driver_commission_debts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.driver_documents ENABLE ROW LEVEL SECURITY;
@@ -1105,6 +1110,12 @@ CREATE TABLE public.commission_rates (
     CONSTRAINT commission_rates_rate_check CHECK (((rate >= (0)::numeric) AND (rate <= (1)::numeric))),
     CONSTRAINT commission_rates_scope_store_check CHECK (((((scope_type)::text = 'global'::text) AND (store_id IS NULL)) OR (((scope_type)::text = ANY (ARRAY[('store'::character varying)::text, ('promotional'::character varying)::text])) AND (store_id IS NOT NULL)))),
     CONSTRAINT commission_rates_scope_type_check CHECK (((scope_type)::text = ANY (ARRAY[('global'::character varying)::text, ('store'::character varying)::text, ('promotional'::character varying)::text])))
+);
+
+CREATE TABLE public.daily_job_runs (
+    job_name text NOT NULL,
+    sast_date date NOT NULL,
+    ran_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE public.driver_commission_debts (
