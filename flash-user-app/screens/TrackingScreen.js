@@ -54,6 +54,16 @@ const STATUS_COLORS = {
 // completed/cancelled terminal states.
 const ACTIVE_DELIVERY_STATUSES = ['driver_assigned', 'driver_arrived_store', 'picked_up', 'in_transit'];
 const CONNECTION_LOST_THRESHOLD_MINUTES = 5;
+// FI-359: the statuses in which an admin really is alerted about a silent
+// driver. The backend's `flag-driver-connection-lost` cron
+// (`server.js:684-695`) selects `o.status IN ('picked_up', 'in_transit')`
+// only, after `DRIVER_SILENT_MINUTES = 25` of silence
+// (`services/driverAvailability.js:20`), and runs every 10 minutes — so the
+// alert lands 25-35 minutes in, and in `driver_assigned` /
+// `driver_arrived_store` it never lands at all. The banner below used to
+// tell the customer "Flash support has been notified" after 5 minutes in
+// every one of these four statuses, which was untrue in all of them.
+const ADMIN_ALERTED_STATUSES = ['picked_up', 'in_transit'];
 // FI-023: while the live connection is down, how often the order is re-read.
 const FALLBACK_POLL_MS = 30 * 1000;
 
@@ -346,6 +356,8 @@ export default function TrackingScreen() {
   const driverConnectionLost = isActiveDeliveryStage
     && minutesSinceLocationUpdate !== null
     && minutesSinceLocationUpdate >= CONNECTION_LOST_THRESHOLD_MINUTES;
+  // FI-359: whether an admin alert for this silence will actually happen.
+  const adminWillBeAlerted = ADMIN_ALERTED_STATUSES.includes(orderStatus);
 
   const defaultRegion = {
     latitude:      -33.9249,  // Port Elizabeth default
@@ -542,13 +554,19 @@ export default function TrackingScreen() {
             silent stale pin, for exactly the scenario this section asked
             about: the driver's phone dies or loses connectivity mid-
             delivery. Deliberately doesn't say anything alarmist about the
-            order itself — Flash support already knows (the admin panel is
-            flagged separately) and the item is still with the driver. */}
+            order itself — the item is still with the driver.
+
+            FI-359: this used to end "Flash support has been notified", which
+            was not true. The customer sees this banner after 5 minutes; the
+            admin is only alerted after 25 minutes of silence, by a cron that
+            runs every 10 minutes, and only while the order is picked_up or
+            in_transit. So the promise is now made only where it is kept —
+            see ADMIN_ALERTED_STATUSES above. */}
         {driverConnectionLost && (
           <View style={styles.connectionLostBanner}>
             <Ionicons name="cloud-offline-outline" size={18} color="#991b1b" />
             <Text style={styles.connectionLostText}>
-              We haven't heard from your driver's app in {minutesSinceLocationUpdate} minutes. The map position below may be out of date — Flash support has been notified.
+              We haven't heard from your driver's app in {minutesSinceLocationUpdate} minutes. The map position below may be out of date{adminWillBeAlerted ? ' — if it doesn\u2019t come back soon, Flash support is alerted automatically.' : '.'}
             </Text>
           </View>
         )}

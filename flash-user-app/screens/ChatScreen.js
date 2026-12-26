@@ -18,6 +18,12 @@ import useRetryOnReturn from '../hooks/useRetryOnReturn';
 // The stack header's height on iOS: 44 pt plus the status bar / notch.
 const IOS_STACK_HEADER = 44;
 
+// FI-332: while the live connection is down, how often the history is
+// re-read. The same 30 s as TrackingScreen's poller (FI-023), and the same
+// single-`poller`-variable shape, so this screen cannot repeat FI-023's leak
+// (one poller per failed connection attempt, never cleared).
+const FALLBACK_POLL_MS = 30 * 1000;
+
 // Keeps messages that arrived live (socket) while a history load was in
 // flight, without duplicates, oldest first.
 function mergeMessages(current, fromServer) {
@@ -74,6 +80,12 @@ export default function ChatScreen() {
     if (!orderId) return;
     let cancelled = false;
     let live = null;
+    // FI-332: declared out here, not inside init(), so the cleanup below can
+    // clear it however far init() got.
+    let poller = null;
+    const stopPolling = () => {
+      if (poller) { clearInterval(poller); poller = null; }
+    };
 
     const init = async () => {
       // 1. Load message history
@@ -90,14 +102,36 @@ export default function ChatScreen() {
       socketRef.current = socket;
       let hasConnected = false;
 
+      // FI-332: with the socket down, this screen used to show nothing new
+      // until socket.io reconnected — while the customer could still *send*
+      // over HTTP, which made it look like the driver was ignoring them.
+      // One poller while the connection is down, stopped on reconnect and
+      // on unmount. `pollOnce` is just the existing history read, and
+      // mergeMessages() already de-duplicates by id and keeps pending
+      // sends, so a poll can neither duplicate a message nor drop an
+      // optimistic one.
+      const pollOnce = async () => {
+        live.reconnectIfIdle();
+        await loadHistory();
+      };
+      const startPolling = () => {
+        if (poller || cancelled) return;
+        poller = setInterval(pollOnce, FALLBACK_POLL_MS);
+      };
+
       socket.on('connect', () => {
+        stopPolling();
         setConnected(true);
         socket.emit('track_order', { orderId }); // join the order room
         if (hasConnected) loadHistory();
         hasConnected = true;
       });
 
-      socket.on('disconnect', () => setConnected(false));
+      socket.on('disconnect', () => {
+        setConnected(false);
+        startPolling();
+      });
+      socket.on('connect_error', startPolling);
 
       // New message arrives from the driver
       socket.on('new_message', (data) => {
@@ -115,6 +149,7 @@ export default function ChatScreen() {
 
     return () => {
       cancelled = true;
+      stopPolling();
       if (live) {
         live.socket.emit('stop_tracking', { orderId });
         live.close();
