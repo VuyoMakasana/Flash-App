@@ -204,39 +204,27 @@ class Payment extends BaseModel {
         [orderId, userId, order.total],
       );
 
-      // FIXED (trusted driver): re-fetch preferred_driver_id /
-      // preferred_driver_expires_at so the broadcast can be scoped. If a
-      // customer selected a trusted driver and the exclusivity window has
-      // not yet expired, only that driver's room is notified. Once the
-      // window lapses (or no preferred driver was chosen), behaviour is
-      // unchanged — broadcast to the whole driver_pool.
-      const prefResult = await client.query(
-        `SELECT preferred_driver_id, preferred_driver_expires_at FROM orders WHERE id=$1`,
-        [orderId],
-      );
-      const pref = prefResult.rows[0] || {};
-      const hasUnexpiredPreference =
-        pref.preferred_driver_id &&
-        pref.preferred_driver_expires_at &&
-        new Date(pref.preferred_driver_expires_at).getTime() > Date.now();
-
-      if (io) {
-        const payload = {
-          orderId,
-          isCashDelivery: true,
-          deliveryFee: order.delivery_fee,
-          cashNote: `Cash delivery — collect R${parseFloat(order.total || 0).toFixed(2)} on arrival`,
-        };
-
-        if (hasUnexpiredPreference) {
-          io.to(`driver:${pref.preferred_driver_id}`).emit("new_order_available", {
-            ...payload,
-            preferredAssignment: true,
-          });
-        } else {
-          io.to("driver_pool").emit("new_order_available", payload);
-        }
-      }
+      // FI-366: the payment-time driver broadcast that used to live here is
+      // GONE, along with the preferred_driver re-fetch that existed only to
+      // scope it. It emitted new_order_available the moment the customer chose
+      // cash, for an order this very transaction then moves to
+      // pending_store_acceptance — or to scheduled_for_morning when Flash is
+      // closed, i.e. hours before anyone could act on it. A driver could
+      // neither see it (Driver.getAvailableOrders requires
+      // status = 'waiting_for_driver') nor accept it (assignDriver refuses any
+      // other state), so the event was wrong for EVERY driver, not only a
+      // trusted one. It also fired before COMMIT, on the controller's
+      // externalClient, so a rollback left drivers notified about an order
+      // that never reached that state at all.
+      //
+      // paymentController.cashOnDelivery's own comment already said this
+      // notification had moved to markReadyForPickup(); only the emit was left
+      // behind. markReadyForPickup does cover cash orders — it passes
+      // `isCashDelivery: updatedOrder.payment_method === 'cash'` on the socket
+      // event and the same flag to notifyDriversNewOrder — so nothing is
+      // lost by removing this. Nothing here sent a push, so no push is lost.
+      //
+      // `io` is still accepted so every caller's signature is unchanged.
 
       return {
         success: true,

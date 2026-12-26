@@ -99,6 +99,12 @@ function logTransition(orderId, fromState, toState, actorRole, actorId) {
 // return-review window, and customer and driver may still need the chat.
 const TERMINAL_ROOM_STATES = ['completed', 'cancelled'];
 
+// FI-366: how long a customer's trusted (preferred) driver holds an order
+// exclusively once it becomes available to drivers. It lived as a local const
+// inside Order.create, which is also where it used to be stamped; the state
+// machine owns the order lifecycle, so it owns this now. Unchanged at 3.
+const TRUSTED_DRIVER_WINDOW_MINUTES = 3;
+
 // FI-329 / FI-335: taking an order away from a driver also takes the order's
 // rooms away from them, and clears the 30 s access cache so a stale
 // `allowed: true` cannot let them back through the gate. Required lazily
@@ -350,6 +356,38 @@ async function updateOrderStatus(orderId, nextState, context = {}) {
            store_commission = COALESCE(store_commission, $6),
            commission_rate_applied = COALESCE(commission_rate_applied, $7),
            commission_rate_id = COALESCE(commission_rate_id, $8),
+           -- FI-366: the trusted-driver exclusivity window STARTS HERE, in the
+           -- same statement as the status, and only when the order is entering
+           -- waiting_for_driver with a preference on it. It used to be stamped
+           -- by Order.create, three states earlier, so it had almost always
+           -- expired before a driver could ever see the order: a driver cannot
+           -- see it until waiting_for_driver, and getting there means payment
+           -- plus a store accepting (15-minute window) plus preparation
+           -- (30-minute timeout), against a 3-minute clock.
+           --
+           -- Why in THIS update and not in markReadyForPickup: every reader
+           -- treats a NULL expiry as "open to everybody" (models/Driver.js's
+           -- four-branch filter, third branch), so setting it in a second,
+           -- later UPDATE would leave a real interval in which
+           -- getAvailableOrders hands a reserved order to the whole pool.
+           -- Same statement = no such interval, and it cannot be forgotten by
+           -- a future caller the way a separate step could.
+           --
+           -- NOW() is deliberately the DATABASE clock: it is the same clock
+           -- that the later "preferred_driver_expires_at <= NOW()" comparisons
+           -- run against, so there is no app/database skew to reason about.
+           --
+           -- It cannot restart a window: ALLOWED_TRANSITIONS has no
+           -- waiting_for_driver -> waiting_for_driver, and the only other way
+           -- into that state is requeueOrderForDriverSearch, which has its own
+           -- UPDATE and CLEARS the preference (FI-362), so its row reaches
+           -- this state with preferred_driver_id NULL and the CASE does
+           -- nothing. A re-queued order gets no new window, by construction.
+           preferred_driver_expires_at = CASE
+             WHEN $9::boolean AND preferred_driver_id IS NOT NULL
+               THEN NOW() + make_interval(mins => $10::int)
+             ELSE preferred_driver_expires_at
+           END,
            updated_at = NOW()
        WHERE id = $4
        RETURNING *`,
@@ -362,6 +400,8 @@ async function updateOrderStatus(orderId, nextState, context = {}) {
         updates.store_commission ?? null,
         updates.commission_rate_applied ?? null,
         updates.commission_rate_id ?? null,
+        targetState === 'waiting_for_driver',
+        TRUSTED_DRIVER_WINDOW_MINUTES,
       ],
     );
 
@@ -1453,6 +1493,7 @@ module.exports = {
   canTransition,
   updateOrderStatus,
   assignDriver,
+  TRUSTED_DRIVER_WINDOW_MINUTES,
   requeueOrderForDriverSearch,
   rejectPendingAcceptance,
   acceptOrder,
