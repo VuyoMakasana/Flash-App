@@ -318,6 +318,23 @@ describe('the keyboard trap', () => {
     expect(scroll.findByProps({ testID: 'rating-backdrop' })).toBeTruthy();
   });
 
+  test('the dim is on exactly one layer, so the backdrop is 60% and not 84%', async () => {
+    // Founder review of #174: the same translucent style was on BOTH the
+    // KeyboardAvoidingView and the ScrollView, and two layers compose --
+    // 1 - 0.4 x 0.4 = 0.84. Both still need flex: 1; only one carries colour.
+    const RN = require('react-native');
+    const tree = render(<Host initial={ORDER_1} />);
+    const flat = (node) => Object.assign({}, ...[].concat(node.props.style || {}));
+
+    const kav = flat(tree.UNSAFE_getAllByType(RN.KeyboardAvoidingView)[0]);
+    const scroll = flat(tree.UNSAFE_getAllByType(RN.ScrollView)[0]);
+
+    expect(kav.backgroundColor).toBe('rgba(0,0,0,0.6)');
+    expect(scroll.backgroundColor).toBeUndefined();
+    expect(kav.flex).toBe(1);
+    expect(scroll.flex).toBe(1);
+  });
+
   test('Submit Rating and Not now sit inside the scrollable area', async () => {
     // Structural, not visual: with the keyboard up, the buttons can be reached
     // by scrolling rather than being stranded off-screen. Only a real phone can

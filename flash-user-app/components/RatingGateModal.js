@@ -153,7 +153,7 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={handleNotNow}>
       <KeyboardAvoidingView
-        style={s.flex}
+        style={s.dim}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
@@ -248,7 +248,12 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
 }
 
 const s = StyleSheet.create({
-  flex:       { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)' },
+  // The dim goes on ONE layer only (founder review of #174). Both the
+  // KeyboardAvoidingView and the ScrollView used to carry it, and two
+  // translucent layers compose: 1 - 0.4 x 0.4 = 0.84, so the backdrop
+  // rendered ~84% dark instead of the 60% intended.
+  dim:        { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)' },
+  flex:       { flex: 1 },
   // flexGrow (not flex) so the card still centres on a tall screen but the
   // ScrollView can scroll it when the keyboard leaves less room than it needs.
   backdrop:   { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
