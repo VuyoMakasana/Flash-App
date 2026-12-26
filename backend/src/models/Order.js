@@ -160,13 +160,22 @@ class Order extends BaseModel {
     });
 
     // TRUSTED DRIVER EXCLUSIVITY WINDOW (see Driver.js getAvailableOrders/acceptOrder):
-    // When a user selects a preferred/trusted driver, that driver gets a
-    // 3-minute exclusive window to accept before the order falls back to the
-    // general pool. NULL when no preferred driver was selected.
-    const TRUSTED_DRIVER_WINDOW_MINUTES = 3;
-    const preferredDriverExpiresAt = preferred_driver_id
-      ? new Date(Date.now() + TRUSTED_DRIVER_WINDOW_MINUTES * 60 * 1000)
-      : null;
+    // FI-366: the window is NO LONGER stamped here. It used to be
+    // `now + 3 minutes` at creation, three states before a driver can see the
+    // order at all -- a driver cannot see it until waiting_for_driver, and
+    // reaching that means payment plus a store accepting (15-minute window)
+    // plus preparation (30-minute timeout), so the 3 minutes had almost always
+    // expired before the trusted driver could use any of it.
+    //
+    // It is now set by orderStateMachineService.updateOrderStatus, in the same
+    // UPDATE that moves the order into waiting_for_driver, so the window starts
+    // when the order actually becomes available. This column therefore stays
+    // NULL from creation until that moment, with preferred_driver_id already
+    // set. Every reader treats a NULL expiry as "open to everybody" (the third
+    // branch of Driver.js's four-branch filter), which is safe only because
+    // every reader that can act on an order also requires
+    // status = 'waiting_for_driver' -- by which point the window exists.
+    // TRUSTED_DRIVER_WINDOW_MINUTES now lives on the state machine.
 
     return await this.transaction(async (client) => {
 
@@ -404,7 +413,7 @@ class Order extends BaseModel {
           premiumDiscountApplied,
           derivedStoreId,
           preferred_driver_id || null,
-          preferredDriverExpiresAt,
+          null, // preferred_driver_expires_at -- set on entering waiting_for_driver (FI-366)
           serverPickupAddress, // never the app's value (E1)
           dropoff_address,
           pickup_lat,
