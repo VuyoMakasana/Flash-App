@@ -686,8 +686,8 @@ async function sendPerRecipient({ label, to, subject, html, text, bypassDailyBud
   return { sent, total: recipients.length, suppressed, results };
 }
 
-async function sendAdminAlert({ alertType, to, subject, html, text }) {
-  return sendPerRecipient({ label: alertType, to, subject, html, text });
+async function sendAdminAlert({ alertType, to, subject, html, text, bypassDailyBudget = false }) {
+  return sendPerRecipient({ label: alertType, to, subject, html, text, bypassDailyBudget });
 }
 
 // ─── Password Reset ────────────────────────────────────────────────────────
@@ -1093,7 +1093,12 @@ function escapeHtmlLite(value) {
 // things that need a person but aren't money (sendPaymentAlertEmail covers
 // those): a driver's connection lost mid-delivery, a new driver application
 // ready to review. Every value is escaped (names come from users).
-async function sendAdminAlertEmail({ subject, lines = [] }) {
+//
+// `bypassDailyBudget` exists for the 19:30 evening digest and nothing else.
+// It is never passed by a call site: alertService's email adapter reads it
+// from the event definition, and only digest_evening carries it. Default
+// false, so every existing caller behaves exactly as before.
+async function sendAdminAlertEmail({ subject, lines = [], bypassDailyBudget = false }) {
   const adminEmails = await getAdminEmails();
   if (!adminEmails.length) {
     console.warn('[Email] No admin accounts found — skipping admin alert');
@@ -1102,6 +1107,7 @@ async function sendAdminAlertEmail({ subject, lines = [] }) {
   const textLines = lines.map((l) => String(l ?? ''));
   return sendAdminAlert({
     alertType: 'admin_alert',
+    bypassDailyBudget,
     to:      adminEmails,
     subject: `Flash alert — ${subject}`,
     text:    `${subject}\n\n${textLines.join('\n')}\n\nOpen the admin panel to act on it.`,

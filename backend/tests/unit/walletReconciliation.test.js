@@ -29,9 +29,15 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+// Since Stage A PR 3 the job claims its SAST day in public.daily_job_runs
+// before doing anything (FI-349), so the stub has to grant the claim or the
+// job correctly returns without running. The wallet query itself moved to
+// DriverWallet.findLedgerMismatches() but is byte-identical, so it is still
+// matched on the same `FROM driver_wallets dw`.
 function wallets(row) {
   pool.query = jest.fn(async (sql) => {
     const s = String(sql);
+    if (/INTO public\.daily_job_runs/.test(s)) return { rows: [{ sast_date: '2026-12-26' }], rowCount: 1 };
     if (/FROM driver_wallets dw/.test(s)) return { rows: [row] };
     return { rows: [] }; // the refund spot-check finds nothing
   });
