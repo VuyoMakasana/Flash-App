@@ -987,19 +987,12 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // SAST, outside the awake window; still before the 07:00 open). Two real checks:
   //
   // 1. wallet_balance reconciliation, for EVERY driver with a wallet row,
-  //    not a sample. Confirmed the real accounting rule by reading
-  //    DriverWallet.js directly rather than assuming: wallet_balance is
-  //    only ever moved by 'available_credit' (adds, via releasePending/
-  //    creditAvailable) and 'payout_debit' (subtracts, via
-  //    createPayoutRequest/payoutService.finalizeSuccessfulPayout) ledger
-  //    entries -- 'pending_credit'/'pending_debit' only ever touch the
-  //    separate pending_balance column, never wallet_balance, so they're
-  //    deliberately excluded from this formula rather than included by
-  //    mistake. 'payout_debit_reconcile_required' (payoutService.js's own
-  //    real, named edge case for when a wallet_balance guard blocked the
-  //    normal deduction) is also deliberately excluded -- it exists
-  //    specifically to flag that no deduction happened, so subtracting it
-  //    here would manufacture a false mismatch, not report a real one.
+  //    not a sample. The query and its 1-cent tolerance now live in
+  //    DriverWallet.findLedgerMismatches(), beside the methods that move the
+  //    balance, because the 19:30 evening digest reports the same figure and
+  //    a money formula must not exist twice (Stage A PR 3, D5). The full
+  //    accounting rule -- which ledger entry types count and which are
+  //    deliberately excluded -- is written there, where the formula is.
   //
   // 2. A spot-check (this one genuinely sampled, per Addendum 1 §4.4's own
   //    wording, unlike the wallet check above) of recently-completed
@@ -1015,6 +1008,17 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
   // exactly this, confirmed by reading them directly; it safely no-ops
   // with no SENTRY_DSN/non-prod, same as everywhere else it's used).
   job("wallet-and-refund-reconciliation", dailySast("06:56"), async () => {
+    // FI-349: this emailed its mismatch alert three times on 2026-12-24 --
+    // 06:56, then 13:33 and 19:17 after two deploys, because the startup
+    // catch-up asks whether 06:56 has passed, never whether the job already
+    // ran today. The whole job is claimed for the SAST day (founder's
+    // decision (a), 2026-12-25): a run that fails AFTER claiming loses the
+    // day rather than risking a second email, and the loss is bounded
+    // because the 19:30 digest re-checks the wallets itself.
+    const { claimed } = await require('./services/dailyRunService')
+      .claimToday('wallet-and-refund-reconciliation');
+    if (!claimed) return;
+
     // ALERT CENTRE event #16 (founder plan, 2026-12-24). Until now a wallet
     // that disagreed with its own ledger was captured to Sentry and nothing
     // else -- real money, visible only to whoever happened to open Sentry.
@@ -1031,38 +1035,26 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     let refundMismatches = 0;
 
     try {
-      const wallets = await pool.query(`
-        SELECT dw.driver_id, dw.wallet_balance,
-               COALESCE(SUM(CASE WHEN dwl.entry_type = 'available_credit' THEN dwl.amount ELSE 0 END), 0) AS total_credits,
-               COALESCE(SUM(CASE WHEN dwl.entry_type = 'payout_debit' THEN dwl.amount ELSE 0 END), 0) AS total_payout_debits,
-               -- Cash commission collected from the wallet
-               -- (driverCommissionService.recordCashCommission), ledgered since
-               -- the 2026-11-29 R20 mismatch.
-               COALESCE(SUM(CASE WHEN dwl.entry_type = 'commission_debit' THEN dwl.amount ELSE 0 END), 0) AS total_commission_debits
-        FROM driver_wallets dw
-        LEFT JOIN driver_wallet_ledger dwl ON dwl.driver_id = dw.driver_id
-        GROUP BY dw.driver_id, dw.wallet_balance
-      `);
+      // The query and its 1-cent tolerance moved to
+      // DriverWallet.findLedgerMismatches() unchanged (founder's decision D5,
+      // 2026-12-25) so the 19:30 digest can report the same figure without a
+      // second copy of a money formula. This loop is what it always was: one
+      // Sentry exception per mismatched driver, with the full detail.
+      const DriverWallet = require('./models/DriverWallet');
+      const mismatches = await DriverWallet.findLedgerMismatches();
 
-      for (const row of wallets.rows) {
-        const expected = parseFloat(row.total_credits) - parseFloat(row.total_payout_debits)
-          - parseFloat(row.total_commission_debits || 0);
-        const actual = parseFloat(row.wallet_balance);
-        // 1 cent tolerance for floating-point/rounding noise, not a real
-        // discrepancy allowance.
-        if (Math.abs(expected - actual) > 0.01) {
-          const mismatchErr = new Error(
-            `[Reconciliation] Wallet balance mismatch for driver ${row.driver_id}: ` +
-            `wallet_balance=${actual.toFixed(2)}, expected from ledger=${expected.toFixed(2)} ` +
-            `(credits=${parseFloat(row.total_credits).toFixed(2)}, payout_debits=${parseFloat(row.total_payout_debits).toFixed(2)}, `
-            + `commission_debits=${parseFloat(row.total_commission_debits || 0).toFixed(2)})`,
-          );
-          console.error(mismatchErr.message);
-          Sentry.captureException(mismatchErr);
-          walletMismatches += 1;
-          walletMismatchTotal += Math.abs(expected - actual);
-        }
+      for (const row of mismatches.rows) {
+        const mismatchErr = new Error(
+          `[Reconciliation] Wallet balance mismatch for driver ${row.driverId}: ` +
+          `wallet_balance=${row.actual.toFixed(2)}, expected from ledger=${row.expected.toFixed(2)} ` +
+          `(credits=${row.credits.toFixed(2)}, payout_debits=${row.payoutDebits.toFixed(2)}, `
+          + `commission_debits=${row.commissionDebits.toFixed(2)})`,
+        );
+        console.error(mismatchErr.message);
+        Sentry.captureException(mismatchErr);
       }
+      walletMismatches = mismatches.count;
+      walletMismatchTotal = mismatches.total;
     } catch (e) {
       console.warn('[Cron] Wallet reconciliation error:', e.message);
     }
@@ -1114,6 +1106,26 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
       alertService.raise({ event: 'wallet_reconciliation_mismatch', lines })
         .catch((alertErr) => console.warn('[Cron] Reconciliation alert rejected:', alertErr.message));
     }
+  });
+
+  // EVENING DIGEST (alert centre Stage A PR 3): one email a day at 19:30
+  // SAST, covering the SAST calendar day so far. 19:30 is inside the awake
+  // window, which ends at 19:45, so the founder's /health pings still have
+  // the process up. The normal startup catch-up is deliberately kept: the
+  // day is claimed in public.daily_job_runs INSIDE the job, so the 19:30
+  // tick and a restart's catch-up cannot both send it (FI-349).
+  //
+  // If the process is down for the whole of 19:30-19:45, that day's digest
+  // is never sent: a start at 19:46 or later is outside the window, so
+  // dueForCatchUp() returns nothing, and the next morning 19:30 has not
+  // passed yet. The founder knows and accepts that -- a missing digest is
+  // itself a signal.
+  //
+  // The whole body is one service call: all of the work, and the
+  // claim/release decision, is in eveningDigestService.run(), which never
+  // throws.
+  job("evening-digest", dailySast("19:30"), async () => {
+    await require('./services/eveningDigestService').run();
   });
 
   return { app, server, io };

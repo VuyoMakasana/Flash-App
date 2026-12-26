@@ -43,18 +43,20 @@ describe('cron registration (FI-014)', () => {
     server.createApp({ withCronJobs: true });
     const once = cron.schedule.mock.calls.length;
     // 17 since #118 added the cancelled-order payment safety net as its own
-    // job; 18 since G-C added push-receipts.
-    expect(once).toBe(18);
+    // job; 18 since G-C added push-receipts; 19 since Stage A PR 3 added the
+    // 19:30 evening digest.
+    expect(once).toBe(19);
     server.createApp({ withCronJobs: true });
     expect(cron.schedule).toHaveBeenCalledTimes(once);
   });
 
   test('every job has a unique name, and every daily job is inside the awake window in SAST', () => {
     const jobs = server.cronJobs();
-    expect(jobs).toHaveLength(18);
-    expect(new Set(jobs.map((j) => j.name)).size).toBe(18);
+    expect(jobs).toHaveLength(19);
+    expect(new Set(jobs.map((j) => j.name)).size).toBe(19);
     const daily = jobs.filter((j) => j.dailyAtSast);
     expect(daily.map((j) => j.name).sort()).toEqual([
+      'evening-digest',
       'morning-release',
       'prune-browsing-events',
       'prune-driver-locations',
@@ -70,6 +72,19 @@ describe('cron registration (FI-014)', () => {
     // Every other job is an interval job, which runs whenever the process is awake.
     for (const j of jobs.filter((x) => !x.dailyAtSast)) expect(j.expr).toMatch(/^\*\/\d+ \* \* \* \*$/);
     expect(typeof sastMinutes).toBe('function');
+  });
+
+  // Stage A PR 3. 19:30 is inside the awake window (which ends at 19:45), so
+  // dailySast() accepts it; a slot after 19:45 would throw at registration.
+  // The catch-up is deliberately NOT vetoed here — the job claims its SAST day
+  // in daily_job_runs instead, which also covers the tick racing the catch-up.
+  test('the evening digest is registered at 19:30 Africa/Johannesburg, with the catch-up left on', () => {
+    const job = server.cronJobs().find((j) => j.name === 'evening-digest');
+    expect(job).toBeDefined();
+    expect(job.dailyAtSast).toBe('19:30');
+    expect(job.timezone).toBe('Africa/Johannesburg');
+    expect(job.expr).toBe('30 19 * * *');
+    expect(job.hasCatchUpCondition).toBe(false);
   });
 
   test('morning release keeps 07:00 SAST and only catches up during operating hours', () => {

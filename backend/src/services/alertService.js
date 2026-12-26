@@ -86,6 +86,19 @@ const ALERT_EVENTS = Object.freeze({
   store_application:         { tier: TIERS.INSTANT, channels: [], subject: 'a new store applied' },
   delivery_code_cancelled:   { tier: TIERS.INSTANT, channels: [], subject: 'a delivery code was cancelled after 5 wrong tries' },
 
+  // ── The digest itself (Stage A PR 3). ─────────────────────────────────
+  //
+  // THE ONE EVENT ALLOWED PAST THE DAILY ALERT-EMAIL BUDGET, and the bypass
+  // is a property of THIS TABLE ROW rather than an argument to raise()
+  // (founder's decision D1, 2026-12-25). A call site cannot ask for a bypass;
+  // only this table can grant one, which is the same principle that already
+  // makes this file the only place a channel is decided. alertStageA3.test.js
+  // asserts digest_evening is the only entry carrying the flag.
+  digest_evening: {
+    tier: TIERS.DIGEST, channels: [CHANNELS.EMAIL], bypassDailyBudget: true,
+    subject: 'evening digest',
+  },
+
   // ── Digest-tier: counted, never sent on their own. ────────────────────
   order_cancelled_by_customer: { tier: TIERS.DIGEST, channels: [], subject: 'a customer cancelled an order' },
   refund_completed:            { tier: TIERS.DIGEST, channels: [], subject: 'a refund completed' },
@@ -105,21 +118,26 @@ const announcedMissingChannel = new Set();
 // Each returns a plain result and throws nothing the caller has to handle;
 // raise() isolates them from each other regardless.
 //
-// THE DIGEST RULE, recorded here so PR 3 follows it (founder, 2026-12-24):
-// the 19:30 evening digest must pass `bypassDailyBudget: true` to
-// sendPerRecipient. It COUNTS towards the day's alert-email total but is
-// never blocked by it, because the digest is how the founder finds out the
-// budget tripped at all -- blocking it would hide the one message that
-// reports the problem.
+// THE DIGEST RULE (founder, 2026-12-24), now enforced here rather than
+// described as future work: the 19:30 evening digest passes
+// `bypassDailyBudget: true` down to sendPerRecipient. It COUNTS towards the
+// day's alert-email total but is never blocked by it, because the digest is
+// how the founder finds out the budget tripped at all -- blocking it would
+// hide the one message that reports the problem.
+//
+// The flag is read from the EVENT DEFINITION, never from the caller, so only
+// digest_evening can ever have it (see that entry above). Everything else
+// gets `undefined`, which sendAdminAlertEmail defaults to false.
 //
 // The digest reads the day's totals from emailService.alertEmailBudgetToday()
 // -- the persisted public.alert_email_budget row (v51) -- NOT the synchronous
 // alertEmailBudget(), which only knows what this process has sent since it
 // started. It also reports `fellBackToday`, so a day on which the counter ran
 // on the in-memory count is visible rather than silently under-reported.
-async function sendOnEmail({ event, subject, lines }) {
+// eveningDigestService.js does exactly that.
+async function sendOnEmail({ event, subject, lines, bypassDailyBudget = false }) {
   const { sendAdminAlertEmail } = require('./emailService');
-  const result = await sendAdminAlertEmail({ subject, lines });
+  const result = await sendAdminAlertEmail({ subject, lines, bypassDailyBudget });
   // null means "no admin accounts and no extras" -- a real condition, not a
   // failure, and already logged by emailService without an address.
   if (result === null) return { channel: CHANNELS.EMAIL, event, sent: 0, skipped: 'no recipients' };
@@ -183,7 +201,10 @@ async function raise({ event, title = null, lines = [], link = null }) {
       // Isolated on purpose (founder's condition 5): a WhatsApp failure must
       // never stop the email, and the other way round.
       try {
-        const result = await adapter({ event, subject, lines: body });
+        const result = await adapter({
+          event, subject, lines: body,
+          bypassDailyBudget: definition.bypassDailyBudget === true,
+        });
         delivered += result.sent ?? 0;
         results.push({ channel, ok: true, ...result });
         console.log(`[Alert] ${event}: ${channel} sent ${result.sent ?? 0}/${result.total ?? 0}`

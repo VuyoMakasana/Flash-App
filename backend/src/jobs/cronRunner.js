@@ -20,9 +20,23 @@
 //   after a daily job's slot has passed today (a restart or deploy, or a
 //   late wake), that job runs once on startup ("catch-up"). Interval jobs
 //   (every N minutes) need no catch-up: they run whenever the process is up.
-//   There is no persisted last-run record, so a catch-up can re-run a daily
-//   job that already ran earlier today in a previous process; every daily
-//   job here is idempotent, which is what makes that acceptable.
+// - dueForCatchUp() asks only "has this job's time passed today?", never
+//   "did it already run today?" -- so a catch-up CAN re-run a daily job that
+//   already ran earlier today in a previous process (FI-349: the 06:56
+//   reconciliation emailed its alert three times on 2026-12-24, after two
+//   deploys). That is now handled per job rather than here: a job that must
+//   not repeat claims its SAST day in public.daily_job_runs (v53) as its
+//   first act, through services/dailyRunService.claimToday(), and returns
+//   when the claim is not granted. 'wallet-and-refund-reconciliation' and
+//   'evening-digest' do exactly that. The other four daily jobs
+//   (prune-driver-locations, prune-browsing-events, purge-expired-tokens,
+//   morning-release) still re-run on a restart on purpose: each only reads,
+//   deletes expired rows or re-applies a state transition that is already
+//   true, and none of them sends anything, so repeating one costs a few
+//   queries and nothing else.
+//   The claim deliberately lives in the job, not in catchUpIf: catchUpIf is
+//   synchronous and cannot await a database claim, and it would only cover
+//   the startup catch-up, not the scheduled tick racing it.
 
 const SAST_OFFSET_MINUTES = 120; // South Africa has no daylight saving time.
 const TIMEZONE = 'Africa/Johannesburg';
