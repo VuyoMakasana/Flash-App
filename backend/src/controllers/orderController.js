@@ -710,6 +710,21 @@ class OrderController {
       const result = await Rating.submitRating(orderId, req.userId, driverId, rating, comment);
       return res.status(201).json({ success: true, ...result });
     } catch (err) {
+      // FI-367: the already-rated case gets a distinct, machine-readable
+      // answer. It used to come back as a generic 400 with only a sentence in
+      // it, which the app's rating pop-up could not tell apart from a real
+      // failure -- so it swallowed it and left the customer stuck with a
+      // pop-up that would not close on an order they had already rated.
+      // ALREADY_RATED is not an error for the customer: the app treats it as
+      // success and closes. driver_ratings.order_id is uniquely indexed, so
+      // this is also the answer a genuine double submit races into.
+      //
+      // Matched on the message Rating.submitRating throws, which is the
+      // smallest change -- no new error class, and every other case below
+      // keeps exactly the status and message it answers with today.
+      if (err.message === 'You have already rated this delivery') {
+        return res.status(409).json({ error: err.message, code: 'ALREADY_RATED' });
+      }
       return res.status(400).json({ error: err.message || 'Failed to submit rating' });
     }
   }

@@ -16,14 +16,36 @@
  * ref blocks a second tap while a rating is being sent (a double tap used to
  * post the app rating twice), and the steps start again from the driver
  * rating whenever the pop-up is hidden.
+ *
+ * FI-367, found on a founder video (2026-12-26): on a real phone the keyboard
+ * covered Submit Rating and Not now with no way back, and the card jumped as
+ * the comment box grew. The card is vertically centred, so the keyboard sits
+ * right over its lower half. Fixed with the pattern AddressScreen's own modal
+ * already uses -- KeyboardAvoidingView INSIDE the Modal (a Modal renders in its
+ * own native hierarchy, so an ancestor one outside it does nothing) plus a
+ * ScrollView with keyboardShouldPersistTaps="handled", a bounded input, and a
+ * backdrop that dismisses the keyboard. The backdrop deliberately does NOT
+ * close the pop-up: "Not now" is still the only way out, which is the
+ * founder's original design.
+ *
+ * A submit that fails now says so. It used to be swallowed, so a customer
+ * whose order was already rated saw a pop-up that simply would not close.
+ * ALREADY_RATED (409) is treated as success, because it means the rating this
+ * pop-up exists to collect is already recorded.
  */
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, Modal, Pressable, TextInput, ActivityIndicator } from 'react-native';
+import {
+  View, Text, StyleSheet, Modal, Pressable, TextInput, ActivityIndicator,
+  KeyboardAvoidingView, ScrollView, Keyboard, Platform,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../services/api';
 
 const APP_RATING_SEEN_KEY = 'FLASH_APP_RATING_PROMPTED';
+// The server truncates at 1000 (Rating.submitRating) rather than refusing,
+// so this cap is the app being tidy, never the thing that makes a submit work.
+const COMMENT_MAX = 500;
 
 function Stars({ value, onChange, size = 36 }) {
   return (
@@ -43,6 +65,7 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
   const [appRating, setAppRating]       = useState(0);
   const [comment, setComment]           = useState('');
   const [submitting, setSubmitting]     = useState(false);
+  const [error, setError]               = useState(null);
   // State updates land after the next render; a ref stops a second tap now.
   const busy = useRef(false);
 
@@ -51,6 +74,7 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
     setDriverRating(0);
     setAppRating(0);
     setComment('');
+    setError(null);
   };
 
   // Hidden by App.js (Not now, finished, or no unrated order any more): the
@@ -64,23 +88,41 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
     onDismiss();
   };
 
+  // Shared by a successful submit and by ALREADY_RATED: both mean the driver
+  // rating is recorded, so both go to the optional "rate Flash" step (or finish).
+  const continueAfterDriverRating = async () => {
+    const alreadyAskedAppRating = await AsyncStorage.getItem(APP_RATING_SEEN_KEY).catch(() => null);
+    if (alreadyAskedAppRating) {
+      reset();
+      onRated(order.id);
+    } else {
+      // Stay open for the "rate Flash" step; onRated comes when it's done.
+      setStep('app');
+    }
+  };
+
   const handleSubmitDriver = async () => {
     if (!driverRating || busy.current) return;
     busy.current = true;
     setSubmitting(true);
+    setError(null);
+    Keyboard.dismiss();
     try {
       await api.orders.rateDriver(order.id, driverRating, comment.trim() || undefined);
-      const alreadyAskedAppRating = await AsyncStorage.getItem(APP_RATING_SEEN_KEY).catch(() => null);
-      if (alreadyAskedAppRating) {
-        reset();
-        onRated(order.id);
+      await continueAfterDriverRating();
+    } catch (e) {
+      // FI-367: the order is already rated -- which is exactly what this
+      // pop-up wanted. Carry on as if the submit had worked, so it closes
+      // instead of trapping the customer on an order they rated weeks ago.
+      if (e && e.code === 'ALREADY_RATED') {
+        await continueAfterDriverRating();
       } else {
-        // Stay open for the "rate Flash" step; onRated comes when it's done.
-        setStep('app');
+        // FI-367: say something. This used to be swallowed, leaving a pop-up
+        // that would not close and no hint why. api.js's serverError puts the
+        // server's sentence on .message, so a real reason shows when there is
+        // one. The stars and the comment are kept so Submit can be tapped again.
+        setError((e && e.message) || "Couldn't send your rating. Please try again.");
       }
-    } catch (_e) {
-      // Best-effort — leave the modal open so they can retry rather than
-      // silently losing the rating they just picked.
     } finally {
       busy.current = false;
       setSubmitting(false);
@@ -110,7 +152,31 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={handleNotNow}>
-      <View style={s.backdrop}>
+      <KeyboardAvoidingView
+        style={s.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          style={s.flex}
+          contentContainerStyle={s.backdrop}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Tapping the dimmed area puts the keyboard away. It does NOT close
+              the pop-up -- "Not now" is still the only way out.
+
+              It has to live INSIDE the ScrollView, ahead of the card: a
+              sibling behind a full-size ScrollView is never hit-tested, so a
+              backdrop placed there would look right and do nothing. Here it
+              covers the scroll content and the card, rendered after it, stays
+              on top and stays tappable. */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={Keyboard.dismiss}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss keyboard"
+            testID="rating-backdrop"
+          />
         <View style={s.card}>
           {step === 'driver' ? (
             <>
@@ -124,7 +190,22 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
                 value={comment}
                 onChangeText={setComment}
                 multiline
+                maxLength={COMMENT_MAX}
+                returnKeyType="done"
+                // Verified in the installed react-native 0.81.5
+                // (TextInput.d.ts): submitBehavior SUPERSEDES the deprecated
+                // blurOnSubmit, and for a multiline input an unset value
+                // defaults to 'newline' -- which is why Return used to grow
+                // the box instead of closing the keyboard. 'blurAndSubmit'
+                // blurs on Return; no onSubmitEditing is wired, so Return
+                // closes the keyboard and keeps the comment rather than
+                // submitting the rating behind the customer's back.
+                submitBehavior="blurAndSubmit"
+                testID="rating-comment"
               />
+              {error ? (
+                <Text style={s.error} testID="rating-error">{error}</Text>
+              ) : null}
               <Pressable
                 style={[s.submitBtn, !driverRating && s.submitBtnDisabled]}
                 onPress={handleSubmitDriver}
@@ -160,18 +241,25 @@ export default function RatingGateModal({ visible, order, onDismiss, onRated }) 
             </>
           )}
         </View>
-      </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const s = StyleSheet.create({
-  backdrop:   { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  flex:       { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)' },
+  // flexGrow (not flex) so the card still centres on a tall screen but the
+  // ScrollView can scroll it when the keyboard leaves less room than it needs.
+  backdrop:   { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   card:       { width: '100%', backgroundColor: '#fff', borderRadius: 20, padding: 24, gap: 14, alignItems: 'center' },
   title:      { fontSize: 18, fontWeight: '800', color: '#111827', textAlign: 'center' },
   sub:        { fontSize: 13, color: '#6b7280', textAlign: 'center', marginTop: -8 },
   starRow:    { flexDirection: 'row', gap: 8, marginVertical: 4 },
-  comment:    { width: '100%', minHeight: 60, borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 12, padding: 12, fontSize: 14, color: '#111827', textAlignVertical: 'top' },
+  // maxHeight: the box scrolls inside itself instead of growing without limit
+  // and pushing Submit Rating and Not now off under the keyboard (FI-367).
+  comment:    { width: '100%', minHeight: 60, maxHeight: 120, borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 12, padding: 12, fontSize: 14, color: '#111827', textAlignVertical: 'top' },
+  error:      { width: '100%', color: '#b91c1c', fontSize: 13, fontWeight: '600', textAlign: 'center' },
   submitBtn:  { width: '100%', backgroundColor: '#f59e0b', borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
   submitBtnDisabled: { opacity: 0.5 },
   submitBtnText: { color: '#0a0a0a', fontWeight: '800', fontSize: 15 },

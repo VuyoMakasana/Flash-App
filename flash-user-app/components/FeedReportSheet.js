@@ -130,7 +130,11 @@ const styles = StyleSheet.create({
   reason: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: '#e5e7eb' },
   reasonSelected: { borderColor: '#0a0a0a', backgroundColor: '#f3f4f6' },
   reasonText: { fontSize: 15, color: '#111827' },
-  details: { minHeight: 70, borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 12, padding: 12, fontSize: 14, color: '#111827', textAlignVertical: 'top', marginTop: 4 },
+  // FI-368: maxHeight so a long report scrolls inside the box instead of
+  // growing and pushing Send report down under the keyboard (the same
+  // failure as FI-367's rating pop-up). This sheet already has a
+  // KeyboardAvoidingView and a maxLength, so it was far less exposed.
+  details: { minHeight: 70, maxHeight: 120, borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 12, padding: 12, fontSize: 14, color: '#111827', textAlignVertical: 'top', marginTop: 4 },
   buttons: { flexDirection: 'row', gap: 10, marginTop: 8 },
   cancel: { flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: '#f3f4f6' },
   cancelText: { fontWeight: '700', color: '#374151' },

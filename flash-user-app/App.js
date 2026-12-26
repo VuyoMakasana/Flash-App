@@ -257,8 +257,22 @@ function AppNavigator() {
     if (!isAuthenticated || needsTerms) return;
     try {
       const data = await api.orders.getAll();
+      // FI-367. Two deliberate narrowings, both so the pop-up only ever opens
+      // for an order the SERVER will actually accept a rating for:
+      //
+      //   status === 'completed' only, not 'delivered' too. Rating.submitRating
+      //   refuses anything else ("You can only rate a delivery after it is
+      //   completed"), so a delivered-but-not-yet-completed order used to raise
+      //   a pop-up whose Submit could never succeed.
+      //
+      //   has_rating === false, not !has_rating. Until the backend fix this
+      //   list did not select has_rating at all, so the field arrived
+      //   undefined and "not undefined" was true for every completed order --
+      //   the pop-up came back on every launch and every foreground, forever.
+      //   Testing for an explicit false means an older server that still omits
+      //   the field is read as "don't know", and we don't nag.
       const found = (data.orders || []).find(
-        o => ['delivered', 'completed'].includes(o.status) && o.driver_id && !o.has_rating,
+        o => o.status === 'completed' && o.driver_id && o.has_rating === false,
       );
       setUnratedOrder(found || null);
     } catch (_e) {

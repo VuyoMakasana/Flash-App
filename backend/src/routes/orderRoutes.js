@@ -1,7 +1,8 @@
 const express = require("express");
 const router = express.Router();
 const { authenticate, requireRole, requireApprovedDriver } = require("../middleware/auth");
-const { validateId } = require("../middleware/validation");
+const { body } = require("express-validator");
+const { validate, validateId } = require("../middleware/validation");
 const { orderLimiter } = require("../middleware/rateLimiter");
 const OrderController = require("../controllers/orderController");
 const ReturnController = require("../controllers/returnController");
@@ -72,6 +73,18 @@ router.post(
   authenticate,
   requireRole("user"),
   validateId,
+  // FI-367: a TYPE check only, deliberately no length limit. Rating.submitRating
+  // already truncates with String(comment).slice(0, 1000), so a rejecting length
+  // validator would turn today's silent truncation into a 400 for app versions
+  // that have no maxLength on the field -- a regression for existing installs,
+  // which is the opposite of the point. The 500-char cap is the app's job.
+  // `values: 'null'` so an absent comment and an explicit null both pass.
+  validate([
+    body("comment")
+      .optional({ values: "null" })
+      .isString()
+      .withMessage("comment must be text"),
+  ]),
   OrderController.rateDriver,
 );
 
