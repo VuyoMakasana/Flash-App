@@ -102,3 +102,65 @@ describe('POST /api/drivers/location validation', () => {
     expect(JSON.stringify(res.body)).not.toContain('25.5858');
   });
 });
+
+// ─── FI-364: orderId, the field the item (b) validator left unguarded ───────
+//
+// Driver.updateLocation puts orderId straight into
+// `SELECT 1 FROM orders WHERE id=$1` against a uuid column, so a malformed
+// value raised pg 22P02 and answered 500. Same class as FI-355 one layer up.
+//
+// Both driver-app callers send `orderId: undefined`, which JSON.stringify
+// drops from the body entirely — so "absent" is the case that must keep
+// working, and these tests pin it first.
+
+describe('POST /api/drivers/location — orderId (FI-364)', () => {
+  const ORDER = '44444444-4444-4444-8444-444444444444';
+
+  test('a valid order id is accepted and passed through', async () => {
+    const res = await post({ lat: -33.9249, lng: 25.5858, orderId: ORDER });
+
+    expect(res.status).toBe(200);
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
+    // The orderId argument specifically: it must arrive intact, not be
+    // coerced or dropped by the new validator.
+    const [driverId, , , orderId] = mockUpdateLocation.mock.calls[0];
+    expect(driverId).toBe('driver-1');
+    expect(orderId).toBe(ORDER);
+  });
+
+  test('an absent orderId still works — this is what the apps actually send', async () => {
+    const res = await post({ lat: -33.9249, lng: 25.5858 });
+
+    expect(res.status).toBe(200);
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
+  });
+
+  test('an explicit null is treated as absent, not as a bad value', async () => {
+    const res = await post({ lat: -33.9249, lng: 25.5858, orderId: null });
+
+    expect(res.status).toBe(200);
+    expect(mockUpdateLocation).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['a non-uuid string', 'not-a-uuid'],
+    ['an empty string',   ''],
+    ['a number',          12345],
+    ['SQL-ish text',      "' OR 1=1 --"],
+    ['a uuid with a trailing character', `${ORDER}x`],
+  ])('refuses %s with a 400 instead of reaching the database', async (_label, orderId) => {
+    const res = await post({ lat: -33.9249, lng: 25.5858, orderId });
+
+    // 400, not the 500 a pg 22P02 used to produce.
+    expect(res.status).toBe(400);
+    expect(mockUpdateLocation).not.toHaveBeenCalled();
+  });
+
+  test('the 400 names orderId and echoes no coordinates', async () => {
+    const res = await post({ lat: -33.9249, lng: 25.5858, orderId: 'not-a-uuid' });
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain('orderId');
+    expect(JSON.stringify(res.body)).not.toContain('25.5858');
+  });
+});

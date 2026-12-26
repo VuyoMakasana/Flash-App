@@ -8,9 +8,45 @@ const Subscription = require("./Subscription");
 
 
 
+// FI-337: how long a driver's ping counter is kept after their last ping,
+// and how often the sweep below is allowed to run. A driver pinging every
+// ~10 s is never pruned mid-delivery; one who has stopped is dropped on the
+// next sweep. Losing a counter is harmless by design -- it only decides
+// which ping writes a driver_locations history row, so the worst case is
+// that the "every 5th ping" cycle restarts.
+const PING_COUNTER_TTL_MS   = 30 * 60 * 1000;
+const PING_COUNTER_SWEEP_MS = 10 * 60 * 1000;
+
 class Driver extends BaseModel {
   static tableName = "drivers";
+  // Map<driverId, { count, seenAt }>. Was an unbounded Map<driverId, count>
+  // that nothing ever removed from: one entry per driver who had pinged
+  // since the process started, kept for the life of the process (FI-337).
   static _pingCounters = new Map();
+  static _pingCountersSweptAt = 0;
+
+  // Drops counters for drivers we have not heard from in PING_COUNTER_TTL_MS.
+  // Called from updateLocation, so there is no new timer and no new call
+  // site; rate-limited to one pass per PING_COUNTER_SWEEP_MS so a busy fleet
+  // does not re-scan the map on every ping.
+  //
+  // Deliberately NOT keyed off a terminal order state (the audit's
+  // suggestion): the counter is per DRIVER, not per order, so an order
+  // ending says nothing about whether that driver is still delivering
+  // something else. Time since the last ping is the fact that actually
+  // matches what the map holds.
+  static _sweepPingCounters(now = Date.now()) {
+    if (now - this._pingCountersSweptAt < PING_COUNTER_SWEEP_MS) return 0;
+    this._pingCountersSweptAt = now;
+    let removed = 0;
+    for (const [driverId, entry] of this._pingCounters.entries()) {
+      if (now - entry.seenAt >= PING_COUNTER_TTL_MS) {
+        this._pingCounters.delete(driverId);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 
   static async findByEmail(email) {
     const result = await this.query("SELECT * FROM drivers WHERE email = $1", [
@@ -316,8 +352,10 @@ class Driver extends BaseModel {
       [lat, lng, driverId],
     );
 
-    const pingCount = (this._pingCounters.get(driverId) || 0) + 1;
-    this._pingCounters.set(driverId, pingCount);
+    const now       = Date.now();
+    const pingCount = (this._pingCounters.get(driverId)?.count || 0) + 1;
+    this._pingCounters.set(driverId, { count: pingCount, seenAt: now });
+    this._sweepPingCounters(now);
 
     if (pingCount % 5 === 0) {
       await this.query(
