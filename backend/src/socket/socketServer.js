@@ -27,10 +27,15 @@ const pool = require('../config/database');
 // ─────────────────────────────────────────────────────────────────────────────
 // In-memory rate limiter for Socket.IO events.
 // Express rate-limit doesn't cover socket events, so we maintain a simple
-// per-socket, per-event sliding window counter.
+// per-identity, per-event sliding window counter.
+//
+// FI-338: this was keyed on socket.id, which is regenerated on every
+// reconnect -- so anything that wanted past the limit only had to reconnect,
+// and the limit reset itself. Keyed on the authenticated identity instead,
+// which survives reconnects and is shared across a user's sockets.
 // ─────────────────────────────────────────────────────────────────────────────
 function createSocketRateLimiter(maxEvents, windowMs) {
-  // Map<socketId, { count, resetAt }>
+  // Map<rateLimitKey, { count, resetAt }>
   const counters = new Map();
 
   setInterval(() => {
@@ -40,12 +45,12 @@ function createSocketRateLimiter(maxEvents, windowMs) {
     }
   }, windowMs);
 
-  return function isAllowed(socketId) {
+  return function isAllowed(key) {
     const now   = Date.now();
-    const state = counters.get(socketId);
+    const state = counters.get(key);
 
     if (!state || now >= state.resetAt) {
-      counters.set(socketId, { count: 1, resetAt: now + windowMs });
+      counters.set(key, { count: 1, resetAt: now + windowMs });
       return true;
     }
 
@@ -53,6 +58,24 @@ function createSocketRateLimiter(maxEvents, windowMs) {
     state.count += 1;
     return true;
   };
+}
+
+// FI-338: the key every handler below limits on.
+//
+// NOTE: the audit recommended `socket.data.userId`. That property does not
+// exist in this codebase -- the auth middleware sets socket.userId and
+// socket.userRole directly (see below), and socket.data is never written.
+// Using it would have keyed every socket on `undefined:undefined`, i.e. ONE
+// shared bucket for every connected client on the instance -- strictly worse
+// than the socket.id it replaced. The same mistake as the audit's FI-329
+// recommendation; checked in the code rather than copied.
+//
+// Falls back to socket.id if identity is somehow missing. It cannot be, after
+// the auth middleware, but a limiter that throws would take the handler with
+// it, and a limiter keyed on `undefined` would pool unrelated clients.
+function rateLimitKey(socket) {
+  if (!socket.userId || !socket.userRole) return `sock:${socket.id}`;
+  return `${socket.userRole}:${socket.userId}`;
 }
 
 // driver_location_update: max 60 events per minute (≈1/second)
@@ -167,7 +190,7 @@ function setupSocket(io) {
 
     // ── USER: Track an order ────────────────────────────────────────────────
     socket.on('track_order', async ({ orderId }) => {
-      if (!generalRateAllowed(socket.id)) return;
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       if (
         socket.userRole === 'user' &&
         (await canAccessOrderRoomCached(socket, orderId))
@@ -178,6 +201,8 @@ function setupSocket(io) {
     });
 
     socket.on('stop_tracking', ({ orderId }) => {
+      // FI-338: these four had no limit at all.
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       socket.leave(`order:${orderId}`);
       socket.leave(`chat:${orderId}`);
     });
@@ -191,7 +216,7 @@ function setupSocket(io) {
     // but kept VALIDATED, which is the part that was missing.
     socket.on('driver_location_update', async ({ lat, lng, orderId }) => {
       if (socket.userRole !== 'driver')     return;
-      if (!locationRateAllowed(socket.id)) return;
+      if (!locationRateAllowed(rateLimitKey(socket))) return;
       // FI-331: relayed to the customer's map and the admin room with no
       // check at all before this.
       if (!isValidCoordinate(lat, lng)) return;
@@ -209,7 +234,7 @@ function setupSocket(io) {
     // ── DRIVER: Online / offline status ──────────────────────────────────
     socket.on('driver_status', ({ online }) => {
       if (socket.userRole !== 'driver')    return;
-      if (!generalRateAllowed(socket.id)) return;
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       io.to('admin').emit('driver_status_change', {
         driverId:  socket.userId,
         online,
@@ -221,6 +246,10 @@ function setupSocket(io) {
     // HIGH-10 FIX: Only approved drivers may join the pool.
     socket.on('join_driver_pool', async () => {
       if (socket.userRole !== 'driver') return;
+      // FI-338: the important half. This one runs a database query per
+      // event and had no limit, so it was the only unlimited handler that
+      // cost anything to serve.
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
 
       try {
         const { rows } = await pool.query(
@@ -241,12 +270,13 @@ function setupSocket(io) {
     });
 
     socket.on('leave_driver_pool', () => {
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       socket.leave('driver_pool');
     });
 
     // ── DRIVER: Join order chat room ──────────────────────────────────────
     socket.on('join_order_chat', async ({ orderId }) => {
-      if (!generalRateAllowed(socket.id)) return;
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       if (
         (socket.userRole === 'driver' || socket.userRole === 'user') &&
         (await canAccessOrderRoomCached(socket, orderId))
@@ -257,13 +287,14 @@ function setupSocket(io) {
     });
 
     socket.on('leave_order_chat', ({ orderId }) => {
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       socket.leave(`chat:${orderId}`);
     });
 
     // ── FLEET alert acknowledgement ───────────────────────────────────────
     socket.on('ack_fleet_alert', ({ alertId }) => {
       if (socket.userRole !== 'admin')     return;
-      if (!generalRateAllowed(socket.id)) return;
+      if (!generalRateAllowed(rateLimitKey(socket))) return;
       io.to('admin').emit('fleet_alert_acked', {
         alertId,
         ackedBy:   socket.userId,

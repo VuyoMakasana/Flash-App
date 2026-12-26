@@ -8,7 +8,7 @@ const {
 } = require("../middleware/auth");
 const { locationLimiter } = require("../middleware/rateLimiter");
 const { body } = require("express-validator");
-const { validate, validateId } = require("../middleware/validation");
+const { validate, validateId, UUID_RE } = require("../middleware/validation");
 const DriverController = require("../controllers/driverController");
 
 const upload = multer({
@@ -93,6 +93,23 @@ router.post(
     body("lng")
       .isFloat({ min: -180, max: 180 })
       .withMessage("lng must be a number between -180 and 180"),
+    // FI-364: orderId went straight into Driver.updateLocation's
+    // `SELECT 1 FROM orders WHERE id=$1` against a uuid column, so a
+    // malformed value raised pg 22P02 and answered 500. Same class as
+    // FI-355 one layer up, and the same UUID_RE rather than a second copy
+    // of the pattern.
+    //
+    // optional({ values: "null" }) means absent OR explicitly null is fine
+    // (verified in the installed express-validator 7.3.2: context.js maps
+    // 'null' to `value != null`). Both driver-app callers send
+    // `orderId: undefined`, which JSON.stringify drops from the body
+    // entirely, so no live client changes behaviour. An empty string is NOT
+    // treated as absent and is now refused -- which is correct: '' was one
+    // of the values that reached the uuid query.
+    body("orderId")
+      .optional({ values: "null" })
+      .matches(UUID_RE)
+      .withMessage("orderId must be a valid order id"),
   ]),
   DriverController.updateLocation,
 );
