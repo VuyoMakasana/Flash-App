@@ -418,3 +418,142 @@ describe('periodic token re-verification', () => {
     jest.useRealTimers();
   });
 });
+
+// ─── FI-329 / FI-335: server-side room eviction + access-cache invalidation ──
+//
+// These drive the two helpers the order state machine calls after a commit,
+// plus the backwards-compatibility of the module's export shape (it used to be
+// a bare function; it is now that same function with two properties on it).
+
+describe('evictDriverFromOrderRooms', () => {
+  function ioWithIn() {
+    const socketsLeave = jest.fn();
+    const io = { in: jest.fn(() => ({ socketsLeave })) };
+    return { io, socketsLeave };
+  }
+
+  test('removes the driver from the order room and the chat room, and nothing else', () => {
+    const { io, socketsLeave } = ioWithIn();
+
+    const result = setupSocket.evictDriverFromOrderRooms(io, 'order-9', 'driver-A');
+
+    expect(result).toBe(true);
+    // Targets the driver's own room, so the customer's membership of
+    // order:order-9 is untouched. This is also what makes it correct behind
+    // the Redis adapter (socketsLeave is an adapter operation).
+    expect(io.in).toHaveBeenCalledWith('driver:driver-A');
+    expect(io.in).toHaveBeenCalledTimes(1);
+    expect(socketsLeave).toHaveBeenCalledWith(['order:order-9', 'chat:order-9']);
+  });
+
+  test('does nothing when there is no io, no order or no driver', () => {
+    const { io, socketsLeave } = ioWithIn();
+
+    expect(setupSocket.evictDriverFromOrderRooms(null, 'order-9', 'driver-A')).toBe(false);
+    expect(setupSocket.evictDriverFromOrderRooms(io, null, 'driver-A')).toBe(false);
+    // The requeue path passes driverId = null when the order had no driver.
+    expect(setupSocket.evictDriverFromOrderRooms(io, 'order-9', null)).toBe(false);
+
+    expect(io.in).not.toHaveBeenCalled();
+    expect(socketsLeave).not.toHaveBeenCalled();
+  });
+
+  test('never throws when the adapter call fails', () => {
+    const io = { in: jest.fn(() => ({ socketsLeave: () => { throw new Error('adapter down'); } })) };
+
+    // Called after a COMMIT - a throw here would surface as a failed
+    // transition for an order that has already changed hands.
+    expect(() => setupSocket.evictDriverFromOrderRooms(io, 'order-9', 'driver-A')).not.toThrow();
+    expect(setupSocket.evictDriverFromOrderRooms(io, 'order-9', 'driver-A')).toBe(false);
+  });
+});
+
+describe('invalidateOrderAccess', () => {
+  const cache = setupSocket._orderAccessCache;
+
+  beforeEach(() => cache.clear());
+
+  test('removes every cached answer for that order and leaves other orders alone', () => {
+    const future = Date.now() + 30_000;
+    cache.set('sock-a:order-9', { allowed: true,  expiresAt: future });
+    cache.set('sock-b:order-9', { allowed: true,  expiresAt: future });
+    cache.set('sock-a:order-7', { allowed: true,  expiresAt: future });
+
+    const removed = setupSocket.invalidateOrderAccess('order-9');
+
+    expect(removed).toBe(2);
+    expect(cache.has('sock-a:order-9')).toBe(false);
+    expect(cache.has('sock-b:order-9')).toBe(false);
+    expect(cache.has('sock-a:order-7')).toBe(true);
+  });
+
+  test('matches on the whole order id, not a prefix of a longer one', () => {
+    const future = Date.now() + 30_000;
+    cache.set('sock-a:order-9',  { allowed: true, expiresAt: future });
+    cache.set('sock-a:order-99', { allowed: true, expiresAt: future });
+
+    expect(setupSocket.invalidateOrderAccess('order-9')).toBe(1);
+    expect(cache.has('sock-a:order-99')).toBe(true);
+  });
+
+  test('does nothing for a falsy order id', () => {
+    cache.set('sock-a:order-9', { allowed: true, expiresAt: Date.now() + 30_000 });
+
+    expect(setupSocket.invalidateOrderAccess(null)).toBe(0);
+    expect(setupSocket.invalidateOrderAccess(undefined)).toBe(0);
+    expect(cache.size).toBe(1);
+  });
+
+  test('can only delete entries - it never writes an allowed: false', () => {
+    // The property that makes this safe for a customer's trusted driver: the
+    // helper cannot manufacture a negative answer, so it cannot lock anybody
+    // out of an order they genuinely hold.
+    setupSocket.invalidateOrderAccess('order-never-seen');
+    expect(setupSocket._orderAccessCache.size).toBe(0);
+  });
+});
+
+describe('the access cache after invalidation (the behaviour the helpers exist for)', () => {
+  const EVICT_ORDER_ID = '22222222-2222-4222-8222-222222222222';
+
+  test('a driver who held the order is refused on the next check instead of riding a stale allow', async () => {
+    setupSocket._orderAccessCache.clear();
+    jwt.verify.mockReturnValue({ id: 'driver-A', role: 'driver' });
+    pool.query.mockResolvedValue({ rows: [] }); // auth middleware: jti not revoked
+
+    const io = createMockIo();
+    setupSocket(io);
+    const socket = createMockSocket();
+    await io._connect(socket);
+
+    // 1st check: the order is still theirs -> cached allow.
+    pool.query.mockResolvedValue({ rows: [{ user_id: 'u1', driver_id: 'driver-A' }] });
+    await socket._handlers.join_order_chat({ orderId: EVICT_ORDER_ID });
+    expect(socket.join).toHaveBeenCalledWith(`chat:${EVICT_ORDER_ID}`);
+
+    // The order is requeued: driver_id is now NULL in the database.
+    pool.query.mockResolvedValue({ rows: [{ user_id: 'u1', driver_id: null }] });
+
+    // Without invalidation the 30 s cached allow would still let them in --
+    // this is FI-335 exactly, pinned here so the fix cannot regress silently.
+    socket.join.mockClear();
+    await socket._handlers.join_order_chat({ orderId: EVICT_ORDER_ID });
+    expect(socket.join).toHaveBeenCalledWith(`chat:${EVICT_ORDER_ID}`); // stale allow
+
+    // With it, the next check re-reads and refuses.
+    setupSocket.invalidateOrderAccess(EVICT_ORDER_ID);
+    socket.join.mockClear();
+    await socket._handlers.join_order_chat({ orderId: EVICT_ORDER_ID });
+    expect(socket.join).not.toHaveBeenCalled();
+  });
+});
+
+describe('module export shape (backwards compatibility)', () => {
+  test('is still directly callable as setupSocket(io)', () => {
+    expect(typeof setupSocket).toBe('function');
+    const io = createMockIo();
+    expect(() => setupSocket(io)).not.toThrow();
+    // The auth middleware and the connection handler were still registered.
+    expect(io._middlewares.length).toBeGreaterThan(0);
+  });
+});

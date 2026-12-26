@@ -103,7 +103,7 @@ async function canAccessOrderRoomCached(socket, orderId) {
   return allowed;
 }
 
-module.exports = function setupSocket(io) {
+function setupSocket(io) {
   const jwtSecret = getRequired('JWT_SECRET', 'socket');
 
   // ── AUTH MIDDLEWARE ────────────────────────────────────────────────────────
@@ -271,4 +271,81 @@ module.exports = function setupSocket(io) {
       });
     });
   });
-};
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FI-329 / FI-335: taking an order away from a driver has to take the order's
+// ROOMS away from them too.
+//
+// Before this, the only four leave calls in the backend were all
+// client-initiated (stop_tracking, leave_order_chat, leave_driver_pool), so
+// the server never removed anybody from anything. When the reassign cron or a
+// driver's own cancellation moved an order on, the previous driver's socket
+// stayed in order:<id> and chat:<id> and kept receiving the new driver's live
+// position, the customer's chat messages and the order's status events until
+// their app happened to close. They could not send -- ownership is re-checked
+// on the write paths -- only read. The customer had no way to know.
+//
+// Both helpers are exported on setupSocket rather than changing the module's
+// export shape, so `require('./socket/socketServer')(io)` keeps working
+// exactly as before.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Removes ONE driver from one order's rooms, leaving the customer's own
+// membership alone.
+//
+// Targets the driver's personal room rather than filtering sockets, which is
+// what makes this correct behind the Redis adapter: socketsLeave() is an
+// adapter operation, so it reaches every instance, and nothing about the
+// socket has to be serialised. (fetchSockets() would return RemoteSocket
+// objects exposing only `.data`, and this codebase sets socket.userId /
+// socket.userRole directly, never socket.data -- so a `.data`-based filter
+// would silently match nobody.) Every socket joins `${role}:${id}` on
+// connection, so `driver:<id>` is exactly this driver's sockets.
+//
+// Never throws and never logs: it is called from the state machine after a
+// commit, where a failure must not break the transition, and an order id or
+// driver id in a log line would be exactly the kind of identifier that does
+// not belong there.
+function evictDriverFromOrderRooms(io, orderId, driverId) {
+  if (!io || !orderId || !driverId) return false;
+  try {
+    io.in(`driver:${driverId}`).socketsLeave([`order:${orderId}`, `chat:${orderId}`]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+// Drops every cached "may this socket touch this order" answer for one order,
+// so the next check re-reads the database. Needed with the eviction above:
+// ORDER_ACCESS_CACHE_TTL_MS is 30 seconds, so without this a stale
+// `allowed: true` would still let the previous driver through the gate on
+// driver_location_update for up to half a minute after losing the order.
+//
+// This can only ever DELETE entries. It cannot produce a negative answer, so
+// it can never lock a driver out of an order they do hold -- including a
+// customer's trusted driver, whose stale `allowed: false` from an early join
+// attempt this actually clears the moment they are assigned.
+//
+// The key is `${socketId}:${orderId}`, so this scans for the suffix. The map
+// is bounded by live sockets times orders, not by table size.
+function invalidateOrderAccess(orderId) {
+  if (!orderId) return 0;
+  const suffix = `:${orderId}`;
+  let removed = 0;
+  for (const key of orderAccessCache.keys()) {
+    if (key.endsWith(suffix)) {
+      orderAccessCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+module.exports = setupSocket;
+module.exports.evictDriverFromOrderRooms = evictDriverFromOrderRooms;
+module.exports.invalidateOrderAccess = invalidateOrderAccess;
+// Exported for tests only -- the cache is module state with a 30 s TTL, so a
+// test that does not clear it between cases is testing the previous case.
+module.exports._orderAccessCache = orderAccessCache;

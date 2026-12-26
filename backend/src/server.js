@@ -520,7 +520,7 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           AND o.driver_id IS NOT NULL
       `);
 
-      const { requeueOrderForDriverSearch, offerRequeuedOrder } = require('./services/orderStateMachineService');
+      const { requeueOrderForDriverSearch, offerRequeuedOrder, releaseOrderRooms } = require('./services/orderStateMachineService');
       const DriverWallet = require('./models/DriverWallet');
       const ioInstance = _io;
 
@@ -565,6 +565,13 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
           } finally {
             client.release();
           }
+
+          // FI-329 / FI-335 — the order is no longer this driver's, so they
+          // leave its rooms and the socket layer's order-access cache entry
+          // for this order is dropped. requeueOrderForDriverSearch ran on our
+          // own client, so this side effect is ours, and it fires only after
+          // the COMMIT above.
+          releaseOrderRooms(ioInstance, order.id, requeued?.previous_driver_id || order.driver_id);
 
           // Penalise the driver — increment cancel count
           await pool.query(

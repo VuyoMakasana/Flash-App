@@ -16,6 +16,7 @@ const {
   normalizeState,
   requeueOrderForDriverSearch,
   emitOrderUpdate,
+  releaseOrderRooms,
   updateOrderStatus,
   notifyOrderStatusChange,
   offerRequeuedOrder,
@@ -417,6 +418,12 @@ class DriverController {
 
       // Side effects only fire after the transaction above has committed.
       emitOrderUpdate(io, orderId, requeuedOrder.user_id, requeuedOrder.status);
+
+      // FI-329 / FI-335 — the order has been taken away from this driver, so
+      // they leave its rooms and the socket layer's order-access cache entry
+      // for this order is dropped. requeueOrderForDriverSearch ran on our own
+      // client, so this side effect is ours to fire, after COMMIT.
+      releaseOrderRooms(io, orderId, requeuedOrder.previous_driver_id);
 
       // Socket to open dashboards, auto-match, and a push to backgrounded
       // drivers when auto-match didn't take it (G-C finding #6a).

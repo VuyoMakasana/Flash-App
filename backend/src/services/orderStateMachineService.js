@@ -94,6 +94,34 @@ function logTransition(orderId, fromState, toState, actorRole, actorId) {
   );
 }
 
+// The states after which a driver no longer belongs in an order's rooms.
+// 'delivered' is deliberately absent: delivered -> completed still carries the
+// return-review window, and customer and driver may still need the chat.
+const TERMINAL_ROOM_STATES = ['completed', 'cancelled'];
+
+// FI-329 / FI-335: taking an order away from a driver also takes the order's
+// rooms away from them, and clears the 30 s access cache so a stale
+// `allowed: true` cannot let them back through the gate. Required lazily
+// inside the helper so this module can still be required by anything that
+// does not want the socket layer loaded (the socket module opens no
+// connections itself, but the lazy require keeps the dependency one-way and
+// matches how notificationService is pulled in below).
+//
+// ALWAYS called AFTER COMMIT, never inside the transaction: if a transaction
+// rolled back after an eviction we would have removed a driver from rooms
+// they still own, and nothing would put them back.
+function releaseOrderRooms(io, orderId, driverId) {
+  try {
+    const sockets = require('../socket/socketServer');
+    if (driverId) sockets.evictDriverFromOrderRooms(io, orderId, driverId);
+    sockets.invalidateOrderAccess(orderId);
+  } catch (_err) {
+    // A failure here must never break a transition that has already
+    // committed. Nothing is logged: an order id or driver id does not belong
+    // in a log line.
+  }
+}
+
 // Socket.IO side-effect shared by updateOrderStatus and requeueOrderForDriverSearch.
 // Split out so callers that join an existing transaction (externalClient) can
 // defer this until after their own COMMIT succeeds, instead of it firing
@@ -348,6 +376,13 @@ async function updateOrderStatus(orderId, nextState, context = {}) {
     // succeeds (see emitOrderUpdate / notifyOrderStatusChange above).
     if (!externalClient) {
       emitOrderUpdate(io, orderId, updatedOrder.user_id, updatedOrder.status);
+      // FI-329 — the order is over, so the driver has no further business in
+      // its rooms. 'completed' and 'cancelled' only; deliberately NOT
+      // 'delivered', because delivered -> completed still carries the return
+      // window and the customer and driver may still need the chat.
+      if (TERMINAL_ROOM_STATES.includes(targetState)) {
+        releaseOrderRooms(io, orderId, updatedOrder.driver_id);
+      }
       await notifyOrderStatusChange(updatedOrder, targetState);
       if (targetState === 'completed') {
         await notifyReturnAwaitingReview(updatedOrder);
@@ -480,6 +515,15 @@ async function assignDriver(orderId, driverId, context = {}) {
 
     await client.query('COMMIT');
 
+    // FI-335: no eviction here -- this path throws above unless driver_id was
+    // NULL, so there is nobody in the rooms to remove. The invalidation
+    // matters for the opposite reason: a driver who opened the chat slightly
+    // too early cached an `allowed: false`, and that stale answer survived
+    // for up to 30 s AFTER they were assigned. Clearing it here fixes that,
+    // which matters most for a customer's trusted driver accepting inside
+    // their exclusivity window.
+    releaseOrderRooms(context.io, orderId, null);
+
     if (context.io) {
       context.io.to(`driver:${driverId}`).emit('new_order_available', {
         orderId,
@@ -553,12 +597,18 @@ async function requeueOrderForDriverSearch(orderId, context = {}, externalClient
       await client.query('COMMIT');
     }
 
-    const updatedOrder = updatedResult.rows[0];
+    // FI-329: `driver_id` is NULL on the returned row, so the id of the
+    // driver who just lost the order would otherwise be unrecoverable to
+    // callers -- and they are the ones who have to evict after their own
+    // COMMIT. Additive: every existing destructure is unaffected.
+    const updatedOrder = { ...updatedResult.rows[0], previous_driver_id: order.driver_id };
 
     // Same rule as updateOrderStatus: when joining a caller's transaction,
-    // the caller emits after its own COMMIT succeeds, not us.
+    // the caller emits after its own COMMIT succeeds, not us. FI-329's
+    // eviction follows exactly the same rule, for the same reason.
     if (!externalClient) {
       emitOrderUpdate(io, orderId, updatedOrder.user_id, updatedOrder.status);
+      releaseOrderRooms(io, orderId, order.driver_id);
     }
 
     return updatedOrder;
@@ -635,6 +685,13 @@ async function rejectPendingAcceptance(orderId, context = {}) {
   }
 
   emitOrderUpdate(io, orderId, cancelledOrder.user_id, cancelledOrder.status);
+  // FI-329 — updateOrderStatus ran on this function's own client, so its
+  // terminal-state release was skipped (side effects belong to the caller).
+  // order.driver_id is always NULL here: a pending_store_acceptance order can
+  // only be reached from paid or scheduled_for_morning, never through
+  // driver_assigned (see the comment on this function). The call is kept
+  // anyway so that this path cannot silently drift from the rule.
+  releaseOrderRooms(io, orderId, order.driver_id);
   await notifyOrderStatusChange(cancelledOrder, 'cancelled');
 
   // Same isCardPaid gate as orderController.cancelOrder's own refund call --
@@ -1391,6 +1448,10 @@ module.exports = {
   markReadyForPickup,
   offerRequeuedOrder,
   emitOrderUpdate,
+  // FI-329: exported for the two callers that pass their own externalClient to
+  // requeueOrderForDriverSearch and therefore own its side effects --
+  // driverController.cancelOrder and the reassign cron in server.js.
+  releaseOrderRooms,
   notifyOrderStatusChange,
   // FI-292: confirmCashReceived joins updateOrderStatus's transaction
   // (externalClient), so it fires this side effect itself after COMMIT.
