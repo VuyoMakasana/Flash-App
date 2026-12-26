@@ -588,6 +588,15 @@ class Order extends BaseModel {
              d.vehicle_type as driver_vehicle, d.profile_photo_url as driver_photo,
              d.rating as driver_rating, d.total_deliveries as driver_total_deliveries,
              d.current_lat as driver_lat, d.current_lng as driver_lng,
+             -- FI-367: the SAME expression as getByIdWithDetails (Order.js's
+             -- getByIdWithDetails, has_rating). Without it this list answered
+             -- with the field absent, so App.js's "not o.has_rating" test read
+             -- "not undefined" -> true and EVERY completed order looked unrated:
+             -- the post-delivery rating pop-up came back on every launch and
+             -- every foreground, forever, even for an order rated weeks ago.
+             -- driver_ratings.order_id carries a unique index, so this is one
+             -- indexed existence check per row.
+             EXISTS(SELECT 1 FROM driver_ratings dr WHERE dr.order_id = o.id) as has_rating,
              EXISTS(SELECT 1 FROM return_requests rr WHERE rr.order_id = o.id) as return_requested,
              -- FI-187: same two fields as getByIdWithDetails (the Orders list
              -- opens the order screen with this row, without a fetch).
