@@ -4,6 +4,18 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-26 — chat keeps working with the socket down, and the stale-location banner stops lying (`fix/tracking-c-chat-poller`)
+
+Item (c) of seven. Customer app only; #166 (item a) merged first.
+
+- **FI-332: chat had no fallback.** `TrackingScreen` polls every 30 s while its socket is down; `ChatScreen` had nothing — so with a wedged socket the customer saw no new messages at all, while still being able to *send* over HTTP, which made it look like the driver was ignoring them. Fixed by mirroring Tracking's proven pattern: one poller on `disconnect`/`connect_error`, stopped on `connect` and on unmount, the same 30 s constant, with `pollOnce` being the existing history read so `mergeMessages()`'s de-dupe already covers it. `poller` lives in the effect body, not inside `init()`, so the cleanup clears it however far `init()` got — FI-023's leak class cannot recur.
+- **FI-359: the banner told the customer something untrue.** It ended "Flash support has been notified", shown after 5 minutes of silence. Checked in the code first, as asked: the admin alert comes from `flag-driver-connection-lost`, which fires only after `DRIVER_SILENT_MINUTES = 25` and runs **every 10 minutes** — so 25-35 minutes, not 5. And it selects `o.status IN ('picked_up', 'in_transit')` only, while the banner shows in all four active statuses, so before pickup the sentence was false outright rather than merely early. The promise is now made only where it is kept.
+- **FI-360, found while fixing FI-359 and recorded, not fixed.** Nobody is alerted about a silent driver in `driver_assigned`/`driver_arrived_store`. Extending the cron's status filter is a founder decision: it would alert on every driver whose phone sleeps between accepting and arriving, so the statuses and the threshold want deciding together.
+- **Tests.** 12 new, all passing: 4 on the chat poller (one poller from five failed attempts, stops on reconnect, stops on unmount, a poll overlapping a live message neither duplicates nor drops it) and 8 pinning the banner wording across all four statuses. Customer app suite 47 suites / 421 tests, all passed.
+- **Ship:** a **customer OTA, runtime 1.1.0**. No backend deploy, no driver OTA. The founder publishes it.
+
+---
+
 ## 2026-12-26 — the driver app posts the newest location fix (`fix/tracking-a-newest-fix`)
 
 Item (a) of seven from the 22 Dec tracking & chat audit. FI-330, the most likely cause of "the map says he's somewhere he isn't".
