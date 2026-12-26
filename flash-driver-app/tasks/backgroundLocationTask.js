@@ -62,6 +62,42 @@ const { url: BASE_URL } = resolveApiAddress({
 const TOKEN_KEY        = 'FLASH_DRIVER_TOKEN';
 const ACTIVE_ORDER_KEY = 'FLASH_DRIVER_ACTIVE_ORDER_ID';
 
+// FI-330: the OS does not always deliver one fix at a time. When the phone
+// has been asleep, or Android has been batching to save battery, several
+// queued fixes arrive together in `data.locations`, and the array's order is
+// not part of expo-location's contract. This file used to take index 0, so a
+// batch could post a position the driver had already left — the customer's
+// map would show the driver going backwards, or sitting somewhere they left
+// minutes ago, while looking exactly as "live" as a fresh fix.
+//
+// Pick the newest fix by its own timestamp. A fix without a usable timestamp
+// never beats one that has it; if none of them do, the last element wins,
+// because expo-location appends newer fixes in practice — a guess only in
+// the case where there is nothing better to go on.
+export function newestLocation(locations) {
+  if (!Array.isArray(locations) || locations.length === 0) return null;
+
+  let newest = null;
+  for (const loc of locations) {
+    if (!loc || !loc.coords) continue;
+    if (!newest) { newest = loc; continue; }
+
+    const t    = Number(loc.timestamp);
+    const best = Number(newest.timestamp);
+    const tOk    = Number.isFinite(t);
+    const bestOk = Number.isFinite(best);
+
+    // A timestamped fix always beats an untimestamped one. Two timestamped
+    // fixes compare by time. Two untimestamped ones fall back to "later in
+    // the array wins", which is what taking the last element would do.
+    if (tOk && !bestOk)            newest = loc;
+    else if (tOk && bestOk && t > best) newest = loc;
+    else if (!tOk && !bestOk)      newest = loc;
+  }
+
+  return newest;
+}
+
 // ─── TASK DEFINITION ─────────────────────────────────────────────────────────
 //
 // TaskManager.defineTask MUST be called at module-level (not inside a
@@ -84,7 +120,11 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
   if (!data?.locations?.length) return;
 
-  const { latitude: lat, longitude: lng } = data.locations[0].coords;
+  // FI-330: the newest fix in the batch, not the first one in the array.
+  const newest = newestLocation(data.locations);
+  if (!newest) return;
+
+  const { latitude: lat, longitude: lng } = newest.coords;
 
   try {
     // The auth token lives in SecureStore (services/api.js's saveTokens),
