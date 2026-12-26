@@ -18,8 +18,11 @@
  *     database, which is the authority.
  *
  * These tests drive the REAL state machine (socket layer mocked) and cover
- * the four behaviours that were asked for by number, plus a characterisation
- * of what a requeue does to the window today.
+ * the four behaviours that were asked for by number, plus what a requeue does
+ * to the window. Describe 2 was a CHARACTERISATION of the FI-362 bug (the
+ * preference survived a requeue and kept pointing at the driver who had just
+ * given the order back); the founder decided to clear it, so that describe is
+ * now inverted and asserts the fix instead.
  */
 
 jest.mock('../../src/config/database');
@@ -126,30 +129,78 @@ describe('1 — a trusted driver can still accept an order reserved for them', (
   });
 });
 
-// ─── 2. What a requeue does to the window (characterisation, not a change) ──
+// ─── 2. A requeue clears the preference (FI-362, founder decision) ──────
 
-describe('2 — a requeue from a trusted driver: today\'s behaviour, unchanged', () => {
-  test('leaves preferred_driver_id and preferred_driver_expires_at exactly as they were', async () => {
-    const expiresAt = inWindow();
-    const assigned = {
-      id: ORDER, status: 'driver_assigned', driver_id: TRUSTED, user_id: 'u1',
-      preferred_driver_id: TRUSTED, preferred_driver_expires_at: expiresAt,
-    };
-    const client = makeClient(assigned, {
-      applyUpdate: (row) => ({ ...row, driver_id: null, status: 'waiting_for_driver' }),
-    });
+describe('2 — a requeue from a trusted driver clears the preference', () => {
+  // This describe used to pin the OPPOSITE: that the UPDATE never mentioned
+  // preferred_driver at all, and that both columns survived the requeue. That
+  // was the characterisation of FI-362, recorded while (d) was built and
+  // deliberately not fixed then. The founder decided on 2026-12-26 to clear
+  // the preference, so these assertions are inverted rather than deleted --
+  // the behaviour they describe is the thing that changed.
+
+  /** The fake has to model what Postgres really returns after the new UPDATE. */
+  const requeueUpdate = (row) => ({
+    ...row,
+    driver_id: null,
+    status: 'waiting_for_driver',
+    preferred_driver_id: null,
+    preferred_driver_expires_at: null,
+  });
+
+  const assignedToTrusted = (expiresAt) => ({
+    id: ORDER, status: 'driver_assigned', driver_id: TRUSTED, user_id: 'u1',
+    preferred_driver_id: TRUSTED, preferred_driver_expires_at: expiresAt,
+  });
+
+  test('the UPDATE sets both preference columns to NULL', async () => {
+    const client = makeClient(assignedToTrusted(inWindow()), { applyUpdate: requeueUpdate });
     pool.connect.mockResolvedValue(client);
+
+    await requeueOrderForDriverSearch(ORDER, { io });
+
+    const update = client.calls.find(([sql]) => /UPDATE orders/i.test(sql))[0];
+    expect(update).toMatch(/preferred_driver_id\s*=\s*NULL/i);
+    expect(update).toMatch(/preferred_driver_expires_at\s*=\s*NULL/i);
+  });
+
+  test('the returned row carries nulls, so the offer goes to every driver', async () => {
+    // offerRequeuedOrder reads these two fields straight off the returned row
+    // and hands them to notifyDriversNewOrder, which takes its broadcast
+    // branch when they are null. Before FI-362 the push went back to the
+    // driver who had just cancelled, and to nobody else, while the
+    // driver_pool socket broadcast went to everyone -- two audiences at once.
+    pool.connect.mockResolvedValue(makeClient(assignedToTrusted(inWindow()), { applyUpdate: requeueUpdate }));
 
     const result = await requeueOrderForDriverSearch(ORDER, { io });
 
-    // The UPDATE touches driver_id, status, delivery_payment_status and
-    // updated_at only -- recorded as FI-362, NOT changed here.
-    const update = client.calls.find(([sql]) => /UPDATE orders/i.test(sql))[0];
-    expect(update).not.toMatch(/preferred_driver/);
-    expect(result.preferred_driver_id).toBe(TRUSTED);
-    expect(result.preferred_driver_expires_at).toBe(expiresAt);
-    // And the driver who cancelled does leave the rooms.
+    expect(result.preferred_driver_id).toBeNull();
+    expect(result.preferred_driver_expires_at).toBeNull();
+  });
+
+  test('the driver who gave the order back still leaves its rooms', async () => {
+    // (d)'s behaviour, unchanged by FI-362.
+    pool.connect.mockResolvedValue(makeClient(assignedToTrusted(inWindow()), { applyUpdate: requeueUpdate }));
+
+    const result = await requeueOrderForDriverSearch(ORDER, { io });
+
     expect(sockets.evictDriverFromOrderRooms).toHaveBeenCalledWith(io, ORDER, TRUSTED);
+    expect(result.previous_driver_id).toBe(TRUSTED);
+  });
+
+  test('an order that never had a preference requeues exactly as before', async () => {
+    const plain = {
+      id: ORDER, status: 'driver_assigned', driver_id: OTHER, user_id: 'u1',
+      preferred_driver_id: null, preferred_driver_expires_at: null,
+    };
+    pool.connect.mockResolvedValue(makeClient(plain, { applyUpdate: requeueUpdate }));
+
+    const result = await requeueOrderForDriverSearch(ORDER, { io });
+
+    expect(result.status).toBe('waiting_for_driver');
+    expect(result.driver_id).toBeNull();
+    expect(result.preferred_driver_id).toBeNull();
+    expect(sockets.evictDriverFromOrderRooms).toHaveBeenCalledWith(io, ORDER, OTHER);
   });
 });
 
@@ -163,7 +214,11 @@ describe('3 — an evicted trusted driver can accept the same order again later'
       preferred_driver_id: TRUSTED, preferred_driver_expires_at: inWindow(),
     };
     pool.connect.mockResolvedValue(makeClient(assigned, {
-      applyUpdate: (row) => ({ ...row, driver_id: null, status: 'waiting_for_driver' }),
+      // FI-362: the real UPDATE now clears the preference as well.
+      applyUpdate: (row) => ({
+        ...row, driver_id: null, status: 'waiting_for_driver',
+        preferred_driver_id: null, preferred_driver_expires_at: null,
+      }),
     }));
     await requeueOrderForDriverSearch(ORDER, { io });
     expect(sockets.evictDriverFromOrderRooms).toHaveBeenCalledWith(io, ORDER, TRUSTED);

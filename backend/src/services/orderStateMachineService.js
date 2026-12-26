@@ -582,11 +582,22 @@ async function requeueOrderForDriverSearch(orderId, context = {}, externalClient
 
     logTransition(orderId, currentState, 'waiting_for_driver', actorRole, actorId);
 
+    // FI-362 (founder decision, 2026-12-26): clear the trusted-driver
+    // preference as well, so a re-queued order goes to ANY driver. Leaving it
+    // set pointed the preferred-driver-only offer push back at the driver who
+    // had just given the order back -- and at nobody else -- while
+    // offerRequeuedOrder's `driver_pool` broadcast went to everyone, so the
+    // order was offered to two different audiences at once. Clearing it makes
+    // both paths agree, and (with FI-361) lets auto-match consider the order.
+    // Both columns are already nullable; this is a value change, not a schema
+    // change, so there is no migration.
     const updatedResult = await client.query(
       `UPDATE orders
        SET driver_id = NULL,
            status = 'waiting_for_driver',
            delivery_payment_status = 'pending_driver',
+           preferred_driver_id = NULL,
+           preferred_driver_expires_at = NULL,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
