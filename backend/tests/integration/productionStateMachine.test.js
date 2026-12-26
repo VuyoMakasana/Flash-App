@@ -64,6 +64,10 @@ jest.mock("../../src/services/orderStateMachineService", () => ({
   assignDriver: jest.fn(),
   normalizeState: jest.fn((s) => s),
   emitOrderUpdate: jest.fn(),
+  // FI-329: cancelOrder and confirmCashReceived release the order's rooms
+  // after their own COMMIT. Omitting it here made the destructured import
+  // undefined and the cancel answer a 400.
+  releaseOrderRooms: jest.fn(),
   notifyOrderStatusChange: jest.fn(async () => {}),
   notifyReturnAwaitingReview: jest.fn(async () => {}),
 }));

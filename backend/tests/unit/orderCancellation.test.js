@@ -27,7 +27,7 @@ jest.mock('../../src/services/refundService');
 jest.mock('../../src/services/notificationService');
 
 const db = require('../../src/config/database');
-const { updateOrderStatus, normalizeState, emitOrderUpdate, notifyOrderStatusChange } = require('../../src/services/orderStateMachineService');
+const { updateOrderStatus, normalizeState, emitOrderUpdate, notifyOrderStatusChange, releaseOrderRooms } = require('../../src/services/orderStateMachineService');
 const DriverWallet = require('../../src/models/DriverWallet');
 const RefundService = require('../../src/services/refundService');
 const { notifyDriverOrderCancelled } = require('../../src/services/notificationService');
@@ -265,5 +265,67 @@ describe('OrderController.cancelOrder: the assigned driver is told', () => {
 
     expect(emitted.filter((e) => e.event === 'order_cancelled')).toHaveLength(0);
     expect(notifyDriverOrderCancelled).not.toHaveBeenCalled();
+  });
+});
+
+// ─── FI-329: the cancelled order's rooms are released ───────────────────────
+//
+// Found in the founder's review of PR #169. cancelOrder passes its own
+// externalClient to updateOrderStatus, so updateOrderStatus's terminal-state
+// release does NOT run — it belongs to this caller, exactly like the
+// emitOrderUpdate above it. Without it, a customer cancelling pre-pickup left
+// the assigned driver sitting in order:<id> and chat:<id> for a cancelled
+// order: FI-329's exact case.
+
+describe('OrderController.cancelOrder — FI-329 room release', () => {
+  function cancelWith(row, { failUpdate = false } = {}) {
+    db.connect = jest.fn().mockResolvedValue(makeClient({ lockedRows: [row] }));
+    if (failUpdate) {
+      updateOrderStatus.mockRejectedValue(new Error('injected failure before COMMIT'));
+    } else {
+      updateOrderStatus.mockResolvedValue({ id: 'order-1', user_id: 'user-1', status: 'cancelled' });
+    }
+    RefundService.refundOrderPayment.mockResolvedValue({ status: 'processing', refund_reference: 'ref-ev' });
+    const io = { to: jest.fn(() => ({ emit: jest.fn() })), in: jest.fn(() => ({ socketsLeave: jest.fn() })) };
+    return { io, req: mockReq({ app: { get: () => io } }) };
+  }
+
+  const ASSIGNED = {
+    id: 'order-1', status: 'driver_assigned', payment_method: 'card', payment_status: 'paid',
+    subtotal: '100.00', delivery_fee: '30.00', driver_id: 'driver-1',
+    delivery_payment_status: 'assigned', driver_paid: false, driver_payout: '25.00',
+  };
+
+  test('with a driver assigned: that driver is released from the order\'s rooms', async () => {
+    const { io, req } = cancelWith(ASSIGNED);
+
+    await OrderController.cancelOrder(req, mockRes());
+
+    expect(releaseOrderRooms).toHaveBeenCalledTimes(1);
+    expect(releaseOrderRooms).toHaveBeenCalledWith(io, 'order-1', 'driver-1');
+  });
+
+  test('with no driver: still called, so the access cache for the order is invalidated', async () => {
+    // releaseOrderRooms skips the eviction on a null driverId and invalidates
+    // only — proved in tests/unit/orderRoomEviction.test.js. Calling it
+    // unconditionally is what keeps this path from drifting from the rule.
+    const { io, req } = cancelWith({
+      id: 'order-1', status: 'preparing', payment_method: 'card', payment_status: 'paid',
+      subtotal: '100.00', delivery_fee: '30.00', driver_id: null,
+    });
+
+    await OrderController.cancelOrder(req, mockRes());
+
+    expect(releaseOrderRooms).toHaveBeenCalledWith(io, 'order-1', null);
+  });
+
+  test('releases nothing when the transaction rolls back', async () => {
+    const { req } = cancelWith(ASSIGNED, { failUpdate: true });
+
+    await OrderController.cancelOrder(req, mockRes());
+
+    // Nothing was cancelled, so the driver still owns the order and must stay
+    // in its rooms. An eviction here would strand them with no way back.
+    expect(releaseOrderRooms).not.toHaveBeenCalled();
   });
 });

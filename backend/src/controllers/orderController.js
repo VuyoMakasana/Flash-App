@@ -17,6 +17,7 @@ const {
   assignDriver,
   normalizeState,
   emitOrderUpdate,
+  releaseOrderRooms,
   notifyOrderStatusChange,
 } = require('../services/orderStateMachineService');
 const RefundService = require('../services/refundService');
@@ -506,6 +507,14 @@ class OrderController {
       // payment-provider refund call) only fire after the transaction
       // above has actually committed.
       emitOrderUpdate(req.app.get('io'), orderId, cancelledOrder.user_id, cancelledOrder.status);
+      // FI-329 (founder review of #169) — this call site joins its own
+      // transaction, so updateOrderStatus's terminal-state release did not
+      // run and it is ours to fire, after COMMIT. A customer cancelling
+      // pre-pickup with a driver already assigned is FI-329's exact case:
+      // without this the driver stays in order:<id> and chat:<id> for a
+      // cancelled order. order.driver_id is NULL when nobody was assigned,
+      // and releaseOrderRooms then only invalidates.
+      releaseOrderRooms(req.app.get('io'), orderId, order.driver_id);
       await notifyOrderStatusChange(cancelledOrder, 'cancelled');
 
       // G-C finding #6e: the assigned driver hears about it too (socket for
