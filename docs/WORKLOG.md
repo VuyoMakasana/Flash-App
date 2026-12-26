@@ -4,6 +4,23 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-26 — the customer socket falls back to polling (`fix/tracking-e-socket-transports`)
+
+Item (e) of seven. Customer app only, one file plus tests. No backend change, no migration, no new dependency, no env var.
+
+- **FI-333 / T-05.** `transports: ['websocket']` meant a network that blocks or mangles WebSocket upgrades got **no socket at all**: live tracking fell back to its 30 s poller and chat got nothing (which is why item (c)'s fallback poller mattered). Not an observed South African carrier failure " + D + " a known class of failure, as the audit said.
+- **The approved one-liner would not have fixed it, and I checked rather than assumed.** The audit recommended `transports: ['websocket', 'polling']`, calling it "socket.io's own default". Both halves of that are wrong, verified against the **installed** `engine.io-client` 6.6.5 rather than from memory:
+  - socket.io's actual default is `['polling', 'websocket']` " + D + " polling first, then an upgrade.
+  - `tryAllTransports` defaults to **false** (`build/cjs/socket.d.ts:73-78`), and while it is false a failure of the **first** transport emits `error` and closes the connection instead of shifting to the next one in the list (`SocketWithoutUpgrade._onError`, `build/cjs/socket.js:509-519`). Listing `polling` second without that option would have changed nothing at all.
+- **What shipped:** `transports: ['websocket', 'polling']` **plus `tryAllTransports: true`**. WebSocket stays first deliberately: on a network that works, behaviour is byte-for-byte what it was (no polling handshake, no upgrade round-trip), and the cost is paid only where it is needed. The alternative " + D + " deleting the line for socket.io's polling-first default " + D + " would have put every customer on HTTP long-polling for the first part of every connection and made FI-357's sticky-session requirement apply to all of them.
+- **FI-357 is now live, not hypothetical.** Polling can happen, so the sticky-session question has to be settled **before** a second instance rather than alongside it. L-19 in `LAUNCH_INFRA_CHECKLIST.md` updated to say so, and to record that the exposure is narrower than the audit assumed: on a second instance it would be customers on WebSocket-hostile networks failing to connect, not everybody. Render runs one instance today (founder-checked), so nothing is broken now.
+- **The driver app is untouched.** Its identical line is **FI-356**, scoped out by the founder until FI-333 is proven on a real phone. That row previously called it "the same one-line fix"; corrected, because it is two lines or neither.
+- **FI-365 recorded** (founder observation): CI's `public.ecr.aws/docker/library/postgres:15` has failed the Backend job with `Data limit exceeded` on #163, #166, #168 and #169 " + D + " no test run, a manual re-run each time. Approved for the follow-up PR with FI-361/FI-362, written up for approval first because it is a CI change. Recommendation `mirror.gcr.io/library/postgres:15`, checked from here: it answers the manifest **200 anonymously** where ECR answers 401, and pulls from it do not count against Docker Hub's limits. Cache-only, so the caveat is stated in the FI.
+- **Tests.** 5 new in `__tests__/LiveSocketTransports.test.js`, pinning the list, the order, the flag, that the `auth` callback still works, and that the `io()` call carries only those three options. Customer app suite **48 suites / 426 tests**, all passing (was 47 / 421). No backend file changed, so the backend suites were **not** re-run for this PR; they were last run green on item (d) at 125 / 2342 unit and 33 / 334 integration.
+- **Ship:** a **customer OTA** (runtime 1.1.0). No backend deploy. Needs a real-phone check on a WebSocket-hostile network " + D + " the checklist is in the PR.
+
+---
+
 ## 2026-12-26 — a driver who loses an order leaves its rooms (`fix/tracking-d-room-eviction`)
 
 Item (d) of seven. Backend only. No migration, no new dependency, no env var.
