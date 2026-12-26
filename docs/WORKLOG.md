@@ -4,6 +4,18 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-26 — the driver app posts the newest location fix (`fix/tracking-a-newest-fix`)
+
+Item (a) of seven from the 22 Dec tracking & chat audit. FI-330, the most likely cause of "the map says he's somewhere he isn't".
+
+- **The bug.** `backgroundLocationTask.js:87` read `data.locations[0].coords`. The OS does not always deliver one fix at a time: after the phone has been asleep, or while Android batches to save battery, several queued fixes arrive together, and the array's order is not part of `expo-location`'s contract. Taking index 0 could post a position the driver had already left — so the customer's marker went backwards, or sat somewhere stale, looking exactly as "live" as a fresh fix, and the ETA computed from it was wrong for the same reason.
+- **The fix.** A small exported `newestLocation(locations)` picks the fix with the greatest `timestamp`. A fix without a usable timestamp never beats one that has it; if none of them do, the last element wins, which is what taking the last index would do. Still one point per batch, same endpoint, same payload. No coordinates are logged.
+- **Tests.** 10 new, all passing: six on the chooser (out-of-order batch, single fix, timestamped beats untimestamped in both array orders, no-timestamp fallback, entries with no `coords`, empty/missing) and four driving the **real task handler** captured from `TaskManager.defineTask`, proving the POST body carries the newest fix and that an empty batch, an unusable batch and a task error still post nothing.
+- **Also in this PR, docs only.** FI-354 (a store signing up through the store portal alerts nobody and the evening digest does not count it — verified in the code, to be fixed with Stage 0.8), FI-356 (the driver app's socket is WebSocket-only too) and FI-357 (polling needs sticky sessions past one instance). Item (f)/FI-334 is **deferred** by the founder and recorded as L-19 in `LAUNCH_INFRA_CHECKLIST.md`. The register's claim that the customer map has no staleness indicator is **corrected**: it exists, and only its 5-minute threshold is an open product call. The out-of-order ping I would have recorded is already FI-341, so no new FI for it.
+- **Ship:** a **driver OTA for runtime 1.0.1** — never 1.0.0. No backend deploy, no customer OTA. The founder publishes it.
+
+---
+
 ## 2026-12-26 — FI-351 withdrawn, and two cosmetic digest fixes (`fix/feed-report-fi351`)
 
 A correction PR. The founder caught a wrong finding in #164 the day it merged.
