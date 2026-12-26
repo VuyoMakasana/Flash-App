@@ -25,15 +25,36 @@ const { DRIVER_SILENT_MINUTES, recentlyHeardFromSql } = require("./driverAvailab
 
 async function autoAssignNearestDriver(orderId, io) {
   const orderResult = await pool.query(
-    `SELECT id, user_id, delivery_mode, status, preferred_driver_id, pickup_lat, pickup_lng
+    `SELECT id, user_id, delivery_mode, status,
+            preferred_driver_id, preferred_driver_expires_at,
+            pickup_lat, pickup_lng
      FROM orders WHERE id = $1`,
     [orderId],
   );
 
   if (!orderResult.rows.length) return null;
   const order = orderResult.rows[0];
-  if (order.delivery_mode !== "fleet" || order.preferred_driver_id) return null;
+  if (order.delivery_mode !== "fleet") return null;
   if (order.status !== "waiting_for_driver") return null;
+
+  // FI-361: skip only while the trusted-driver window is actually LIVE.
+  // This used to be a bare `|| order.preferred_driver_id` presence check with
+  // no expiry test -- the only reader of this field in the codebase without
+  // one -- so an order that ever had a preferred driver was written off by
+  // auto-match permanently, long after the 3-minute window died. Every other
+  // reader spells the test exactly this way:
+  //   orderStateMachineService.js assignDriver (the window gate),
+  //   orderStateMachineService.js markReadyForPickup,
+  //   notificationService.js notifyDriversNewOrder,
+  //   models/Payment.js's cash broadcast,
+  // and models/Driver.js's SQL does the same thing in four branches. An id
+  // with a NULL expiry counts as open, which is that filter's third branch.
+  const hasUnexpiredPreference =
+    order.preferred_driver_id &&
+    order.preferred_driver_expires_at &&
+    new Date(order.preferred_driver_expires_at).getTime() > Date.now();
+
+  if (hasUnexpiredPreference) return null;
 
   // §2.7 audit: exclude any driver either direction of a chat block pairs
   // this customer with -- a block only prevents *future* pairing, so this
@@ -75,7 +96,15 @@ async function autoAssignNearestDriver(orderId, io) {
   if (!nearby.rows.length) return null;
 
   const driverId = nearby.rows[0].id;
-  const assigned = await assignDriver(orderId, driverId, { io });
+  // FI-361 (founder review): the window is re-checked under `FOR UPDATE`
+  // inside assignDriver as well, not just in the read above. Today that is
+  // redundant -- the expiry is written once by Order.create and only ever
+  // cleared, so a window dead at the SELECT cannot be alive here. It is set
+  // because FI-366's likely fix (start the window when the order reaches
+  // waiting_for_driver) would make the expiry restartable, and from that
+  // moment this flag is the only thing stopping auto-match from handing a
+  // reserved order to a stranger in the gap between the two reads.
+  const assigned = await assignDriver(orderId, driverId, { io, enforceTrustedDriverWindow: true });
   // G-C finding #6c: the driver hears about the assignment directly. Sent in
   // the background; never holds up the caller.
   const { notifyDriverAssigned } = require('./notificationService');
