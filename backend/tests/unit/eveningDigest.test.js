@@ -257,6 +257,31 @@ describe('the evening digest', () => {
       expect(raised.title).toBe('evening digest, Saturday, 26 December 2026');
     });
 
+    // FI-351 was withdrawn: feedController.alertAdmins() has emailed both
+    // admin addresses on every Feed report since #132, so a Feed report is
+    // NOT one of the events that reach nobody. The line has to sit under the
+    // "already email you" header or the digest tells the founder something
+    // untrue about their own alerting.
+    test('Feed reports are listed as already emailed, not as unreachable', async () => {
+      stubBudget();
+      await build(BUSY);
+
+      const body = lines.join('\n');
+      const silent = body.indexOf('NO INSTANT CHANNEL YET');
+      const alreadyEmailed = body.indexOf('ALSO WHATSAPP-TIER, but these already email you');
+      const feed = body.indexOf('Feed reports filed:');
+
+      expect(silent).toBeGreaterThan(-1);
+      expect(alreadyEmailed).toBeGreaterThan(silent);
+      expect(feed).toBeGreaterThan(alreadyEmailed);
+
+      // The six that genuinely reach nobody stay in the section above it.
+      const silentSection = body.slice(silent, alreadyEmailed);
+      expect(silentSection).toContain('Chat reports filed:');
+      expect(silentSection).toContain('Returns requested:');
+      expect(silentSection).not.toContain('Feed reports filed:');
+    });
+
     test('a quiet day is still sent, and says so', async () => {
       stubBudget();
       await build(ZERO, { soldOut: 0, awaitingReview: 0 });
@@ -280,7 +305,12 @@ describe('the evening digest', () => {
       stubBudget({ sent: 48, warning: true });
       await build(BUSY);
 
-      expect(lines.join('\n')).toContain('Warning: the day is past 48 alert emails, with 60 the limit.');
+      // It must name the THRESHOLD that was crossed, not just restate the
+      // day's count, and take it from where emailService defines it.
+      expect(emailService.ALERT_EMAIL_WARNING_AT).toBe(45);
+      expect(lines.join('\n')).toContain(
+        'Warning: alert emails passed the warning level of 45 today (48 sent, limit 60).',
+      );
     });
 
     test('fellBackToday is reported with its reasons', async () => {

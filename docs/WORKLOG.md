@@ -4,6 +4,20 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-26 — FI-351 withdrawn, and two cosmetic digest fixes (`fix/feed-report-fi351`)
+
+A correction PR. The founder caught a wrong finding in #164 the day it merged.
+
+- **FI-351 was not a bug, and the register now says so.** I recorded that a Feed report "reaches nobody at all". It does not: `feedController.alertAdmins()` (`:54`) has emailed both admin addresses on every new post or comment report since #132 (decision 8), and it is reached from `answerReport()` (`:75`), which **both** report routes return through — `reportPost` (`:152`) and `reportComment` (`:165`). Verified in the code before changing anything, on the founder's instruction to check it myself.
+- **How the mistake happened, written into the register so it is not repeated.** The alert inventory behind #164 looked only for `alertService.raise()` call sites — a grep for `event: '…'` — so any event with a sender of its own read as "alerts nobody". **Checking whether an event alerts anybody means looking for direct senders too.** The same error had already produced three wrong statements inside #164 itself (`delivery_code_cancelled`, then the four the founder corrected). This time the six WhatsApp-tier events claimed to be silent were each re-checked for a direct sender before the claim was repeated: `order_new_paid`, `driver_reassigned`, `driver_suspended`, `order_stuck_delivered`, `chat_report` and `return_requested` have exactly one `raise()` call site apiece and no sender, so those six stand.
+- **The counts that changed.** Six of eleven WhatsApp-tier events are silent, not seven. FI-352 stays at **nine** events not routed through `raise()`, but all nine alert through their own senders — none is silent, which is a simpler statement than the one it replaces. `feed_report` is listed there with its real sender.
+- **The digest wording follows the fact.** "Feed reports filed" moved out of `NO INSTANT CHANNEL YET` and into `ALSO WHATSAPP-TIER, but these already email you through their own senders`. A test pins the line's section, so the move cannot silently revert, and asserts the six genuinely-silent ones stay above it. **Nothing about how Feed reports are sent was changed and no `raise()` call site was added.**
+- **The budget warning line names its threshold.** It read "the day is past 48 alert emails, with 60 the limit", which restates the count without saying what was crossed. It now reads "Warning: alert emails passed the warning level of 45 today (48 sent, limit 60)", with 45 read from `emailService.ALERT_EMAIL_WARNING_AT` — already exported — rather than written out again, so the two cannot disagree. A test asserts both the constant and the sentence.
+- **A dangling test citation fixed.** The `digest_evening` comment in `alertService.js` cited `alertStageA3.test.js`, which does not exist; it now names the real test and its description.
+- **Tests.** Unit 121 suites / 2274 tests; integration 31 / 317. One test added, one assertion rewritten; no behaviour changed except the digest's text.
+
+---
+
 ## 2026-12-26 — the 19:30 evening digest and the once-a-day claim (`feat/evening-digest`)
 
 Alert centre Stage A PR 3: the code that finally uses v53, and FI-349's fix.
@@ -18,7 +32,7 @@ Alert centre Stage A PR 3: the code that finally uses v53, and FI-349's fix.
 - **A section that cannot be read says so.** Each read is isolated; a failed query prints "could not be read" rather than `0`, and a day with any unreadable section can never print "Quiet day" — a zero that is really a broken query is worse than no digest.
 - **Nothing personal, proved mechanically.** The body and every log line are swept for an `@`, a 9-plus-digit number and a UUID. The one URL it may carry is the admin panel.
 - **Tests.** Unit 121 suites / 2273 tests; integration 31 / 317; store portal 12 files / 163. New: `dailyRunClaim` (10), `eveningDigest` (17), `walletLedgerFormula` (9), `walletReconciliationOncePerDay` (5), `eveningDigestCounts` integration (18). `walletReconciliation.test.js` needed its pool stub to grant the claim — a real behaviour change, not a workaround. Coverage 64.86% statements / 58.71% branches / 56.99% functions / 65.65% lines, against thresholds of 27/16/12/27.
-- **Open afterwards:** FI-351 (a Feed report still reaches nobody until 19:30), FI-352 (nine events alert through their own senders rather than `raise()` — they are not silent), FI-353 (three events nothing timestamps).
+- **Open afterwards:** FI-352 (nine events alert through their own senders rather than `raise()` — they are not silent), FI-353 (three events nothing timestamps). **FI-351, recorded here as "a Feed report still reaches nobody until 19:30", was wrong and was withdrawn the next day — see the 2026-12-26 clean-up entry above.**
 
 ---
 

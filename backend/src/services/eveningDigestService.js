@@ -6,8 +6,18 @@
 // day so far (00:00 SAST up to the send time). It exists for two reasons:
 //
 //   1. Eleven alert events are WhatsApp-tier — `channels: []` in
-//      ALERT_EVENTS — and seven of those reach nobody at all until Stage B.
-//      Until WhatsApp exists, this is the only place they are seen.
+//      ALERT_EVENTS — and SIX of those reach nobody at all until Stage B:
+//      order_new_paid, driver_reassigned, driver_suspended,
+//      order_stuck_delivered, chat_report and return_requested. Each has
+//      exactly one raise() call site and no sender of its own. Until WhatsApp
+//      exists, this is the only place those six are seen.
+//      The other five ARE already emailed by their own senders (order
+//      escalations, returns awaiting review, store applications, cancelled
+//      delivery codes and Feed reports — FI-352), so the digest counts them
+//      as a daily total rather than as the only sighting. Checking that
+//      distinction means looking for direct senders too, not only for
+//      raise() call sites: assuming the latter was enough is what put the
+//      withdrawn FI-351 in the register.
 //   2. The alert-email budget can stop alert mail for the rest of the day.
 //      The digest is how that is found out, which is why it is the one thing
 //      allowed past the budget (THE DIGEST RULE in alertService.js). It still
@@ -192,7 +202,6 @@ function buildLines(data, now) {
   lines.push(`Drivers auto-suspended: ${count(reports, 'driversSuspended')}`);
   lines.push(`Orders stuck at delivered: ${count(events, 'stuckAtDelivered')}`);
   lines.push(`Chat reports filed: ${count(reports, 'chatReports')}`);
-  lines.push(`Feed reports filed: ${count(reports, 'feedReports')}`);
   lines.push(`Returns requested: ${count(reports, 'returnsRequested')}`);
 
   lines.push('');
@@ -200,6 +209,11 @@ function buildLines(data, now) {
   lines.push(`Orders escalated for attention: ${count(events, 'escalated')}`);
   lines.push(`Returns waiting for review right now: ${count(data.awaitingReview, 'count')}`);
   lines.push(`Store applications: ${count(reports, 'storeApplications')}`);
+  // Feed reports belong HERE, not above: feedController.alertAdmins() has
+  // emailed both admin addresses on every report since #132 (decision 8), so
+  // the digest is a daily total, not the first anybody hears of one. It sat
+  // in the section above until FI-351 was withdrawn.
+  lines.push(`Feed reports filed: ${count(reports, 'feedReports')}`);
   lines.push(orders.unavailable
     ? 'Delivery codes cancelled after 5 wrong tries: could not be read'
     : `Delivery codes cancelled after 5 wrong tries: ${orders.codeCancelled} (of the orders placed today)`);
@@ -231,7 +245,13 @@ function buildLines(data, now) {
         + 'were suppressed and did not go out. Verification and password-reset emails are unaffected.',
       );
     } else if (budget.warning) {
-      lines.push(`Warning: the day is past ${budget.sent} alert emails, with ${budget.limit} the limit.`);
+      // Names the threshold that was actually crossed, read from the one
+      // place it is defined (emailService.ALERT_EMAIL_WARNING_AT) rather than
+      // written out here, so the two can never disagree.
+      lines.push(
+        `Warning: alert emails passed the warning level of ${emailService.ALERT_EMAIL_WARNING_AT} `
+        + `today (${budget.sent} sent, limit ${budget.limit}).`,
+      );
     } else {
       lines.push('The daily budget has not stopped anything today.');
     }

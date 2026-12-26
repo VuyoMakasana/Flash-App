@@ -92,8 +92,9 @@ const ALERT_EVENTS = Object.freeze({
   // is a property of THIS TABLE ROW rather than an argument to raise()
   // (founder's decision D1, 2026-12-25). A call site cannot ask for a bypass;
   // only this table can grant one, which is the same principle that already
-  // makes this file the only place a channel is decided. alertStageA3.test.js
-  // asserts digest_evening is the only entry carrying the flag.
+  // makes this file the only place a channel is decided.
+  // tests/unit/eveningDigest.test.js, "the budget bypass › digest_evening is
+  // the ONLY event allowed past the daily budget", asserts exactly that.
   digest_evening: {
     tier: TIERS.DIGEST, channels: [CHANNELS.EMAIL], bypassDailyBudget: true,
     subject: 'evening digest',
