@@ -15,7 +15,7 @@ const Payment           = require('../models/Payment');
 const Order             = require('../models/Order');
 const paystackService   = require('../services/paystackService');
 const db                = require('../config/database');
-const { updateOrderStatus, emitOrderUpdate, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance, notifyStoreNewOrder } = require('../services/orderStateMachineService');
+const { updateOrderStatus, emitOrderUpdate, releaseOrderRooms, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance, notifyStoreNewOrder } = require('../services/orderStateMachineService');
 const cashOtpService               = require('../services/cashOtpService');
 const { pushInBackground } = require('../services/notificationService');
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
@@ -639,6 +639,11 @@ class PaymentController {
       // never turns into an error answer.
       try {
         emitOrderUpdate(io, orderId, completedOrder.user_id, completedOrder.status);
+        // FI-329 (founder review of #169) — same reason as the emit above:
+        // this joined the transaction, so updateOrderStatus's own
+        // terminal-state release was skipped and this is ours. The order is
+        // completed, so the driver has no further business in its rooms.
+        releaseOrderRooms(io, orderId, completedOrder.driver_id);
         await notifyOrderStatusChange(completedOrder, 'completed');
         await notifyReturnAwaitingReview(completedOrder);
       } catch (sideErr) {

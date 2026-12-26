@@ -20,7 +20,7 @@ jest.mock('../../src/models/Order');
 const db                 = require('../../src/config/database');
 const cashOtpService     = require('../../src/services/cashOtpService');
 const commissionService  = require('../../src/services/driverCommissionService');
-const { updateOrderStatus } = require('../../src/services/orderStateMachineService');
+const { updateOrderStatus, releaseOrderRooms } = require('../../src/services/orderStateMachineService');
 const PaymentController  = require('../../src/controllers/paymentController');
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -142,6 +142,64 @@ describe('PaymentController.confirmCashReceived', () => {
     // The controller reports back whatever recordCashCommission actually
     // computed and recorded for this order, not a hardcoded value.
     expect(body.commission.amount).toBe(20);
+  });
+
+  // ─── FI-329, from the founder's review of PR #169 ───────────────────────
+  //
+  // confirmCashReceived reaches 'completed' through updateOrderStatus with
+  // its own externalClient, so updateOrderStatus's terminal-state release
+  // does NOT run -- it belongs to this caller, exactly like the
+  // emitOrderUpdate beside it. Without this the driver stayed in the
+  // completed order's rooms until their app closed.
+
+  test('a completed cash order releases the driver from its rooms, after COMMIT', async () => {
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: 'valid' });
+    commissionService.checkCommissionBlock.mockResolvedValue({ blocked: false, debtAmount: 0, unpaidDeliveries: 0 });
+    commissionService.recordCashCommission.mockResolvedValue(20);
+    updateOrderStatus.mockResolvedValue({
+      id: ORDER_ID, user_id: 'user-001', driver_id: 'driver-001', status: 'completed',
+    });
+
+    const client = mockClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [cashRow()] });
+    db.connect.mockResolvedValue(client);
+    const io = { to: jest.fn(() => ({ emit: jest.fn() })), in: jest.fn(() => ({ socketsLeave: jest.fn() })) };
+
+    await PaymentController.confirmCashReceived(
+      { body: { orderId: ORDER_ID, otp: '123456' }, userId: 'driver-001', app: { get: () => io } },
+      mockRes(),
+    );
+
+    expect(releaseOrderRooms).toHaveBeenCalledTimes(1);
+    expect(releaseOrderRooms).toHaveBeenCalledWith(io, ORDER_ID, 'driver-001');
+    // After the COMMIT, never inside the transaction.
+    const sql = sqlOf(client);
+    expect(releaseOrderRooms.mock.invocationCallOrder[0])
+      .toBeGreaterThan(client.query.mock.invocationCallOrder[sql.indexOf('COMMIT')]);
+  });
+
+  test('a rolled-back cash confirmation releases nothing', async () => {
+    cashOtpService.checkOtpInTransaction.mockResolvedValue({ status: 'valid' });
+    commissionService.recordCashCommission.mockResolvedValue(20);
+    updateOrderStatus.mockRejectedValue(new Error('injected failure before COMMIT'));
+
+    const client = mockClient();
+    client.query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [cashRow()] });
+    db.connect.mockResolvedValue(client);
+    const io = { to: jest.fn(() => ({ emit: jest.fn() })), in: jest.fn(() => ({ socketsLeave: jest.fn() })) };
+
+    await PaymentController.confirmCashReceived(
+      { body: { orderId: ORDER_ID, otp: '123456' }, userId: 'driver-001', app: { get: () => io } },
+      mockRes(),
+    );
+
+    // The order is not completed, so the driver still owns it.
+    expect(releaseOrderRooms).not.toHaveBeenCalled();
+    expect(sqlOf(client)).toContain('ROLLBACK');
   });
 
   test('a wrong code is COMMITTED (counted), never rolled back (FI-292)', async () => {

@@ -16,6 +16,8 @@ jest.mock('../../src/services/orderStateMachineService', () => ({
   normalizeState: jest.fn((s) => s),
   requeueOrderForDriverSearch: jest.fn(),
   emitOrderUpdate: jest.fn(),
+  // FI-329: the controller now releases the order's rooms after its own COMMIT.
+  releaseOrderRooms: jest.fn(),
   updateOrderStatus: jest.fn(),
   notifyOrderStatusChange: jest.fn(),
   offerRequeuedOrder: jest.fn().mockResolvedValue(null),
@@ -23,7 +25,7 @@ jest.mock('../../src/services/orderStateMachineService', () => ({
 
 const db = require('../../src/config/database');
 const DriverWallet = require('../../src/models/DriverWallet');
-const { requeueOrderForDriverSearch, emitOrderUpdate, offerRequeuedOrder } = require('../../src/services/orderStateMachineService');
+const { requeueOrderForDriverSearch, emitOrderUpdate, offerRequeuedOrder, releaseOrderRooms } = require('../../src/services/orderStateMachineService');
 const DriverController = require('../../src/controllers/driverController');
 
 const ORDER = 'order-1';
@@ -59,7 +61,7 @@ afterEach(() => jest.restoreAllMocks());
 describe('DriverController.cancelAssignedOrder (the hand-back FI-020 points to)', () => {
   test('re-queues the order, reverses the pending payout and records the penalty in one transaction', async () => {
     const { calls, client } = setup({ id: ORDER, driver_id: DRIVER, status: 'driver_assigned', driver_payout: '45.00', user_id: 'u1' });
-    requeueOrderForDriverSearch.mockResolvedValue({ id: ORDER, user_id: 'u1', status: 'waiting_for_driver' });
+    requeueOrderForDriverSearch.mockResolvedValue({ id: ORDER, user_id: 'u1', status: 'waiting_for_driver', previous_driver_id: DRIVER });
     const r = res();
 
     await DriverController.cancelAssignedOrder(req(), r);
@@ -74,7 +76,10 @@ describe('DriverController.cancelAssignedOrder (the hand-back FI-020 points to)'
     expect(emitOrderUpdate).toHaveBeenCalledWith(io, ORDER, 'u1', 'waiting_for_driver');
     // G-C: the re-queued order is offered again (auto-match first, then the
     // new-order push to free drivers if nobody was matched).
-    expect(offerRequeuedOrder).toHaveBeenCalledWith({ id: ORDER, user_id: 'u1', status: 'waiting_for_driver' }, io);
+    expect(offerRequeuedOrder).toHaveBeenCalledWith({ id: ORDER, user_id: 'u1', status: 'waiting_for_driver', previous_driver_id: DRIVER }, io);
+    // FI-329: the driver who handed the order back leaves its rooms, after
+    // the COMMIT above, not inside the transaction.
+    expect(releaseOrderRooms).toHaveBeenCalledWith(io, ORDER, DRIVER);
     expect(r.json).toHaveBeenCalledWith({ success: true, status: 'waiting_for_driver', penaltyApplied: 20 });
   });
 
