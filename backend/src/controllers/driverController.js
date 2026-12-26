@@ -7,6 +7,7 @@ const {
   isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, logServiceAreaRefusal, REFUSAL_KINDS,
 } = require('../utils/geoBoundary');
 const { detectRealMimeType } = require('../utils/fileSignature');
+const { isValidCoordinate } = require('../utils/helpers');
 const DriverWallet = require('../models/DriverWallet');
 const db = require('../config/database');
 const s3Service = require('../services/s3Service');
@@ -261,7 +262,11 @@ class DriverController {
     const { lat, lng, orderId } = req.body;
     const io = req.app.get('io');
 
-    if (!lat || !lng) {
+    // FI-331 / T-10: this was `if (!lat || !lng)`, which let a string, NaN
+    // or a coordinate anywhere on earth through, and rejected a genuine 0.
+    // The route now validates too (driverRoutes.js); this stays so the
+    // controller is still correct on its own.
+    if (!isValidCoordinate(lat, lng)) {
       return res.status(400).json({ error: 'lat and lng required' });
     }
 

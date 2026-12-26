@@ -122,6 +122,32 @@ const formatCurrency = (amount) =>
   new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR", minimumFractionDigits: 2 }).format(amount);
 
 // ─── GEO MATH ────────────────────────────────────────────────────────────────
+
+// FI-331 / FI-355: one coordinate check, shared by the two paths that write a
+// driver's position — the REST route (through express-validator) and the
+// Socket.IO handler, which cannot use Express middleware at all. That is the
+// whole reason this lives here rather than only as a validation chain.
+//
+// Deliberately NOT geoBoundary's isWithinNelsonMandelaBay(): that is the
+// service-area polygon, which a driver legitimately sits outside while in
+// transit or at the edge of the area. This is the weaker, always-true check:
+// is this a real point on earth at all.
+//
+// Accepts a genuine 0 (the equator and the prime meridian) and numeric
+// strings, which both clients send. Rejects null, undefined, '', NaN,
+// Infinity, non-numeric strings and anything out of range. Number(null) and
+// Number('') are 0, so those are excluded explicitly before the range test.
+const isValidCoordinate = (lat, lng) => {
+  const missing = (v) => v === null || v === undefined || v === '';
+  if (missing(lat) || missing(lng)) return false;
+
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return false;
+
+  return latNum >= -90 && latNum <= 90 && lngNum >= -180 && lngNum <= 180;
+};
+
 const calculateDistance = (lat1, lng1, lat2, lng2) => {
   if (!lat1 || !lng1 || !lat2 || !lng2) return null;
   const R    = 6371;
@@ -173,7 +199,7 @@ module.exports = {
   ACCESS_TOKEN_ALGORITHMS, verifyAccessTokenSignature,
   computeCommission,
   validateProductPrice, validateProductCostPrice, MAX_PRODUCT_PRICE,
-  formatCurrency, calculateDistance, estimateDeliveryTime,
+  formatCurrency, isValidCoordinate, calculateDistance, estimateDeliveryTime,
   generateOrderNumber, sanitizePhoneNumber, isValidEmail,
   maskData, deepClone, sleep, retry,
   ACCESS_TOKEN_EXPIRY, REFRESH_TOKEN_EXPIRY,
