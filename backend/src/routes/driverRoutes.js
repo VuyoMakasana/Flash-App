@@ -7,7 +7,8 @@ const {
   requireApprovedDriver,
 } = require("../middleware/auth");
 const { locationLimiter } = require("../middleware/rateLimiter");
-const { validateId } = require("../middleware/validation");
+const { body } = require("express-validator");
+const { validate, validateId } = require("../middleware/validation");
 const DriverController = require("../controllers/driverController");
 
 const upload = multer({
@@ -73,12 +74,26 @@ router.post(
   requireApprovedDriver,
   DriverController.setOnlineStatus,
 );
+// FI-331: the route had no validation at all, and the controller's only
+// check was `if (!lat || !lng)` -- no type check, no range check, and falsy
+// for a genuine 0. isFloat accepts a real 0 and numeric strings, and rejects
+// NaN, Infinity, non-numeric strings and anything off the globe. The
+// controller keeps its own check through isValidCoordinate() so it is still
+// correct if it is ever reached another way.
 router.post(
   "/location",
   authenticate,
   requireRole("driver"),
   requireApprovedDriver,
   locationLimiter,
+  validate([
+    body("lat")
+      .isFloat({ min: -90, max: 90 })
+      .withMessage("lat must be a number between -90 and 90"),
+    body("lng")
+      .isFloat({ min: -180, max: 180 })
+      .withMessage("lng must be a number between -180 and 180"),
+  ]),
   DriverController.updateLocation,
 );
 router.get(

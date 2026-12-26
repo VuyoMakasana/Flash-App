@@ -4,6 +4,20 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-26 — lat/lng is validated on both write paths (`fix/tracking-b-coord-validation`)
+
+Item (b) of seven. Backend only. Also the day Docker Desktop had to be revived (see below).
+
+- **FI-331 / T-03 + T-10.** `POST /api/drivers/location` had no `validate()` at all, and the controller's whole check was `if (!lat || !lng)` — no type check, no range check, and falsy for a **genuine 0**. So `"abc"`, `NaN` and `999` were written to `drivers.current_lat/lng`, persisted to `driver_locations`, fed into the ETA and broadcast to the customer's map, while a driver on the equator or the prime meridian was refused. The socket handler `driver_location_update` relayed `{lat, lng}` with no check whatsoever.
+- **One helper, two callers.** `isValidCoordinate(lat, lng)` in `utils/helpers.js`, next to the project's other numeric validators. The REST route uses the existing `validate()` middleware as asked; the socket handler calls the helper directly, because `validate()` is Express middleware and cannot run on a socket event — that is the whole reason a shared helper exists rather than only a validation chain. Checked for something existing first: `geoBoundary.isWithinNelsonMandelaBay()` is the service-area polygon, far too strict for a driver ping, so reuse there would have been wrong.
+- **FI-355, folded in on the founder's instruction.** `orderId` went straight into `WHERE id = $1` on a `uuid` column, so a malformed value raised pg `22P02` inside an async handler — an unhandled rejection, logged and sent to Sentry on every bad value. One line reusing `UUID_RE` from `middleware/validation.js`, not a second copy of the pattern.
+- **FI-339 closed by decision.** `driver_location_update` is kept and validated. Re-checked: a `grep` for the quoted event name across the repo finds only the handler and its own tests, so no client emits it — but it already had three authorization tests, and the real risk was that it was unvalidated, not that it was unused. A comment on the handler now records that no client emits it today.
+- **An existing test was wrong, not the guard.** Three `driver_location_update` tests passed `orderId: 'o1'`, which was never a valid order id and only worked because nothing checked. They now use a real UUID. That is a real behaviour change recorded, not a guard weakened to suit a test.
+- **Tests.** 40 added or changed, all passing: 15 in `driverLocationValidation.test.js` (the helper, including 0, numeric strings, the exact bounds, and `null`/`''` not being read as 0; plus the controller writing a 0 instead of refusing it), 12 added to `socketServer.test.js` (18 → 30), and 13 in `driverLocationRoute.test.js` driving the real route chain through supertest, including that the 400 names the field and echoes no coordinates. Backend unit **122 suites / 2301 tests**; integration **32 / 330**.
+- **Ship:** a **backend deploy**. No OTA.
+
+---
+
 ## 2026-12-26 — chat keeps working with the socket down, and the stale-location banner stops lying (`fix/tracking-c-chat-poller`)
 
 Item (c) of seven. Customer app only; #166 (item a) merged first.

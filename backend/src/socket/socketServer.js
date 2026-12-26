@@ -16,7 +16,11 @@
 const jwt  = require('jsonwebtoken');
 const { getRequired } = require('../config/env');
 // FI-257: accept only HS256, the algorithm every access token is signed with.
-const { ACCESS_TOKEN_ALGORITHMS } = require('../utils/helpers');
+const { ACCESS_TOKEN_ALGORITHMS, isValidCoordinate } = require('../utils/helpers');
+// FI-355: the same UUID shape the REST routes check, reused rather than
+// re-expressed -- orderId goes straight into a `WHERE id = $1` against a uuid
+// column below.
+const { UUID_RE } = require('../middleware/validation');
 const VERIFY_OPTIONS = Object.freeze({ algorithms: [...ACCESS_TOKEN_ALGORITHMS] });
 const pool = require('../config/database');
 
@@ -179,9 +183,22 @@ module.exports = function setupSocket(io) {
     });
 
     // ── DRIVER: Live location update ──────────────────────────────────────
+    // NOTE (FI-339, checked 2026-12-26): no client emits this today. The
+    // driver app posts its position over HTTP (POST /api/drivers/location),
+    // and a grep across both apps finds no emitter. Kept deliberately rather
+    // than removed -- it is the intended path for a lower-latency ping, and
+    // three authorization tests already cover it (socketServer.test.js) --
+    // but kept VALIDATED, which is the part that was missing.
     socket.on('driver_location_update', async ({ lat, lng, orderId }) => {
       if (socket.userRole !== 'driver')     return;
       if (!locationRateAllowed(socket.id)) return;
+      // FI-331: relayed to the customer's map and the admin room with no
+      // check at all before this.
+      if (!isValidCoordinate(lat, lng)) return;
+      // FI-355: a malformed orderId reached `WHERE id = $1` on a uuid column,
+      // so pg raised 22P02 inside an async handler -- an unhandled rejection,
+      // logged and sent to Sentry by server.js's handler, on every bad value.
+      if (orderId !== undefined && orderId !== null && !UUID_RE.test(String(orderId))) return;
       if (orderId && !(await canAccessOrderRoomCached(socket, orderId))) return;
 
       const payload = { driverId: socket.userId, lat, lng, timestamp: new Date().toISOString() };

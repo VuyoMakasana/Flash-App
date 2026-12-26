@@ -217,6 +217,11 @@ describe('track_order authorization', () => {
 //     at the socket-event layer specifically) ────────────────────────────
 
 describe('driver_location_update authorization', () => {
+  // FI-355: orderId now has to be a real UUID before the handler will touch
+  // the database with it, so these tests use one. 'o1' was never a valid
+  // order id -- it only worked because nothing checked.
+  const ORDER_ID = '11111111-1111-4111-8111-111111111111';
+
   async function connectAsDriver(driverId) {
     jwt.verify.mockReturnValue({ id: driverId, role: 'driver' });
     const io = createMockIo();
@@ -230,23 +235,23 @@ describe('driver_location_update authorization', () => {
     const { io, socket } = await connectAsDriver('driver-B');
     pool.query.mockResolvedValue({ rows: [{ user_id: 'u1', driver_id: 'driver-A' }] }); // owned by A, not B
 
-    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: 'o1' });
-    expect(io._rooms['order:o1']).toBeUndefined(); // never even opened the room to emit into it
+    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: ORDER_ID });
+    expect(io._rooms[`order:${ORDER_ID}`]).toBeUndefined(); // never even opened the room to emit into it
   });
 
   test('a driver CAN broadcast a location for an order they own', async () => {
     const { io, socket } = await connectAsDriver('driver-A');
     pool.query.mockResolvedValue({ rows: [{ user_id: 'u1', driver_id: 'driver-A' }] });
 
-    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: 'o1' });
-    expect(io._rooms['order:o1'].emit).toHaveBeenCalledWith(
+    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: ORDER_ID });
+    expect(io._rooms[`order:${ORDER_ID}`].emit).toHaveBeenCalledWith(
       'driver_location',
       expect.objectContaining({ driverId: 'driver-A', lat: -33.9, lng: 25.6 }),
     );
     // Also always mirrored to the admin fleet view.
     expect(io._rooms['admin'].emit).toHaveBeenCalledWith(
       'driver_location',
-      expect.objectContaining({ driverId: 'driver-A', orderId: 'o1' }),
+      expect.objectContaining({ driverId: 'driver-A', orderId: ORDER_ID }),
     );
   });
 
@@ -257,8 +262,86 @@ describe('driver_location_update authorization', () => {
     const socket = createMockSocket();
     await io._connect(socket);
 
-    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: 'o1' });
+    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: ORDER_ID });
     expect(pool.query).not.toHaveBeenCalled(); // returned before ever checking ownership
+  });
+});
+
+// ─── driver_location_update input validation (FI-331, FI-355) ─────────────
+
+describe('driver_location_update input validation', () => {
+  const ORDER_ID = '22222222-2222-4222-8222-222222222222';
+
+  async function connectAsDriver() {
+    jwt.verify.mockReturnValue({ id: 'driver-A', role: 'driver' });
+    const io = createMockIo();
+    setupSocket(io);
+    const socket = createMockSocket();
+    await io._connect(socket);
+    pool.query.mockResolvedValue({ rows: [{ user_id: 'u1', driver_id: 'driver-A' }] });
+    return { io, socket };
+  }
+
+  // FI-331: these were relayed to the customer's map and the admin fleet
+  // view with no check at all.
+  test.each([
+    ['a non-numeric string', { lat: 'abc', lng: 'def' }],
+    ['NaN', { lat: NaN, lng: 25.6 }],
+    ['a latitude off the globe', { lat: 999, lng: 25.6 }],
+    ['a longitude off the globe', { lat: -33.9, lng: 999 }],
+    ['nothing at all', {}],
+    ['null', { lat: null, lng: null }],
+  ])('drops %s without touching the database or emitting', async (_label, coords) => {
+    const { io, socket } = await connectAsDriver();
+    pool.query.mockClear();
+
+    await socket._handlers['driver_location_update']({ ...coords, orderId: ORDER_ID });
+
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(io._rooms[`order:${ORDER_ID}`]).toBeUndefined();
+    expect(io._rooms['admin']).toBeUndefined();
+  });
+
+  // A real 0 must still get through — the same T-10 bug as the REST path.
+  test('relays a genuine 0', async () => {
+    const { io, socket } = await connectAsDriver();
+
+    await socket._handlers['driver_location_update']({ lat: 0, lng: 0, orderId: ORDER_ID });
+
+    expect(io._rooms[`order:${ORDER_ID}`].emit).toHaveBeenCalledWith(
+      'driver_location',
+      expect.objectContaining({ lat: 0, lng: 0 }),
+    );
+  });
+
+  // FI-355: a malformed orderId reached `WHERE id = $1` on a uuid column, so
+  // pg raised 22P02 inside an async handler — an unhandled rejection, logged
+  // and sent to Sentry, on every bad value.
+  test.each(['o1', 'not-a-uuid', '11111111-1111-4111-8111', '; DROP TABLE orders;'])(
+    'drops the malformed orderId %p before any database query',
+    async (badId) => {
+      const { socket } = await connectAsDriver();
+      pool.query.mockClear();
+
+      await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6, orderId: badId });
+
+      expect(pool.query).not.toHaveBeenCalled();
+    },
+  );
+
+  // orderId is optional: a driver pinging with no order still reaches the
+  // admin fleet view, and must not be caught by the UUID guard.
+  test('still relays to the admin room when no orderId is given', async () => {
+    const { io, socket } = await connectAsDriver();
+    pool.query.mockClear();
+
+    await socket._handlers['driver_location_update']({ lat: -33.9, lng: 25.6 });
+
+    expect(pool.query).not.toHaveBeenCalled(); // no order to check ownership of
+    expect(io._rooms['admin'].emit).toHaveBeenCalledWith(
+      'driver_location',
+      expect.objectContaining({ driverId: 'driver-A', orderId: undefined }),
+    );
   });
 });
 
