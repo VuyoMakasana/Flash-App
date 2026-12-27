@@ -2,7 +2,7 @@
 -- name: partner_stores
 -- issue: partner stores Stage 0 PR 3 (FI-093, FI-312, FI-326, the approval gates)
 -- before-schema-sha256: dfca649beb90ffcc8d5d26354df66da08d2c08057fa215d1f057ebc0abe8444a
--- after-schema-sha256: 3d357c6a31653399ae48ffec48a20287238ddfb5cef6699a4e186e38d2d61829
+-- after-schema-sha256: 0dcf30ea52cd47ecb10c9828789fcfc2b4fc0069b5f1c0894f95a4567ef7d811
 --
 -- What (the Stage 0 design record, docs/audits/STORES_STAGE0_DESIGN_RECORD_DEC_2026.md,
 -- approved by the founder 2026-12-27). Everything here is ADDITIVE: one new
@@ -286,6 +286,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_store_subaccounts_one_active
 CREATE INDEX IF NOT EXISTS idx_store_subaccounts_store_created
   ON public.store_subaccounts (store_id, created_at DESC);
 
+-- ONE STORE PER SUBACCOUNT CODE, FOREVER (founder's review, 2026-12-27).
+-- Deliberately global, not WHERE is_active: a superseded row keeps its code,
+-- and if another store could claim that code, that store's sales would
+-- settle into the first store's bank account. A split is built from the code
+-- alone, so this is the index that makes "whose money is this" answerable
+-- from the code itself rather than from whichever row was read first.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_store_subaccounts_code
+  ON public.store_subaccounts (subaccount_code);
+
 -- 4. store_agreement_acceptances: who accepted which version, and when.
 DO $$
 DECLARE
@@ -401,10 +410,24 @@ CREATE INDEX IF NOT EXISTS idx_store_refund_recoveries_store_status
 CREATE INDEX IF NOT EXISTS idx_store_refund_recoveries_order
   ON public.store_refund_recoveries (order_id);
 
--- 5b. The indexes, asserted rather than assumed: the one-active unique index
---     is the invariant the whole split depends on, and an index that silently
---     failed to be created would only show up as two active subaccounts on
---     the day a store changes its bank account.
+-- ONE RECOVERY RECORD PER PAYSTACK REFUND (founder's review, 2026-12-27).
+-- Paystack retries a webhook until it is acknowledged, so without this a
+-- retry would record the same refund as owed a second time and double what
+-- the store is asked to pay back. Partial because the id is NULL until
+-- Paystack has actually issued the refund: several rows may be waiting for
+-- one. (A plain UNIQUE index would also allow many NULLs, since NULL is
+-- never equal to NULL -- the predicate states the intent instead of
+-- relying on that.)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_store_refund_recoveries_refund_id
+  ON public.store_refund_recoveries (paystack_refund_id)
+  WHERE paystack_refund_id IS NOT NULL;
+
+-- 5b. The indexes, asserted rather than assumed. Three of them carry money
+--     invariants the whole split depends on -- one active subaccount per
+--     store, one store per subaccount code, one recovery per Paystack refund
+--     id -- and an index that silently failed to be created would show up
+--     only on the day a store changes its bank account, or the day Paystack
+--     retries a refund webhook.
 DO $$
 DECLARE
   def text;
@@ -419,9 +442,28 @@ BEGIN
     RAISE EXCEPTION 'v54: idx_store_subaccounts_one_active must be a partial UNIQUE index; refusing';
   END IF;
 
-  IF (SELECT count(*) FROM pg_index i WHERE i.indrelid = 'public.store_subaccounts'::regclass) <> 3
+  -- One store per subaccount code: UNIQUE over EVERY row, not a partial one.
+  -- A partial version of this index would let a superseded row's code be
+  -- re-used by another store, which is the exact failure it exists to stop.
+  IF NOT EXISTS (SELECT 1 FROM pg_index i
+                  WHERE i.indrelid = 'public.store_subaccounts'::regclass
+                    AND i.indexrelid::regclass::text = 'idx_store_subaccounts_code'
+                    AND i.indisunique AND i.indpred IS NULL) THEN
+    RAISE EXCEPTION 'v54: idx_store_subaccounts_code must be a UNIQUE index over every row; refusing';
+  END IF;
+
+  -- One recovery per Paystack refund id, and NULLs still allowed: a UNIQUE
+  -- index without the predicate would be wrong the other way round.
+  IF NOT EXISTS (SELECT 1 FROM pg_index i
+                  WHERE i.indrelid = 'public.store_refund_recoveries'::regclass
+                    AND i.indexrelid::regclass::text = 'idx_store_refund_recoveries_refund_id'
+                    AND i.indisunique AND i.indpred IS NOT NULL) THEN
+    RAISE EXCEPTION 'v54: idx_store_refund_recoveries_refund_id must be a partial UNIQUE index; refusing';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_index i WHERE i.indrelid = 'public.store_subaccounts'::regclass) <> 4
      OR (SELECT count(*) FROM pg_index i WHERE i.indrelid = 'public.store_agreement_acceptances'::regclass) <> 2
-     OR (SELECT count(*) FROM pg_index i WHERE i.indrelid = 'public.store_refund_recoveries'::regclass) <> 3 THEN
+     OR (SELECT count(*) FROM pg_index i WHERE i.indrelid = 'public.store_refund_recoveries'::regclass) <> 4 THEN
     RAISE EXCEPTION 'v54: the new tables do not carry exactly the expected indexes; refusing';
   END IF;
 END $$;

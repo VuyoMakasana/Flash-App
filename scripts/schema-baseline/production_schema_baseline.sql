@@ -2094,7 +2094,11 @@ CREATE UNIQUE INDEX idx_payment_methods_user_provider_fingerprint ON public.paym
 
 CREATE UNIQUE INDEX idx_settlement_config_one_active_global ON public.settlement_config USING btree (scope_type) WHERE (((scope_type)::text = 'global'::text) AND (is_active = true));
 
+CREATE UNIQUE INDEX idx_store_refund_recoveries_refund_id ON public.store_refund_recoveries USING btree (paystack_refund_id) WHERE (paystack_refund_id IS NOT NULL);
+
 CREATE UNIQUE INDEX idx_store_settlement_line_items_order_id ON public.store_settlement_line_items USING btree (order_id);
+
+CREATE UNIQUE INDEX idx_store_subaccounts_code ON public.store_subaccounts USING btree (subaccount_code);
 
 CREATE UNIQUE INDEX idx_store_subaccounts_one_active ON public.store_subaccounts USING btree (store_id) WHERE is_active;
 

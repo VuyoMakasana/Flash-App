@@ -19,9 +19,15 @@
 --   store_refund_recoveries -- what each store still owes Flash for refunds
 --     and chargebacks Flash absorbed. Money owed to Flash, recoverable only
 --     from Paystack's own refund and dispute records plus the orders table.
+--     Its UNIQUE index on paystack_refund_id goes too, so until the table is
+--     rebuilt nothing stops a retried webhook recording the same refund
+--     twice: rebuild the index with the table, never the table alone.
 --   store_subaccounts -- the Paystack subaccount codes. Recoverable from the
 --     Paystack dashboard, but every store's "Get paid" step would have to be
 --     redone to re-link them, and until it is, no partner order can split.
+--     Its UNIQUE index on subaccount_code goes too -- the guarantee that one
+--     code belongs to exactly one store, and so that a split can never pay
+--     the wrong shop. Same rule: rebuild the index with the table.
 --   stores.is_flash_owned -- costs nothing: v54 re-seeds it.
 --   the partner_stores switch row -- costs nothing: it is re-seeded false.
 -- It does NOT refuse on those rows. Once Stage 0 is live rows always exist,
@@ -67,6 +73,22 @@ BEGIN
   DROP TABLE IF EXISTS public.store_refund_recoveries;
   DROP TABLE IF EXISTS public.store_agreement_acceptances;
   DROP TABLE IF EXISTS public.store_subaccounts;
+
+  -- Nothing v54 created may survive the drops. The three money invariants
+  -- live in indexes on those tables (one active subaccount per store, one
+  -- store per subaccount code, one recovery per Paystack refund id), so an
+  -- index left behind would mean a table was left behind: asserted, not
+  -- assumed.
+  IF EXISTS (SELECT 1 FROM pg_class c
+              WHERE c.relkind = 'i' AND c.relnamespace = 'public'::regnamespace
+                AND c.relname IN ('idx_store_subaccounts_one_active',
+                                  'idx_store_subaccounts_code',
+                                  'idx_store_subaccounts_store_created',
+                                  'idx_store_refund_recoveries_store_status',
+                                  'idx_store_refund_recoveries_order',
+                                  'idx_store_refund_recoveries_refund_id')) THEN
+    RAISE EXCEPTION 'v54 rollback: a v54 index survived the table drops; refusing';
+  END IF;
 
   -- The column. Catalog-only; the seeded true for Flash Closet goes with it.
   IF EXISTS (SELECT 1 FROM pg_attribute a

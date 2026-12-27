@@ -17,6 +17,11 @@
  *     database rather than by controller discipline -- two concurrent bank
  *     changes cannot both commit and leave a later split picking whichever
  *     active row it read first;
+ *   - a subaccount code belongs to EXACTLY ONE store, active or superseded,
+ *     so a split built from a code can never pay the wrong shop;
+ *   - a Paystack refund id is recorded as owed ONCE, so a retried webhook
+ *     cannot double what a store is asked to pay back, while NULLs stay
+ *     free (the id is NULL until Paystack has issued the refund);
  *   - a store accepts a version of the agreement once, and a NEW version is a
  *     new row, so publishing v1 cannot inherit anyone's draft-0 acceptance;
  *   - store_refund_recoveries only accepts the four causes and three statuses
@@ -269,6 +274,7 @@ d('v54 partner stores (local Postgres)', () => {
     ]);
     expect(s.cons.map((c) => c.contype).sort()).toEqual(['c', 'c', 'c', 'f', 'f', 'p']);
     expect(s.idx.map((i) => i.name)).toEqual([
+      'idx_store_subaccounts_code',
       'idx_store_subaccounts_one_active',
       'idx_store_subaccounts_store_created',
       'store_subaccounts_pkey',
@@ -276,6 +282,11 @@ d('v54 partner stores (local Postgres)', () => {
     const oneActive = s.idx.find((i) => i.name === 'idx_store_subaccounts_one_active');
     expect(oneActive.indisunique).toBe(true);
     expect(oneActive.def).toContain('WHERE is_active');
+    // The code index is UNIQUE over EVERY row: a partial one would let a
+    // superseded row's code be claimed by another store.
+    const code = s.idx.find((i) => i.name === 'idx_store_subaccounts_code');
+    expect(code.indisunique).toBe(true);
+    expect(code.def).not.toContain('WHERE');
   });
 
   test('a store can have at most ONE active subaccount, enforced by the database', async () => {
@@ -294,6 +305,29 @@ d('v54 partner stores (local Postgres)', () => {
     // The superseded row is kept, never deleted: "which account did this
     // store's money settle to in March" must stay answerable.
     expect(rows.rows.map((r) => r.subaccount_code)).toContain(`ACCT_${storeId.slice(0, 8)}`);
+  });
+
+  test('a subaccount code belongs to exactly ONE store, active or superseded', async () => {
+    const a = await makeStore('code-a');
+    const b = await makeStore('code-b');
+    const shared = `ACCT_${tag.slice(-6)}_shared`;
+    await sub(a, { subaccount_code: shared });
+
+    // The failure this stops: store B's sales settling into store A's bank
+    // account, because a split is built from the code alone.
+    await expect(sub(b, { subaccount_code: shared }))
+      .rejects.toThrow(/idx_store_subaccounts_code/);
+
+    // Superseding A's row does NOT release the code -- the index is global,
+    // not WHERE is_active, so the superseded row still holds it.
+    await pool.query('UPDATE public.store_subaccounts SET is_active = false WHERE store_id = $1', [a]);
+    await expect(sub(b, { subaccount_code: shared }))
+      .rejects.toThrow(/idx_store_subaccounts_code/);
+    // B can of course register its own code.
+    await sub(b, { subaccount_code: `${shared}_b` });
+    expect((await pool.query(
+      'SELECT count(*)::int AS n FROM public.store_subaccounts WHERE subaccount_code = $1', [shared],
+    )).rows[0].n).toBe(1);
   });
 
   test('two stores may each have an active subaccount', async () => {
@@ -382,6 +416,55 @@ d('v54 partner stores (local Postgres)', () => {
       'id', 'order_id', 'store_id', 'amount', 'cause', 'status',
       'paystack_refund_id', 'resolved_at', 'admin_notes', 'created_at', 'updated_at',
     ]);
+
+    await pool.query('DELETE FROM public.store_refund_recoveries WHERE order_id = $1', [orderId]);
+    await pool.query('DELETE FROM public.orders WHERE id = $1', [orderId]);
+  });
+
+  test('a Paystack refund is recorded as owed ONCE, and NULLs are still allowed', async () => {
+    const storeId = await makeStore('refund-id');
+    const order = await pool.query(
+      `INSERT INTO public.orders (order_number, status, delivery_mode, subtotal, delivery_fee, total, store_id)
+       VALUES ($1, 'created', 'fleet', 100, 90, 190, $2) RETURNING id`,
+      [`${tag}-ORDER-RID`, storeId]);
+    const orderId = order.rows[0].id;
+    const row = (refundId) => pool.query(
+      `INSERT INTO public.store_refund_recoveries (order_id, store_id, amount, cause, status, paystack_refund_id)
+       VALUES ($1, $2, 100, 'refund', 'owed', $3)`,
+      [orderId, storeId, refundId]);
+
+    const rid = `RFND_${tag.slice(-6)}`;
+    await row(rid);
+    // The failure this stops: Paystack retries a webhook until it is
+    // acknowledged, and a retry must not double what the store owes.
+    await expect(row(rid)).rejects.toThrow(/idx_store_refund_recoveries_refund_id/);
+
+    // NULL is still allowed many times over: the id is NULL until Paystack
+    // has actually issued the refund, and several rows may be waiting.
+    await row(null);
+    await row(null);
+    await row(null);
+    const rows = await pool.query(
+      'SELECT paystack_refund_id FROM public.store_refund_recoveries WHERE order_id = $1', [orderId]);
+    expect(rows.rows).toHaveLength(4);
+    expect(rows.rows.filter((r) => r.paystack_refund_id === null)).toHaveLength(3);
+
+    // A different refund id on the same order is a separate record.
+    await row(`${rid}_2`);
+    expect((await pool.query(
+      'SELECT count(*)::int AS n FROM public.store_refund_recoveries WHERE order_id = $1', [orderId],
+    )).rows[0].n).toBe(5);
+
+    const idx = (await tableSnapshot('store_refund_recoveries')).idx;
+    expect(idx.map((i) => i.name)).toEqual([
+      'idx_store_refund_recoveries_order',
+      'idx_store_refund_recoveries_refund_id',
+      'idx_store_refund_recoveries_store_status',
+      'store_refund_recoveries_pkey',
+    ]);
+    const unique = idx.find((i) => i.name === 'idx_store_refund_recoveries_refund_id');
+    expect(unique.indisunique).toBe(true);
+    expect(unique.def).toContain('WHERE (paystack_refund_id IS NOT NULL)');
 
     await pool.query('DELETE FROM public.store_refund_recoveries WHERE order_id = $1', [orderId]);
     await pool.query('DELETE FROM public.orders WHERE id = $1', [orderId]);
