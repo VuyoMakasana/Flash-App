@@ -22,6 +22,9 @@ const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursServ
 const { recordCashCommission, checkCommissionBlock } = require('../services/driverCommissionService');
 const { sendPaymentAlertEmail, sendAdminAlertEmail } = require('../services/emailService');
 const { UUID_RE } = require('../middleware/validation');
+const {
+  orderIsCardOnly, CardOnlyError, CARD_ONLY_MESSAGE, CARD_ONLY_CODE,
+} = require('../services/partnerStores');
 
 // FI-292 (founder-approved wording, 2026-12-20). The driver app shows the
 // server's `error` text as is, so no driver-app update is needed. The
@@ -75,6 +78,15 @@ function comingSoonBody(names) {
     error: `${list} ${names.length === 1 ? 'is' : 'are'} coming soon and can't be bought yet. Please cancel this order and order again without ${names.length === 1 ? 'it' : 'them'}.`,
     code: 'ITEM_COMING_SOON',
   };
+}
+
+// FI-312 (partner stores Stage 0 PR 4): the answer when an order holds a
+// partner store's goods and cash was asked for. Shaped exactly like
+// comingSoonBody above -- a 409 with `error` (which every app build already
+// shows in its alert) and a machine-readable `code`. The wording is fixed in
+// code and founder-approved (2026-12-27).
+function cardOnlyBody() {
+  return { error: CARD_ONLY_MESSAGE, code: CARD_ONLY_CODE };
 }
 
 // E2 (pre-TestFlight): the answer for an order that is already paid. A 200,
@@ -197,6 +209,17 @@ class PaymentController {
         return res.status(409).json(comingSoonBody(comingSoon));
       }
 
+      // FI-312, partner stores Stage 0 PR 4: a partner store's goods are
+      // card-only. Checked here, before anything about the order changes, in
+      // the same place and the same way as the coming-soon check above, and
+      // scoped to this customer's own order. models/Payment.js carries the
+      // second, independent guard; see services/partnerStores.js.
+      const { cardOnly } = await orderIsCardOnly(orderId, client, { userId: req.userId });
+      if (cardOnly) {
+        await client.query('ROLLBACK');
+        return res.status(409).json(cardOnlyBody());
+      }
+
       result = await Payment.cashOnDelivery(orderId, req.userId, io, client);
 
       await updateOrderStatus(orderId, 'paid', {
@@ -234,6 +257,15 @@ class PaymentController {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      // The model's own card-only guard (models/Payment.js). Unreachable while
+      // the check above runs first, so it is never the customer's normal path
+      // -- but if it ever does fire it must answer the same 409 and the same
+      // message, not a bare 500 saying nothing. The store id is logged, never
+      // a name, address or bank detail.
+      if (err instanceof CardOnlyError) {
+        console.warn(`[Payment] cash refused: store ${err.storeId || 'unknown'} is card-only`);
+        return res.status(409).json(cardOnlyBody());
+      }
       console.error('[Payment] cashOnDelivery error:', err.message);
       return res.status(500).json({ error: 'Failed to set cash delivery' });
     } finally {

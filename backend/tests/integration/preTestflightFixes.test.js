@@ -85,12 +85,12 @@ d('pre-TestFlight fixes (real database)', () => {
     ({ FLASH_STORE_ADDRESS } = require('../../src/utils/geoBoundary'));
 
     const a = await pool.query(
-      `INSERT INTO stores (name, address, status, is_active, lat, lng) VALUES ($1, '7 Main Road, Gqeberha', 'approved', true, -33.884221, 25.5853185) RETURNING id`,
+      `INSERT INTO stores (name, address, status, is_active, is_flash_owned, lat, lng) VALUES ($1, '7 Main Road, Gqeberha', 'approved', true, true, -33.884221, 25.5853185) RETURNING id`,
       [`${tag} Shop`],
     );
     storeWithAddress = a.rows[0].id;
     const b = await pool.query(
-      `INSERT INTO stores (name, address, status, is_active, lat, lng) VALUES ($1, NULL, 'approved', true, -33.884221, 25.5853185) RETURNING id`,
+      `INSERT INTO stores (name, address, status, is_active, is_flash_owned, lat, lng) VALUES ($1, NULL, 'approved', true, true, -33.884221, 25.5853185) RETURNING id`,
       [`${tag} Bare`],
     );
     storeNoAddress = b.rows[0].id;

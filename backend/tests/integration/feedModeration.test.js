@@ -74,7 +74,7 @@ d('Feed moderation (real database)', () => {
 
     ids.admin = (await row(`INSERT INTO admins (name, email, password_hash) VALUES ($1, $2, 'x') RETURNING id`, [`${tag} Admin`, `${tag}-a@example.test`])).id;
     ids.admin2 = (await row(`INSERT INTO admins (name, email, password_hash) VALUES ($1, $2, 'x') RETURNING id`, [`${tag} Admin2`, `${tag}-b@example.test`])).id;
-    ids.store = (await row(`INSERT INTO stores (name, status, is_active) VALUES ($1, 'approved', true) RETURNING id`, [`${tag} Store`])).id;
+    ids.store = (await row(`INSERT INTO stores (name, status, is_active, is_flash_owned) VALUES ($1, 'approved', true, true) RETURNING id`, [`${tag} Store`])).id;
     ids.thandi = (await row(`INSERT INTO users (name, email, phone, password_hash) VALUES ('Thandi Mokoena', $1, '+27820000001', 'x') RETURNING id`, [`${tag}-t@example.test`])).id;
     ids.sipho = (await row(`INSERT INTO users (name, email, phone, password_hash) VALUES ('Sipho Dlamini', $1, '+27820000002', 'x') RETURNING id`, [`${tag}-s@example.test`])).id;
   }, 120000);

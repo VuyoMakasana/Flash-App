@@ -181,7 +181,7 @@ d('FI-187: an unpaid order holds its stock for 30 minutes, then gives it back on
     ({ UNPAID_CANCEL_MESSAGE } = require('../../src/services/unpaidOrderCancellation'));
 
     const s = await pool.query(
-      `INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, 'approved', true, -33.884221, 25.5853185) RETURNING id`, [tag],
+      `INSERT INTO stores (name, status, is_active, is_flash_owned, lat, lng) VALUES ($1, 'approved', true, true, -33.884221, 25.5853185) RETURNING id`, [tag],
     );
     storeId = s.rows[0].id;
     const p = await pool.query(

@@ -1,6 +1,7 @@
 const BaseModel = require("./BaseModel");
 const { toPublicProduct, productPhotos } = require("../utils/productCatalog");
 const { commenterName } = require("../utils/feedText");
+const { customerStoreFilterSql } = require("../services/partnerStores");
 
 // Feed phase 1 (founder plan, 2026-12-20): stores post, customers read, like,
 // comment, report and block.
@@ -10,11 +11,22 @@ const { commenterName } = require("../utils/feedText");
 // is active and approved (the same rule the catalog applies, Inventory.js).
 // Customer posts (user_id set) are never shown: customers can't post in
 // phase 1, so any that exist are from before it.
-const POST_IS_VISIBLE = `fp.store_id IS NOT NULL
+//
+// Partner stores Stage 0 PR 4: `partnerFilter` adds "and it is Flash's own
+// stock" to that same store row while the `partner_stores` switch is off, so
+// a partner store's posts -- and the product cards tagged on them -- are not
+// shown, for the same reason and in the same clause as a suspended store's.
+// The Feed switch is ON in production, so without this a partner store's posts
+// would reach customers while the partner side is still off. It is '' when
+// partner stores are live, leaving today's SQL unchanged.
+//
+// Every caller resolves the fragment BEFORE opening a transaction and passes
+// it in (see services/partnerStores.js for why that matters).
+const postIsVisibleSql = (partnerFilter) => `fp.store_id IS NOT NULL
       AND fp.is_active = true
       AND fp.removed_by_admin = false
       AND EXISTS (SELECT 1 FROM stores s
-                   WHERE s.id = fp.store_id AND s.is_active = true AND s.status = 'approved')`;
+                   WHERE s.id = fp.store_id AND s.is_active = true AND s.status = 'approved'${partnerFilter})`;
 
 // A tagged product a customer can see: active, and from the post's own store.
 // feed_post_products.product_id and store_id are varchar (from before stores
@@ -33,6 +45,7 @@ class Feed extends BaseModel {
   // GET /api/feed. Newest first; `limit` is capped by the controller.
   static async getFeed(userId, page = 1, limit = 20) {
     const offset = (page - 1) * limit;
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
     const result = await this.query(
       `SELECT fp.id, fp.caption, fp.image_url, fp.image_urls, fp.likes_count, fp.comments_count,
               fp.created_at, s.id AS store_id, s.name AS store_name, s.logo_url AS store_logo_url,
@@ -102,9 +115,16 @@ class Feed extends BaseModel {
   }
 
   // The post, if customers can see it; locked when `lock` (for writes).
-  static async visiblePost(runner, postId, { lock = false } = {}) {
+  //
+  // `partnerFilter` comes from the caller, which resolves it before opening
+  // any transaction. Callers that are not in one may leave it out and it is
+  // resolved here; a caller that passes `runner` as a transaction client MUST
+  // pass it (toggleLike and addComment both do), so the switch is never read
+  // while a transaction is holding a pool connection.
+  static async visiblePost(runner, postId, { lock = false, partnerFilter = null } = {}) {
+    const filter = partnerFilter === null ? await customerStoreFilterSql("s") : partnerFilter;
     const result = await runner.query(
-      `SELECT fp.id FROM feed_posts fp WHERE fp.id = $1 AND ${POST_IS_VISIBLE}${lock ? " FOR UPDATE OF fp" : ""}`,
+      `SELECT fp.id FROM feed_posts fp WHERE fp.id = $1 AND ${postIsVisibleSql(filter)}${lock ? " FOR UPDATE OF fp" : ""}`,
       [postId],
     );
     return result.rows[0] || null;
@@ -114,8 +134,9 @@ class Feed extends BaseModel {
   // post row is locked), and the count is recounted, so a double tap can't
   // error or leave it wrong. Null if customers can't see the post.
   static async toggleLike(postId, userId) {
+    const partnerFilter = await customerStoreFilterSql("s");
     return this.inTransaction(async (client) => {
-      if (!(await this.visiblePost(client, postId, { lock: true }))) throw NOT_FOUND;
+      if (!(await this.visiblePost(client, postId, { lock: true, partnerFilter }))) throw NOT_FOUND;
       const removed = await client.query(
         "DELETE FROM feed_likes WHERE post_id = $1 AND user_id = $2 RETURNING id",
         [postId, userId],
@@ -167,8 +188,9 @@ class Feed extends BaseModel {
 
   // FI-299: only on a visible post. The comment and the count commit together.
   static async addComment(postId, userId, content) {
+    const partnerFilter = await customerStoreFilterSql("s");
     return this.inTransaction(async (client) => {
-      if (!(await this.visiblePost(client, postId, { lock: true }))) throw NOT_FOUND;
+      if (!(await this.visiblePost(client, postId, { lock: true, partnerFilter }))) throw NOT_FOUND;
       const inserted = await client.query(
         `INSERT INTO feed_comments (post_id, user_id, content) VALUES ($1, $2, $3)
          RETURNING id, post_id, content, created_at, true AS is_mine,
@@ -215,6 +237,7 @@ class Feed extends BaseModel {
   // A customer reports someone else's comment on a visible post. The post is
   // taken from the comment, never from the client.
   static async reportComment(commentId, reporterId, reason, details) {
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
     const result = await this.query(
       `SELECT fc.id, fc.post_id, fc.user_id FROM feed_comments fc
          JOIN feed_posts fp ON fp.id = fc.post_id
@@ -249,6 +272,7 @@ class Feed extends BaseModel {
   // deleted, on a visible post), so a comment id can't be used to look up
   // anyone's name. Returns { name } or "not_found" / "self".
   static async blockCommentAuthor(commentId, blockerId) {
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
     const result = await this.query(
       `SELECT fc.user_id, u.name FROM feed_comments fc
          JOIN users u ON u.id = fc.user_id

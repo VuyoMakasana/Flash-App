@@ -30,13 +30,22 @@
 // row, on a cold start, or if the check fails, the Feed is off. People on the
 // preview list (FEED_PREVIEW_USER_IDS) see it while it's off; see
 // services/feedAccess.js.
+//
+// partner_stores (v54, partner stores Stage 0) is not a route guard either: a
+// 503 would break the whole catalog. It leaves a partner store's products,
+// stores and Feed posts out of every customer-facing read while it is off
+// (services/partnerStores.js), the same way a suspended store's already drop
+// out. It fails CLOSED: with no row, on a cold start, or if the check fails,
+// partner stores stay hidden -- which is today's behaviour exactly, since
+// Flash Closet is never filtered. Partner-store orders are card-only whatever
+// this switch says; that guard is deliberately unconditional.
 const KEYS = Object.freeze([
   'card_payments', 'new_orders', 'cash_orders', 'driver_payouts',
   'store_portal_writes', 'signups', 'premium', 'boosts',
-  'driver_free_month', 'feed',
+  'driver_free_month', 'feed', 'partner_stores',
 ]);
 
-const FAIL_CLOSED = new Set(['driver_payouts', 'premium', 'boosts', 'feed']);
+const FAIL_CLOSED = new Set(['driver_payouts', 'premium', 'boosts', 'feed', 'partner_stores']);
 
 const CACHE_MS = 15 * 1000;
 
@@ -53,6 +62,11 @@ const MESSAGES = Object.freeze({
   boosts: "This feature isn't available yet.",
   // Feed phase 1: same wording as premium and boosts (not yet founder-approved).
   feed: "This feature isn't available yet.",
+  // partner_stores guards no route, so this message is never shown to anyone:
+  // it exists because getStatus() publishes one per key. The refusal a customer
+  // can really see from the partner-store work is the card-only one, in
+  // services/partnerStores.js (CARD_ONLY_MESSAGE), which the founder approved.
+  partner_stores: "This feature isn't available yet.",
 });
 
 const REASON_MAX = 500;

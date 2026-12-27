@@ -22,6 +22,7 @@ jest.mock('../../src/config/database', () => {
         'card_payments', 'new_orders', 'cash_orders', 'driver_payouts',
         'store_portal_writes', 'signups', 'premium', 'boosts',
         'driver_free_month', 'feed', // rows since v50
+        'partner_stores',               // row since v54
       ].map((key) => ({ key, enabled: true }));
     }
     return [];
@@ -96,6 +97,11 @@ const GUARDED = [
   ['patch', `/api/store-feed/${ORDER}/photos`, {}, 'store_portal_writes'],
   ['delete', `/api/store-feed/${ORDER}`, {}, 'store_portal_writes'],
 ];
+
+// partner_stores is deliberately absent from GUARDED: it is not a route guard
+// (docs/KILL_SWITCHES.md). It filters a partner store's products, stores and
+// Feed posts out of customer reads, which tests/integration/
+// partnerStoreVisibility.test.js proves against a real database.
 
 // Never blocked by any switch (approved list).
 const NEVER_BLOCKED = [

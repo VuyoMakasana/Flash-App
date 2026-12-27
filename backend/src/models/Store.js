@@ -1,4 +1,5 @@
 const BaseModel = require("./BaseModel");
+const { customerStoreFilterSql } = require("../services/partnerStores");
 
 // Admin Platform Phase 3 (docs/audits/MULTI_TENANT_ARCHITECTURE_BLUEPRINT.md).
 // Adapted from the reasoned prior-art version on production-readiness-audit,
@@ -199,10 +200,18 @@ class Store extends BaseModel {
   // claim, per MULTI_TENANT_ARCHITECTURE_BLUEPRINT.md §1.5), so only the
   // safe PUBLIC_COLUMNS allowlist above is ever selected — never listAll()'s
   // `SELECT *`, which includes owner contact info.
+  //
+  // Partner stores Stage 0 PR 4: while the `partner_stores` switch is off, a
+  // partner store is left out of the public directory and its detail page
+  // 404s, for the same reason and in the same clause as a suspended store.
+  // The fragment is '' when partner stores are live. See
+  // services/partnerStores.js; the switch is resolved before the query so
+  // nothing here ever runs inside somebody else's transaction.
   static async listActive(page = 1, limit = 20) {
     const offset = (page - 1) * limit;
+    const partnerFilter = await customerStoreFilterSql('stores');
     const result = await this.query(
-      `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE is_active = true AND status = 'approved' ORDER BY created_at LIMIT $1 OFFSET $2`,
+      `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE is_active = true AND status = 'approved'${partnerFilter} ORDER BY created_at LIMIT $1 OFFSET $2`,
       [limit, offset],
     );
     return result.rows;
@@ -211,8 +220,9 @@ class Store extends BaseModel {
   // Single-store-detail counterpart to listActive — same public column
   // allowlist, used by the storefront's individual store page.
   static async findPublicById(id) {
+    const partnerFilter = await customerStoreFilterSql('stores');
     const result = await this.query(
-      `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE id=$1 AND is_active = true AND status = 'approved'`,
+      `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE id=$1 AND is_active = true AND status = 'approved'${partnerFilter}`,
       [id],
     );
     return result.rows[0] || null;
