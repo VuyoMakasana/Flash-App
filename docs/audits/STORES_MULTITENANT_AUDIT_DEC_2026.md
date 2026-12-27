@@ -116,6 +116,8 @@ Supplied by the founder. I have not contacted Paystack and cannot test any of th
 | S-22 | Low | Open Feed items FI-304, FI-305, FI-306, FI-308, FI-311 (unchanged) | 1 | existing |
 | S-23 | **Critical** (gate) | No store-agreement clause lets Flash recover refunds and chargebacks from a store; both can land on Flash's balance under split payments (added 22 Dec from Paystack's answers) | 5, 8 | **FI-326** |
 
+> **Correction, 2026-12-27 (Stage 0 PR 1).** Two statements in this audit — S-10 in the table above and step 6 of §2 — say the bank-details page is hidden because `/banks` fails on a **test** Paystack key. **That is stale: production's Paystack key is LIVE and South African**, founder-confirmed on 2026-12-27 and evidenced by a real R400 card order charged and refunded on 2026-12-23, which a `sk_test_` key cannot do (`paystackService.request` throws on any `sk_test_` call when `NODE_ENV=production`). Both lines are left as written, with this note, rather than rewritten — this is a dated audit. The page is still retired rather than restored, because it builds a transfer recipient and not a split subaccount; see [`STORES_STAGE0_DESIGN_RECORD_DEC_2026.md`](STORES_STAGE0_DESIGN_RECORD_DEC_2026.md) §1 and §6.
+
 ---
 
 ## 1. Store Feed stability (Feed is ON in production)
