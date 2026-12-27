@@ -4,6 +4,75 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-27 — partner stores, Stage 0: card-only, and the switch becomes real (`feat/partner-stores-card-only`, PR 4 of 14)
+
+**Closes FI-312 and FI-372. No migration, no schema change, no dependency, no env var, no app code, nothing touched on production.** `partner_stores` stays seeded off; `cash_orders` is untouched. v54 was applied and verified on production earlier the same day (step E, 2026-12-27 14:33 SAST; production schema = AFTER `0dcf30ea…`, 76 tables), so this code ships against a database that already has `stores.is_flash_owned` and the switch row.
+
+### What it does
+
+**1. Partner stores are card-only, on both paths (FI-312).** `cash_to_collect` is the WHOLE order total, item money included, so a cash order hands the driver a partner store's takings to carry on its behalf — Flash holding a store's money, the one thing Stage 0 forbids outright.
+
+- `controllers/paymentController.cashOnDelivery` answers **409 `STORE_CARD_ONLY`** before anything about the order changes, in the same place and the same shape as the existing coming-soon check. Message, founder-approved 2026-12-27: *"This shop takes card payments only. Nothing has been charged — please pay by card."*
+- `models/Payment.cashOnDelivery` throws `CardOnlyError` inside its own transaction, on the same client as the UPDATE it guards, so no future caller can write cash onto a partner order by coming in another way. The controller's `catch` maps that error to the **same 409**, never a bare 500.
+- **Two independent questions, per the founder's review:** is `orders.store_id` a partner store, *and* is **any** item's store one (`order_items` → `flash_inventory` → `stores`). Today an order can only ever carry one store — `models/Order.js` refuses a basket from more than one (`inventoryStoreIds.size > 1`), derives `store_id` from the same locked reads the items come from, and is the only path that writes `order_items` (`Return.js` writes a return order with no items and `payment_method='store_account'`). So the second question can never find a store the first does not; it is there so Stage 1's multi-store cart cannot quietly reopen FI-312, and because `store_id` is the only answer left if a product row is later deleted.
+- The read is **scoped to the caller's own order**, so it cannot be used to probe whose shop someone else's order id belongs to.
+- **Deliberately unconditional on the switch.** With `partner_stores` off a partner item cannot reach an order at all, so making this conditional could only ever open a hole, never close one.
+
+**2. `partner_stores` filters four customer-facing reads, not three (FI-372 + the founder's review).** The plan said three and claimed "nowhere else"; the founder asked for that to be proven rather than assumed, and the proof found a fourth: `models/Feed.js` carries its own copy of the "store is live" condition, and the `feed` switch is **ON in production**, so a partner store's posts and the product cards tagged on them would have reached customers while the partner side was still off.
+
+| Customer-facing read | Verdict |
+|---|---|
+| `models/Inventory.js` — `getProducts`, `getProduct` (`/api/inventory`, the highest-traffic read in the app) | **Gets the filter** |
+| `models/Store.js` — `listActive`, `findPublicById` (`/api/stores`) | **Gets the filter** |
+| `models/Order.js` — the locked item read in `create` (checkout) | **Gets the filter.** A hidden product is also a refused order — the pairing H4 established |
+| `models/Feed.js` — `POST_IS_VISIBLE` (`getFeed`, `visiblePost`, `reportComment`, `blockCommentAuthor`) | **Gets the filter** — the one the plan missed |
+| `models/Feed.js` — `taggedProducts` | **Covered transitively**: only `getFeed` calls it, with post ids the filter has already decided, and the join is scoped to the post's own store |
+| `models/StoreFeedPost.js` | **No** — store portal, every query scoped to `req.storeId` from the login token |
+| `controllers/storeInventoryController.js` | **No** — store portal; it owns its own store-scoped queries and never imports `Inventory` (its own comment says so) |
+| `adminPanel.js`, `adminFeedModeration.js`, `models/DigestStats.js`, `models/Admin.js` | **No** — admin reads. An admin must see everything, including a store that is not live |
+| `models/Boost.js` (product read), the `store_promotions` read in `Order.create` | **No** — admin-only (`requireRole('admin')`); the promotion read is global and about price, not visibility |
+| `models/Order.js` order-items join, `models/Return.js` | **No** — reads of an order already placed. Hiding its items would break tracking and returns |
+| `models/Trends.js` | **No** — reads only `browsing_events` and `order_items`/`orders`; it never touches a live product or store row |
+| `utils/productCatalog.js` | **No** — pure formatting, no SQL |
+| `models/Store.js` — `findById`, `getDefaultStoreId`, `listByStatus`, `listAll`; `storeBankingController`, `middleware/auth`, `emailService` | **No** — internal, admin or store-login reads, none customer-facing |
+
+**3. The store portal and the admin panel are untouched** (the founder's condition 3), which is why a partner store always sees its own products and an admin always sees everything. Both are pinned by tests.
+
+### How it is built
+
+One new service, `services/partnerStores.js`, is the only place that knows the rules. `stores.is_flash_owned` is **never read as a bare column**: `isFlashOwnedSql()` reads the row as JSON (`to_jsonb(s) ->> 'is_flash_owned'`), the same trick `inventorySchema.comingSoonSql` uses for v49, so every query is valid whether or not v54 is applied — no cache, no retry, no deploy-order hazard. **An unknown value means FLASH-OWNED**, the opposite of `coming_soon`'s default, because before v54 no partner store can exist and the opposite default would empty the whole catalog and stop every checkout if v54 were rolled back. **The cost of that default is written down** in the design record §3 and `KILL_SWITCHES.md`, at the founder's instruction: a v54 rollback while a partner store was approved would make its orders cash-payable again (impossible today, and PR 7's split builder independently requires an *active* subaccount).
+
+**No extra database round trip per request** (the founder's condition 4, checked before building): `featureIsOn` → `featureSwitches.isEnabled` → `ensureFresh()`, which returns immediately while `now() - checkedAt < CACHE_MS` (15 s) and de-duplicates concurrent refreshes through `inflight`. One `SELECT key, enabled FROM feature_switches` per 15 s per process, shared by every key and every caller. The filter is nevertheless **always resolved before a transaction opens** and passed in — the one call in 15 s that does read would need a second pool connection, and asking for one while a transaction holds one can exhaust a 30-connection pool under load. That is why `Order.create`, `Feed.toggleLike` and `Feed.addComment` resolve it above their `transaction(...)` call.
+
+### Files changed
+
+**New:** `backend/src/services/partnerStores.js`; `backend/tests/unit/partnerStoresCardOnly.test.js`; `backend/tests/integration/partnerStoreVisibility.test.js`.
+
+**Backend source (7):** `services/featureSwitches.js` (`partner_stores` into `KEYS`, `MESSAGES`, `FAIL_CLOSED` — all of FI-372); `models/Inventory.js`, `models/Store.js`, `models/Order.js`, `models/Feed.js` (the filter, ANDed into the existing clause); `models/Payment.js` (the model-side cash guard); `controllers/paymentController.js` (the 409 and the error mapping).
+
+**Tests (14):** the two new files; `featureSwitches.test.js` (the exact `FAIL_CLOSED` and `MESSAGES` assertions); `featureSwitchGuards.test.js` (the mocked switch rows, plus a note on why `partner_stores` is deliberately absent from `GUARDED` — it guards no route); `storeModel.test.js` (finds the stores query by what it selects rather than by call position, now that the switch read precedes it, plus two new assertions); and ten integration files whose store fixtures now say `is_flash_owned = true`, because v54's seed matches only Flash Closet's real production id, so a store a test creates is a partner store by default: `capDropStock`, `comingSoonProducts`, `unpaidStockHold`, `preTestflightFixes`, `storePickupLocation`, `storeProductVisibility`, `storeNewOrderAlert`, `storeAlertConcurrency`, `feedPhase1`, `feedModeration`.
+
+**Docs:** `KILL_SWITCHES.md`, `FOUND_ISSUES.md`, the Stage 0 design record.
+
+### Verification — real numbers
+
+- **Full backend suite, before (main `e2c59d2`): 170 suites / 2809 tests passed, 548.8 s.**
+- **Full backend suite, after: 172 suites / 2841 tests passed, 0 failed, 571.1 s.** Run on the local Docker Postgres with v54 applied.
+- `tests/integration/partnerStoreVisibility.test.js`: **18 tests passed** against a real database. Two stores identical in every respect but the flag, each with a product and a Feed post with a tagged product card.
+- `tests/unit/partnerStoresCardOnly.test.js`: **12 tests passed.**
+- The ten fixture-corrected integration files: **128 tests passed** together.
+- **The Feed filter was proven load-bearing, not decorative:** with that one filter reverted and nothing else changed, the Feed test fails; restored, it passes. That is the founder's finding confirmed by experiment rather than by argument.
+- **An intermediate full run caught a real break** this PR had caused — `storeModel.test.js` asserted the stores query was `pool.query.mock.calls[0]`, which the switch read now precedes. Fixed by finding the call by what it selects from; the first full run was 171/1 failed before that.
+- FI-372 is proven through the **real admin mechanism**: the integration test flips the switch with `featureSwitches.setSwitch('partner_stores', …)` — the exact call the panel's "Switch on"/"Switch off" makes, the one that used to throw `Unknown feature switch` — and asserts the `feature_switch_changed` audit row.
+
+### Honest limits
+
+- **The cash refusal cannot be field-proven on production right now.** `cash_orders` is off, so every cash request already gets a 503 from `requireFeature` before reaching this check. It is proven in tests and locally; it is not proven against production traffic, and will not be until cash is switched on.
+- **Nothing here has been seen on a real phone.** No app code changed, and the refusal is a server answer the existing app shows in its alert (`error`), but that has not been observed on a device.
+- An approved partner store with the switch on would be orderable before PR 7 exists. The §1 gate (no partner store approved until PRs 2, 4 and 7 are live) is what prevents that, and PR 8 enforces it in code. PR 4 does not weaken it.
+
+---
+
 ## 2026-12-27 — partner stores, Stage 0: migration v54, a file only (`feat/v54-partner-stores`, PR 3 of 14)
 
 **A migration file, its rollback, its tests and the documentation. No code reads any of it** — that is PR 4. Not applied to production: the founder applies it through `PROD_MIGRATIONS.md` steps A–E after merge. Opens **FI-372**; closes nothing.
