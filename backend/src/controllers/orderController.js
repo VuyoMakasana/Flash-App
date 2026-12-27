@@ -41,8 +41,17 @@ function refreshInventoryCache({ refusal = false, now = Date.now() } = {}) {
 }
 const s3Service = require('../services/s3Service');
 const {
-  isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, FLASH_STORE_LOCATION, logServiceAreaRefusal, REFUSAL_KINDS,
+  isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE, logServiceAreaRefusal, REFUSAL_KINDS,
 } = require('../utils/geoBoundary');
+const alertService = require('../services/alertService');
+
+// A store whose coordinates are missing fails EVERY checkout from that store
+// (Order.create, FI-094), so the alert must be raised once and then stop:
+// without this, one cleared coordinate would spend the whole daily alert-email
+// budget on the same message and silence every other alert. Per process, so a
+// restart re-arms it -- the same shape alertService uses for its own
+// announcedMissingChannel set.
+const alertedStoreLocations = new Set();
 
 // Errors thrown by Order.create's item checks (an item that is not a real,
 // active product of an approved store, C3/H4 #94) and inventory stock checks
@@ -121,11 +130,10 @@ class OrderController {
 
     // Flash only operates within Nelson Mandela Bay — the Play Store can
     // restrict which countries install the app, but not which cities, so
-    // this has to be enforced here. Pickup is always Flash's one fixed
-    // store location (FLASH_STORE_LOCATION), not client-supplied — there is
-    // no multi-vendor "stores" concept in this codebase, so trusting a
-    // client-sent pickup coordinate for something that never changes would
-    // just be an unnecessary way for a bad client to bypass this check.
+    // this has to be enforced here. The pickup point is never client-supplied:
+    // it is the serving store's own lat/lng, read inside Order.create from the
+    // same store the basket's items were derived from (FI-094). This used to
+    // be the one fixed FLASH_STORE_LOCATION constant, passed from here.
     // Dropoff (the customer's actual delivery point) must be freshly
     // supplied and inside the boundary; missing coordinates are rejected
     // rather than silently allowed through unchecked.
@@ -154,8 +162,9 @@ class OrderController {
         dropoff_mall_id,
         pickup_address,
         dropoff_address,
-        pickup_lat: FLASH_STORE_LOCATION.lat,
-        pickup_lng: FLASH_STORE_LOCATION.lng,
+        // pickup_lat/pickup_lng are intentionally NOT passed, for the same
+        // reason store_id is not: Order.create reads them off the serving
+        // store's own row (FI-094).
         dropoff_lat,
         dropoff_lng,
       });
@@ -172,6 +181,38 @@ class OrderController {
       if (err.code === 'OUT_OF_STOCK' || err.code === 'ITEM_UNAVAILABLE') {
         refreshInventoryCache({ refusal: true });
         return res.status(400).json({ error: err.message, code: err.code, items: err.items });
+      }
+      // FI-094: the serving store has no pickup coordinates, so the order was
+      // refused rather than sent to a guessed location. Nothing the customer
+      // did caused this and nothing they can do will fix it, so it is a 400
+      // they can read AND an instant alert: in production this can only mean
+      // a store's coordinates were removed in the admin panel, and until they
+      // are put back every checkout from that store fails the same way.
+      if (err.code === 'STORE_NO_LOCATION') {
+        if (err.storeId && !alertedStoreLocations.has(err.storeId)) {
+          alertedStoreLocations.add(err.storeId);
+          // Built exactly as sosController builds its admin link: the API's
+          // own public host in production (the admin panel is served by the
+          // BACKEND at /admin-panel, never APP_URL, which is the public
+          // site), and no link at all anywhere else. @adminjs/sql names the
+          // resource after its table, so "stores"; "edit" is the action with
+          // the lat/lng fields on it. No new env var.
+          const adminLink = process.env.NODE_ENV === 'production'
+            ? `https://api.flashdelivery.co.za/admin-panel/resources/stores/records/${err.storeId}/edit`
+            : null;
+          alertService.raise({
+            event: 'store_location_missing',
+            lines: [
+              `Store ID: ${err.storeId}`,
+              'This store has no pickup coordinates saved, so checkout fails for every',
+              'basket of its products — the delivery fee cannot be priced, the driver has',
+              'nowhere to collect from, and no driver can be matched to it.',
+              'Save the shop location on the store record to clear it.',
+            ],
+            link: adminLink,
+          }).catch((alertErr) => console.error('[Order] store-location alert failed:', alertErr.message));
+        }
+        return res.status(400).json({ error: err.message, code: err.code });
       }
       // Price validation and stock errors are client mistakes — return 400.
       // Everything else is an unexpected server fault — return 500.

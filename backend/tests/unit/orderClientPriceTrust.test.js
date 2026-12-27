@@ -35,6 +35,10 @@ function makeClient({ inventory }) {
         const row = inventory[params[0]];
         return { rows: row ? [row] : [] };
       }
+      // FI-094: the pickup point is read off the serving store's own row.
+      if (text.includes('FROM stores WHERE id')) {
+        return { rows: [{ name: 'Flash Closet', address: '1 Test Road', lat: -33.884221, lng: 25.5853185 }] };
+      }
       if (text.includes('premium_subscriptions')) return { rows: [] };
       if (text.includes('INSERT INTO orders')) {
         captured.insertOrderParams = params;

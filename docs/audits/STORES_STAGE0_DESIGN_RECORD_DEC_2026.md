@@ -88,7 +88,9 @@ Easier. Today "which store owns this money" is implied by code comments saying t
 
 **Customers.** Nothing until the founder switches `partner_stores` on. While it is off — and it **fails closed**, so no row also means off — partner-store products are filtered out of `/api/inventory` and `/api/storefront` exactly as a suspended store's are today. Once on: products show which shop they come from, a shop page exists, and partner items are **card-only**, refused server-side with a plain message. *Unchanged:* prices, the delivery fee (R90 / R180), cart, checkout, tracking, returns, the Feed.
 
-**Flash Closet.** Nothing, deliberately, and this is the most-tested claim in the whole stage. Seeded `is_flash_owned = true`; no subaccount; no split; cash still available; commission still stamped at completion. *The one risk* is PR 2 reading `stores.lat/lng` instead of the constant. Production's row is identical to `FLASH_STORE_LOCATION` (§1), so it is a no-op — and PR 2 additionally falls back to `FLASH_STORE_LOCATION` when a **Flash-owned** store has no coordinates, so even a NULL row cannot move a fee.
+**Flash Closet.** Nothing, deliberately, and this is the most-tested claim in the whole stage. Seeded `is_flash_owned = true`; no subaccount; no split; cash still available; commission still stamped at completion. *The one risk* is PR 2 reading `stores.lat/lng` instead of the constant. Production's row is identical to `FLASH_STORE_LOCATION` (§1), so it is a no-op.
+
+> **Corrected 2026-12-27, when PR 2 was built.** The Flash-owned fallback described here was **not** built: it needs `stores.is_flash_owned`, which does not exist until migration v54 (PR 3), and PR 2 carries no migration. **Any** store with no coordinates has its orders refused. Hard-coding Flash Closet's UUID in PR 2 is what §2 below argues against, and falling back for every store would have preserved FI-094 for partner stores. The reachable consequence — an admin can blank `stores.lat/lng`, and after PR 2 that stops every checkout from that store — is covered by an instant `store_location_missing` alert (store id and admin link only) and recorded as **FI-371**, to be fixed with PR 9.
 
 **Drivers.** The pickup point becomes the store's own location instead of always Flash Closet's. For a Flash Closet order that is the same coordinate. *Unchanged:* **the driver app is not touched at all — no driver OTA in this stage**; auto-match's logic; the 75% payout rule; the stop flow. *Risk:* an order for a store with no coordinates would send a driver nowhere — prevented by refusing such an order at creation and by the approval gate making a location mandatory.
 
@@ -157,24 +159,31 @@ The completion-time stamp keeps its existing guards (`COALESCE(store_commission,
 
 ### 5.4 Does 10% cover the Paystack fee? — the worked example
 
-**The fee is an input, not a fact I could verify.** Paystack's official pricing page refuses automated fetches (HTTP 403). Third-party South African sources agree on **2.9% + R1.00 per local card transaction, excluding VAT**, with the R1.00 waived under R10 — but none is authoritative. **The founder must confirm the real rate on the live dashboard, including whether 15% VAT is added.** Both columns are shown below so the answer holds either way.
+**The fee is CONFIRMED** (founder, 2026-12-27, read off Paystack's own South African pricing page, which refuses automated fetches — HTTP 403 — so it had to be read by a person):
+
+- **Local cards: 2.9% + R1.00 excluding VAT**, with the R1.00 **waived on transactions under R10**.
+- **International cards: 3.1% + R1.00 excluding VAT.**
+
+**Flash is not VAT-registered**, so the 15% VAT on those fees cannot be claimed back — it is a real cost, and the **inc-VAT figures are the authoritative ones throughout this document**. Effective local-card rate: **3.335% + R1.15**. (The ex-VAT column stays below only as the arithmetic's first step; every conclusion is drawn from the inc-VAT column.)
 
 Flash's gross on a partner order = 10% of the item value + the whole delivery fee. The driver takes 75% of the fee (`max(R10, 25%)` stays with Flash), and the Paystack fee is charged on the **whole** amount the customer pays — the store's share included.
 
-| Item value | Delivery | Customer pays | Store receives | Driver | Paystack fee (ex VAT) | **Flash net** (ex VAT) | **Flash net** (inc 15% VAT) |
+| Item value | Delivery | Customer pays | Store receives | Driver | Paystack fee ex VAT | Paystack fee **inc VAT** | **Flash net (inc VAT)** |
 |---|---|---|---|---|---|---|---|
-| R500 | R90 (near) | R590 | R450 | R67.50 | R18.11 | **R54.39** | R51.67 |
-| R150 | R90 (near) | R240 | R135 | R67.50 | R7.96 | **R29.54** | R28.35 |
-| R100 | R180 (far) | R280 | R90 | R135 | R9.12 | **R45.88** | R44.51 |
-| R50 | R180 (far) | R230 | R45 | R135 | R7.67 | **R42.33** | R41.18 |
-| R5,000 | R90 (near) | R5,090 | R4,500 | R67.50 | R148.61 | **R373.89** | R351.60 |
+| R500 | R90 (near) | R590 | R450 | R67.50 | R18.11 | R20.83 | **R51.67** |
+| R150 | R90 (near) | R240 | R135 | R67.50 | R7.96 | R9.15 | **R28.35** |
+| R100 | R180 (far) | R280 | R90 | R135 | R9.12 | R10.49 | **R44.51** |
+| R50 | R180 (far) | R230 | R45 | R135 | R7.67 | R8.82 | **R41.18** |
+| R5,000 | R90 (near) | R5,090 | R4,500 | R67.50 | R148.61 | R170.90 | **R351.60** |
+
+All figures are the inc-VAT ones an unregistered Flash actually bears. An international card costs 0.2 percentage points more (3.1% + R1 ex VAT, so 3.565% + R1.15 inc), which on the R590 charged in the R500 line costs a further R1.36 — it changes nothing about the conclusion.
 
 **The answer: yes, with room, and Flash's net is never negative.**
 
 Two things worth seeing, because they are not obvious:
 
 1. **On small items the commission alone does not cover the gateway fee — Flash's 25% delivery-fee cut absorbs it.** Break-even, where 10% of the item value exactly equals the fee on the whole transaction (inc VAT): **item value ≈ R62 for a near delivery, ≈ R107 for a far one**. Below that the commission is in deficit on its own. It never matters in practice because Flash's cut of the fee is R22.50 (near) or R45 (far), against a gateway fee of about R4 (near) to R7 (far) on a delivery-only amount, so the floor on Flash's net per split order is about **R18 (near) / R38 (far)** even on a near-worthless item.
-2. **Flash pays the gateway fee on the store's share too,** since the fee is charged on the full transaction. That is what makes the commission rate the real constraint: it must stay comfortably above the fee percentage (~3.3% inc VAT) at any item value. **10% is comfortable. At 5% the commission alone would be in deficit on any item under about R250 (near) or R430 (far) — most of the catalogue — and a rate near the fee itself (~3.3%) would leave Flash earning nothing on the store's goods at all.**
+2. **Flash pays the gateway fee on the store's share too,** since the fee is charged on the full transaction. That is what makes the commission rate the real constraint: it must stay comfortably above the fee percentage (**3.335% inc VAT** on local cards) at any item value. **10% is comfortable. At 5% the commission alone would be in deficit on any item under about R250 (near) or R430 (far) — most of the catalogue — and a rate near the fee itself (3.335%) would leave Flash earning nothing on the store's goods at all.**
 
 ### 5.5 Gates, enforced in code
 
@@ -223,7 +232,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | # | PR | Stage item | Needs |
 |---|---|---|---|
 | 1 | **This one.** Design record, agreement placeholder, website copy, FI updates, the stale `sk_test` correction | — | nothing |
-| 2 | Pickup from the store's own location; a partner store with no location is refused | 0.1 / FI-094 | backend deploy |
+| 2 | **Built.** Pickup from the store's own location; **any** store with no location is refused (see the correction in §3) | 0.1 / FI-094 | backend deploy |
 | 3 | **Migration v54, file only.** No code reads it | — | **A–E** |
 | 4 | Partner stores card-only, both paths; `partner_stores` filtering | 0.2 / FI-312 | backend deploy |
 | 5 | The shop: location pin + logo/banner/description, with a live preview | 0.4 / FI-321 | backend + portal |
@@ -262,7 +271,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 
 ## 10. What I could not verify
 
-- **Paystack's real South African card fee and VAT treatment.** The official pricing page returns HTTP 403 to automated fetches; §5.4's figures come from third-party sources and are flagged as such. The founder confirms from the live dashboard.
+- ~~**Paystack's real South African card fee and VAT treatment.**~~ **Resolved 2026-12-27:** the founder read Paystack's own ZA pricing page (it returns HTTP 403 to automated fetches, so this could only be done by a person) — 2.9% + R1 ex VAT local, R1 waived under R10, 3.1% + R1 international. Flash is not VAT-registered, so §5.4 now treats the inc-VAT figures as authoritative.
 - **Everything in Paystack's emails** of 30 November and 10 December 2026: split support, multi-split, the refund and chargeback rules, `basa` driver transfers, subaccount verification, the R3 account check. No Paystack API call has been made and nobody has been contacted.
 - **Paystack's subaccount and split limits**, and `GET /bank?country=south_africa` on the live key — §7 items 4 and 7.
 - **POPIA: ID-number retention and consent**, and **Apple Pay** — Paystack has answered neither.

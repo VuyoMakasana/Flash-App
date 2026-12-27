@@ -48,8 +48,9 @@ function makeOrderClient() {
       if (text.includes('FROM flash_inventory') && text.includes('FOR UPDATE')) {
         return { rows: [{ id: P1, price: '220.00', product_name: 'FLASH CORE', sizes: ['One Size'], stock_by_size: { 'One Size': 7 }, store_id: STORE }] };
       }
-      if (text.includes('SELECT name, address FROM stores')) {
-        return { rows: [{ name: 'Flash Store', address: '1 Test Road' }] };
+      if (text.includes('FROM stores WHERE id')) {
+        // FI-094: lat/lng are read here now, and an order is refused without them.
+        return { rows: [{ name: 'Flash Store', address: '1 Test Road', lat: -33.884221, lng: 25.5853185 }] };
       }
       if (text.includes('premium_subscriptions')) return { rows: [] };
       if (text.includes('INSERT INTO orders')) {

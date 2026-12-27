@@ -45,6 +45,7 @@ const FILES = [
   'server.js',
   'controllers/sosController.js',
   'controllers/driverController.js',
+  'controllers/orderController.js',
   'services/orderChargeService.js',
   'services/orderStateMachineService.js',
   'models/ChatReport.js',

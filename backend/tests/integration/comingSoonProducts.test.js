@@ -117,9 +117,9 @@ d('coming-soon products (real database, real HTTP)', () => {
     const { generateToken } = require('../../src/utils/helpers');
     ({ app } = require('../../src/server').createApp());
 
-    const s = await pool.query(`INSERT INTO stores (name, status, is_active) VALUES ($1, 'approved', true) RETURNING id`, [tag]);
+    const s = await pool.query(`INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, 'approved', true, -33.884221, 25.5853185) RETURNING id`, [tag]);
     storeId = s.rows[0].id;
-    const o = await pool.query(`INSERT INTO stores (name, status, is_active) VALUES ($1, 'approved', true) RETURNING id`, [`${tag}-other`]);
+    const o = await pool.query(`INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, 'approved', true, -33.884221, 25.5853185) RETURNING id`, [`${tag}-other`]);
     otherStoreId = o.rows[0].id;
     const u = await pool.query(
       `INSERT INTO users (name, email, password_hash) VALUES ($1, $2, 'x') RETURNING id`,
@@ -234,7 +234,7 @@ d('coming-soon products (real database, real HTTP)', () => {
     beforeAll(async () => {
       // A real unpaid order for the available product, which is then forced
       // to coming soon behind the portal's back: the state D1 + D5 prevent.
-      const order = await Order.create({ userId, items: [line(available)], delivery_mode: 'fleet', pickup_lat: -33.884221, pickup_lng: 25.5853185, ...DROPOFF });
+      const order = await Order.create({ userId, items: [line(available)], delivery_mode: 'fleet', ...DROPOFF });
       orderId = order.id;
       await setComingSoonSql(available.id, true);
     });
@@ -290,7 +290,7 @@ d('coming-soon products (real database, real HTTP)', () => {
     let orderId;
     beforeAll(async () => {
       product1 = await insertProduct(storeId, 'd1', { stock: { M: 4 } });
-      const order = await Order.create({ userId, items: [line(product1)], delivery_mode: 'fleet', pickup_lat: -33.884221, pickup_lng: 25.5853185, ...DROPOFF });
+      const order = await Order.create({ userId, items: [line(product1)], delivery_mode: 'fleet', ...DROPOFF });
       orderId = order.id;
     });
 
@@ -345,7 +345,7 @@ d('coming-soon products (real database, real HTTP)', () => {
     let capStore;
     let plain;
     beforeAll(async () => {
-      const s = await pool.query(`INSERT INTO stores (name, status, is_active) VALUES ($1, 'approved', true) RETURNING id`, [`${tag}-cap`]);
+      const s = await pool.query(`INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, 'approved', true, -33.884221, 25.5853185) RETURNING id`, [`${tag}-cap`]);
       capStore = s.rows[0].id;
       // 99 active + 1 deactivated = 100 coming soon.
       await pool.query(

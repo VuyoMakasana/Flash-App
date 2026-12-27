@@ -14,12 +14,18 @@ function clientError(message, status = 400, code = undefined) {
 
 const toBool = (v) => v === true || v === "true" || v === "1" || v === 1;
 
-// Flat single-store return fee. Flash currently has exactly one physical
-// store/warehouse (FLASH_STORE_LOCATION, orderController.js) — there is no
-// multi-vendor "stores" concept anywhere in this codebase, so a per-store
-// fee tier has nowhere to attach yet. Kept as a plain constant (not a DB
-// column default) so a future multi-store fee calculation lives entirely in
-// application code with zero schema change required.
+// Flat single-store return fee. Flash currently has exactly one live store
+// (Flash Closet), so a per-store fee tier has nowhere to attach yet. Kept as
+// a plain constant (not a DB column default) so a future multi-store fee
+// calculation lives entirely in application code with zero schema change
+// required. Founder decision 9 (2026-12-27): the R100 stands and partner
+// stores pay nothing towards returns in Stage 0.
+//
+// A return's pickup/dropoff are NOT this constant and never were: the return
+// collects at the customer and drops at the ORIGINAL order's pickup point,
+// which since FI-094 is the serving store's own lat/lng rather than one fixed
+// coordinate (models/Order.js). approveReturn simply swaps the original
+// order's two ends, so it needed no change.
 const RETURN_FEE = 100.0;
 const ELIGIBILITY_WINDOW_HOURS = 48;
 
