@@ -4,6 +4,80 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-27 — partner stores, Stage 0: the shop's own profile (`feat/store-shop-profile`, PR 5 of 14)
+
+**Closes FI-321. Opens FI-373 and FI-374, both recorded rather than built, at the founder's instruction. No migration, no schema change, no dependency, no env var, no customer- or driver-app change, nothing touched on production.** `partner_stores` stays off, so no real shop sees any of this yet. Every column this writes (`address`, `lat`, `lng`, `logo_url`, `banner_url`, `description`) already exists in `stores` on production — checked against the live column list before planning, which is why there is no v55.
+
+### What it does
+
+A shop owner can now set, from the portal, the two things only they know: **where their shop is**, and **what it looks like to a customer**. Before this, logo, banner, description, address and coordinates were editable *only* by a Flash admin typing them into the admin panel, and sign-up asked for no location at all — which is what made FI-094's fix (PR 2) depend on an admin doing data entry for every new store.
+
+**1. `/api/store-profile` — Owner-only, four writes and one read.**
+
+| Route | What it does |
+|---|---|
+| `GET /` | The profile, plus `is_flash_owned` and `location_set` — the two flags the portal needs to decide what to show. **Not** behind the kill switch: an owner must still be able to see where their shop is during maintenance |
+| `PATCH /` | Address and/or description. An absent key means "leave it alone", the contract `storeInventoryController.updateProduct` already uses, so a form that renders one field can never blank the other |
+| `PUT /location` | The pickup pin. PUT, not PATCH: a pin is replaced whole, never partly |
+| `PATCH /logo`, `PATCH /cover` | One image each, through the existing `withOneImage` → `detectRealMimeType` → `s3Service.uploadPublicFile` path. `cover` writes `banner_url`, which keeps its v40 name |
+
+The chain is `authenticateStore → requireOwnStore → requireStorePasswordCurrent → requireStoreRole('owner')`, in that order, copied from `storeInventoryRoutes.js`: **the store comes from the login token, never from the request**, so tenant isolation does not depend on anything a caller can send. Owner-only matches the portal's existing rule that store settings belong to the Owner (`utils/roleNav.js`). Every write carries `requireFeature('store_portal_writes')` and `storeWriteLimiter`, writes a `store_actions` row, and calls `clearCache('cache:*/stores*')` — which is the invalidation `storefrontRoutes.js` asked for in a comment ("add `clearCache()` there if/when one is built"); this is the endpoint it was waiting for.
+
+**2. The pin is validated three ways, server-side, with nothing new written.** Since FI-094 the pin *is* the pickup point: it decides the delivery fee, where the driver is sent, and which drivers auto-match offers the order to. So `updateLocation` reuses what already exists rather than inventing checks — `isValidCoordinate` (`utils/helpers.js`) for the coordinates, a 100 m accuracy ceiling, and `isWithinNelsonMandelaBay` (`utils/geoBoundary.js`) for the service area, refused with the same `OUTSIDE_SERVICE_AREA_MESSAGE` every order and driver refusal uses. The only addition to `geoBoundary.js` is one entry in the frozen `REFUSAL_KINDS` (`STORE_PIN`), so a shop in a suburb the polygon still misses is logged in the same rounded, id-free format as the other two.
+
+Both coordinates together or neither, and **this endpoint never writes NULL** — so the blanking FI-371 describes for the admin panel cannot happen through the portal at all.
+
+**3. Flash's own shop's pin is locked server-side** (the founder's decision, 2026-12-27). `PUT /location` refuses any store with `is_flash_owned = true` with **403 `STORE_PIN_LOCKED`** — *"This is Flash's own shop. Its location can only be changed by Flash."* — checked **before** anything is validated, so a locked shop gets the same answer whatever it sent, **and re-checked inside the `UPDATE` itself** (`WHERE id = $1 AND is_flash_owned = false`), so the lock holds even if the flag changed between the read and the write. Flash Closet's coordinates are seeded and every Flash Closet order's pickup point is read from them; one mistake there would send every driver to the wrong place at once. Its address, logo, cover and description stay editable, because none of them decides where a driver goes. The admin panel is unchanged.
+
+**4. The portal's "My shop" page, written for someone who is not technical.** One thing per screen, plain words, and an error that says what to do next.
+
+- **Step 1 — "Where is your shop?"** *"Drivers come here to collect your orders. Please set this from inside your shop, so the pin lands on the right building."* The address is a plain field; the pin is one button, **"Use my shop's location"**, which takes the browser's own position. No map library, so **no new dependency** — the owner stands in their shop and taps once, which is both easier than dragging a pin and usually more accurate.
+- **The founder's addition:** once a fix arrives, the page shows how accurate it is (*"Pin set — accurate to about 12 m."*) and asks *"Is this where drivers should collect?"* beside a **"Check on Google Maps"** link — a plain `https://www.google.com/maps?q=<lat>,<lng>` in a new tab (`target="_blank" rel="noopener noreferrer"`). No API key, no script, no tiles; **the portal itself fetches nothing from Google.** It lets the owner see the pin on a real map before tapping **"Yes, that's my shop"**. The same link appears next to an already-set pin.
+- Before a pin exists: *"Not set yet — Flash can't send a driver to collect until your shop's location is set."*
+- Every refusal is explained, in the browser and from the backend: blocked permission, no fix, a fix that is too rough (shown in km), outside the service area (the backend's own sentence plus *"If your shop really is in Nelson Mandela Bay, please contact Flash support."*), and bad coordinates.
+- **Flash's own shop** sees its pin read-only, with the Maps link and that one sentence, and **no button** — the UI matches the server rather than offering something that would always be refused.
+- **Step 2 — "How your shop looks"**: logo, cover photo, a 500-character description with a live count, and a **"What customers will see"** preview of the card.
+- `name` is **not editable anywhere here**: it is the public brand, it appears on every product, and the journey does not put it in step 1 or 2.
+
+**5. Nothing personal is logged.** The audit row for a profile change names *which fields* changed, never their values. The location row carries the coordinates, because the pin is the shop's own trading location — the same kind of fact as `stores.address` — and PR 9's review screen will need to see what it was set to.
+
+### Files changed
+
+**Backend (new):** `src/controllers/storeProfileController.js`, `src/routes/storeProfileRoutes.js`.
+**Backend (changed):** `src/server.js` (one require, one `app.use("/api/store-profile", …)`), `src/utils/geoBoundary.js` (one `REFUSAL_KINDS` entry).
+**Portal (new):** `src/pages/ShopPage.jsx`.
+**Portal (changed):** `src/services/api.js` (five wrappers), `src/utils/roleNav.js` (`{ path: '/shop', label: 'My shop' }`, owner only), `src/App.jsx` (the `/shop` route).
+**Tests (new):** `backend/tests/unit/storeProfileController.test.js`, `backend/tests/integration/storeProfile.test.js`, `flash-store-portal/src/pages/ShopPage.test.jsx`.
+**Tests (changed):** `backend/tests/unit/featureSwitchGuards.test.js` — the four new guarded writes added to `GUARDED`, and `GET /api/store-profile` added to the never-blocked list.
+**Docs:** `FOUND_ISSUES.md` (FI-321 fixed; FI-373 and FI-374 recorded; the PR→FI map), `KILL_SWITCHES.md` (the `store_portal_writes` row now names the shop profile and says the read is never refused), the Stage 0 design record (§8 PR 5 → Built).
+
+### Verification — real numbers
+
+| Suite | Before (`origin/main` `4246347`) | After |
+|---|---|---|
+| Backend, full (`npx jest --runInBand`) | **172 suites / 2841 tests passed**, 571.1 s | **174 suites / 2915 tests passed, 0 failed**, 568.1 s |
+| Store portal (`npx vitest run`) | **12 files / 163 tests passed**, 231.7 s | **13 files / 177 tests passed, 0 failed**, 312.7 s |
+
+The "before" backend figure was measured on PR #178's branch tip (`dc8e06c`); `git diff origin/main dc8e06c -- backend flash-store-portal` is **empty**, so that tree is `main`'s tree exactly.
+
+**What the new tests prove.** `storeProfileController.test.js` (33 tests, mocked pool): the lock answers 403 before validation and again on a zero-row UPDATE; every malformed pin (none, one coordinate, nulls, empty strings, text, out of bounds) is `BAD_PIN` with no write; a 1.24 km fix is `PIN_TOO_ROUGH`; Johannesburg is `OUTSIDE_SERVICE_AREA`; a good pin is stored as numbers, audited and cache-cleared; an absent key never blanks the other field; a photo whose real bytes are not JPG/PNG never reaches the uploader; an upload that cannot be attached — and one whose write then fails — is deleted again, and a failed clean-up does not become a second error for the owner.
+
+`storeProfile.test.js` (32 tests, **real local Postgres, real Express app over HTTP, real signed store tokens, real auth chain, real magic-byte check — `fileSignature` deliberately not mocked**): a `store_manager` and a `sales_staff` can neither read nor write and the shop is untouched afterwards; no token is 401; a partner owner sets and then moves their pin; **every refusal leaves the stored pin byte-for-byte unchanged and never NULL**; **Flash Closet's pin is refused 403 `STORE_PIN_LOCKED` and its row is unchanged in the database, with no audit row** — while its address, description and logo still save (the founder's required test); a body `store_id` is ignored, so one shop moves its own pin and not the one it named; and, end to end through `Order.create` with `partner_stores` flipped on and back off, **the pin an owner sets here is the pickup point the next order is stamped with** (the FI-094 chain, proven rather than assumed).
+
+`ShopPage.test.jsx` (14 tests): the no-pin warning; one tap → accuracy → the confirm step with a Maps link whose `href`, `target` and `rel` are asserted → **nothing is sent until the owner confirms**; a too-rough fix explained in km with no confirm step to accept by mistake; a blocked browser and a failed fix each explained; the backend's service-area refusal shown in its own words plus how to get help; Flash's own shop read-only with no button but an editable description and pictures; the logo sent as `FormData`'s `image` field; a refused photo reported; and a 403 shown as plain words rather than a broken form.
+
+**One test bug found and fixed by the full-suite run.** Run alone, `storeProfile.test.js` passed 32/32; run inside the full suite it failed one audit assertion. The cause was the test, not the code: `afterWrite` deliberately does **not** await `StoreAction.log` — the same fire-and-forget the inventory and Feed controllers use, so an audit write never delays or fails an owner's request — so the row lands a moment after the 200. The audit assertions now wait for it, which is what the behaviour actually promises: eventually, not synchronously.
+
+**What I could not verify.** Nothing here was run against production, and the switch is off, so no real shop has used this page. The browser-geolocation path is proven against a faked `navigator.geolocation` in jsdom, not a real phone — the accuracy figures a real device reports in a Gqeberha shop are unknown until the founder tries it, and the 100 m ceiling is a judgement call that may need revisiting then. `clearCache` was exercised with no Redis configured locally, so the Redis `keys`/`del` path itself is unproven here (it is the same call the inventory controller already makes in production).
+
+### Open after this PR
+
+- **FI-373 (Low, decision)** — a drag-a-pin map. Recorded at the founder's instruction rather than built: it needs a tile provider and a key (Leaflet + OSM, or Google Maps JS), which is a dependency, a cost and a third-party script in the portal — its own decision, not something to slip in here.
+- **FI-374 (Medium, PR 9/10)** — an approved store can move its pin with nobody told. It is audited but raises no alert and the admin review screen does not show it. The founder asked for the alert (no personal data) and the admin surface to land with PR 9/10's review screen, which is what acts on them.
+- **FI-371 stays open.** An admin setting coordinates by hand is still the only way a store gets its first location while `partner_stores` is off, so the admin field has to stay writable.
+
+---
+
 ## 2026-12-27 — partner stores, Stage 0: card-only, and the switch becomes real (`feat/partner-stores-card-only`, PR 4 of 14)
 
 **Closes FI-312 and FI-372. No migration, no schema change, no dependency, no env var, no app code, nothing touched on production.** `partner_stores` stays seeded off; `cash_orders` is untouched. v54 was applied and verified on production earlier the same day (step E, 2026-12-27 14:33 SAST; production schema = AFTER `0dcf30ea…`, 76 tables), so this code ships against a database that already has `stores.is_flash_owned` and the switch row.

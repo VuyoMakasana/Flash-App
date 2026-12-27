@@ -96,6 +96,12 @@ const GUARDED = [
   ['post', `/api/store-feed/${ORDER}/photos`, {}, 'store_portal_writes'],
   ['patch', `/api/store-feed/${ORDER}/photos`, {}, 'store_portal_writes'],
   ['delete', `/api/store-feed/${ORDER}`, {}, 'store_portal_writes'],
+  // Partner stores Stage 0 PR 5 (FI-321): the shop's own profile. Reading it
+  // is never blocked (below) -- only the four writes are.
+  ['patch', '/api/store-profile', {}, 'store_portal_writes'],
+  ['put', '/api/store-profile/location', {}, 'store_portal_writes'],
+  ['patch', '/api/store-profile/logo', {}, 'store_portal_writes'],
+  ['patch', '/api/store-profile/cover', {}, 'store_portal_writes'],
 ];
 
 // partner_stores is deliberately absent from GUARDED: it is not a route guard
@@ -126,6 +132,8 @@ const NEVER_BLOCKED = [
   ['delete', `/api/feed/blocks/${ORDER}`, as('user'), 'unblock'],
   ['delete', `/api/feed/comments/${ORDER}`, as('user'), 'delete own comment'],
   ['get', '/api/store-feed', {}, 'store Feed list'],
+  // An owner can always SEE where their shop is, even mid-maintenance.
+  ['get', '/api/store-profile', {}, 'shop profile read'],
 ];
 
 let app;

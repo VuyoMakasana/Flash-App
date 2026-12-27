@@ -39,6 +39,11 @@ export const ROLE_NAV = {
     { path: '/inventory', label: 'Inventory' },
     { path: '/feed', label: 'Feed' },
     { path: '/analytics', label: 'Analytics' },
+    // Partner stores Stage 0 PR 5 (FI-321): where the shop is, and how it
+    // looks to customers. Owner only, like Settings and for the same reason
+    // -- the backend's /api/store-profile refuses every other role with 403,
+    // so this list and that router agree by construction.
+    { path: '/shop', label: 'My shop' },
     { path: '/settings', label: 'Settings' },
   ],
   store_manager: [

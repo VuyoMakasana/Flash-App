@@ -241,7 +241,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | 2 | **Built.** Pickup from the store's own location; **any** store with no location is refused (see the correction in §3) | 0.1 / FI-094 | backend deploy |
 | 3 | **Built.** Migration v54, file only: `stores.is_flash_owned`, `store_subaccounts`, `store_agreement_acceptances`, `store_refund_recoveries`, the `partner_stores` switch seeded off. No code reads it (FI-372) | — | **A–E** |
 | 4 | **Built.** Partner stores card-only, both paths; `partner_stores` filtering of the catalog, storefront, checkout **and the Feed** (the founder's review found the fourth). Closes FI-312 and FI-372 | 0.2 / FI-312 | backend deploy |
-| 5 | The shop: location pin + logo/banner/description, with a live preview | 0.4 / FI-321 | backend + portal |
+| 5 | **Built.** The shop: the location pin (the browser's own position, no map library — FI-373), logo, cover photo, description and address, Owner-only, with a live preview. Flash's own shop's pin is locked server-side. Closes FI-321 | 0.4 / FI-321 | backend + portal |
 | 6 | Subaccount registration + "Get paid"; retires the recipient page (§6) | 0.5a | backend + portal. Gated on §7 |
 | 7 | The split, commission at payment time, and the recovery record | 0.5b / FI-093 | backend deploy. Gated on §7 **and FI-326** |
 | 8 | Agreement acceptance + the five approval gates | 0.5c | backend + portal |
