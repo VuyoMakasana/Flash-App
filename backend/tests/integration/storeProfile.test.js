@@ -51,6 +51,12 @@ jest.mock('../../src/services/s3Service', () => ({
   getSignedUrl: jest.fn(),
 }));
 
+// CI does not set this (only JWT_SECRET is in the workflow env), and the
+// store tokens below are signed with it -- the same fallback
+// feedPhase1.test.js uses, set before the app is required so the middleware
+// verifies against the same value.
+process.env.STORE_JWT_SECRET = process.env.STORE_JWT_SECRET || 'store-profile-test-store-secret-not-real';
+
 const hasDb = Boolean(process.env.DATABASE_URL);
 const d = hasDb ? describe : describe.skip;
 
