@@ -22,11 +22,23 @@ const Store = require('../../src/models/Store');
 
 beforeEach(() => jest.clearAllMocks());
 
+// Partner stores Stage 0 PR 4: the two public reads now resolve the
+// `partner_stores` switch first (services/partnerStores.js), which with this
+// mocked database is one extra `SELECT ... FROM feature_switches` call --
+// and only on the first read, because the switch is cached for 15 s. So the
+// stores query is not reliably pool.query.mock.calls[0] any more: it is found
+// by what it selects from, not by its position.
+const storesCall = () => pool.query.mock.calls.find(([sql]) => /FROM stores/.test(String(sql)));
+
+// With no switch row (rows: []) the switch fails CLOSED, so every public read
+// in this file runs with partner stores hidden -- today's production state.
+const PARTNER_FILTER = /COALESCE\(\(to_jsonb\(stores\) ->> 'is_flash_owned'\)::boolean, true\)/;
+
 describe('Store.listActive', () => {
   test('selects only the public column allowlist, never owner contact info', async () => {
     pool.query.mockResolvedValue({ rows: [] });
     await Store.listActive(1, 20);
-    const [sql] = pool.query.mock.calls[0];
+    const [sql] = storesCall();
     expect(sql).toMatch(/id, name, logo_url, banner_url, description, address/);
     expect(sql).not.toMatch(/owner_name|owner_email|owner_phone/);
     expect(sql).toMatch(/FROM stores WHERE is_active = true/);
@@ -35,7 +47,7 @@ describe('Store.listActive', () => {
   test('paginates via LIMIT/OFFSET computed from page and limit', async () => {
     pool.query.mockResolvedValue({ rows: [] });
     await Store.listActive(3, 10);
-    const [, params] = pool.query.mock.calls[0];
+    const [, params] = storesCall();
     expect(params).toEqual([10, 20]); // limit=10, offset=(3-1)*10
   });
 
@@ -51,7 +63,7 @@ describe('Store.findPublicById', () => {
   test('selects only the public column allowlist and filters by id + is_active', async () => {
     pool.query.mockResolvedValue({ rows: [{ id: 's1' }] });
     await Store.findPublicById('s1');
-    const [sql, params] = pool.query.mock.calls[0];
+    const [sql, params] = storesCall();
     expect(sql).not.toMatch(/owner_name|owner_email|owner_phone/);
     expect(sql).toMatch(/WHERE id=\$1 AND is_active = true/);
     expect(params).toEqual(['s1']);
@@ -133,13 +145,37 @@ describe('storefront visibility gate', () => {
   test('listActive requires approved status, not just is_active', async () => {
     pool.query.mockResolvedValue({ rows: [] });
     await Store.listActive(1, 20);
-    expect(pool.query.mock.calls[0][0]).toMatch(/is_active = true AND status = 'approved'/);
+    expect(storesCall()[0]).toMatch(/is_active = true AND status = 'approved'/);
   });
 
   test('findPublicById requires approved status too', async () => {
     pool.query.mockResolvedValue({ rows: [] });
     await Store.findPublicById(STORE_ID);
-    expect(pool.query.mock.calls[0][0]).toMatch(/is_active = true AND status = 'approved'/);
+    expect(storesCall()[0]).toMatch(/is_active = true AND status = 'approved'/);
+  });
+
+  // Partner stores Stage 0 PR 4 (FI-312): a partner store is not in the
+  // public directory while the switch is off. Here the switch reads as off
+  // (no row -> fails closed), which is production's state today.
+  test('both public reads also require the store to be Flash\'s own while partner_stores is off', async () => {
+    pool.query.mockResolvedValue({ rows: [] });
+    await Store.listActive(1, 20);
+    expect(storesCall()[0]).toMatch(PARTNER_FILTER);
+
+    jest.clearAllMocks();
+    pool.query.mockResolvedValue({ rows: [] });
+    await Store.findPublicById(STORE_ID);
+    expect(storesCall()[0]).toMatch(PARTNER_FILTER);
+  });
+
+  test('the partner filter reads the row as JSON, so it works without v54', async () => {
+    pool.query.mockResolvedValue({ rows: [] });
+    await Store.listActive(1, 20);
+    const [sql] = storesCall();
+    // Never a bare column: an unknown value means Flash-owned, i.e. exactly
+    // today's behaviour before v54 is applied. See services/partnerStores.js.
+    expect(sql).not.toMatch(/AND stores\.is_flash_owned/);
+    expect(sql).toMatch(/::boolean, true\)/);
   });
 
   test('the review queue never exposes the public column allowlist\'s omissions by accident', async () => {
