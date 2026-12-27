@@ -41,6 +41,7 @@ const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v52_wallet_test_data_correct
 // after v52. A new migration adds one line here.
 const LATER = [
   { version: 'v53', file: 'v53_daily_job_runs.sql' },
+  { version: 'v54', file: 'v54_partner_stores.sql' },
 ];
 const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
