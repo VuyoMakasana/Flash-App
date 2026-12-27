@@ -313,8 +313,11 @@ describe("Production state machine API integration", () => {
     expect(DriverWallet.creditAvailable).toHaveBeenCalledWith(
       mockClient, "driver-2", 25, ORDER_2_ID, "pre_pickup_cancellation_compensation",
     );
+    // PR 7: the 5th argument tells RefundService how much of the store's share
+    // the store already keeps (10% of R500 of items = R50), so a partner order's
+    // recovery row records only the rest. Flash-owned orders are unaffected.
     expect(RefundService.refundOrderPayment).toHaveBeenCalledWith(
-      ORDER_2_ID, "user-1", "Need to cancel", 515,
+      ORDER_2_ID, "user-1", "Need to cancel", 515, { storeKeeps: 50 },
     );
     expect(res.body.refundStatus).toBe("processing");
   });

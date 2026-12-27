@@ -4,6 +4,74 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-27 — partner stores, Stage 0: the split at payment time (`feat/store-split-payment`, PR 7 of 14)
+
+**Closes the payment half of FI-093, and closes FI-378 and FI-379. Opens FI-381, FI-382 and FI-383. No migration (`payments.metadata` is already JSONB and `store_refund_recoveries` came with v54), no new dependency, no env var change, no app change, nothing touched on production. `partner_stores` stays off, and because a split is reachable only through a partner-store order, no order on production today can carry one.**
+
+### What it does
+
+A partner store's share of a card payment now leaves Paystack for the **store's own bank account**, as a transaction split against the subaccount PR 6 registered. Flash's side of the charge carries exactly three extra fields:
+
+```
+subaccount:          the store's ACTIVE code (StoreSubaccount.getActiveCode)
+transaction_charge:  commission on the items + the delivery the customer paid, in CENTS
+bearer:              'account'   (explicitly; never left to default)
+```
+
+`transaction_charge` is **what Flash keeps**, so the store receives `items − commission` and Flash receives `commission + delivery`. Everything is integer cents (`subtotal`, `delivery_fee`, `premium_discount_applied` and `total` are NUMERIC, which node-postgres hands back as **strings**). Commission is `Math.round(itemsC × rate)` — half-up on the cent, and the only rounding anywhere in the calculation.
+
+### Proven against the real Paystack TEST API before any of it was written
+
+Numbers in the design record §7.2. Seven more test charges and four refunds on the founder's `sk_test_` key (never printed, logged or committed; no live call, the live key never read). The founder checked them independently and confirmed them.
+
+The finding that shaped the code: **if Flash's cut is even one cent below the Paystack fee, Paystack silently overrides `bearer` to `'subaccount'` and the store pays the whole fee.** Measured on a R190.00 charge against a R7.49 fee: a cut of R7.48 came back `bearer: subaccount` with the store short the full R7.49; R7.49 came back `bearer: account` with the store exact. `transaction_charge: 0` flips it the same way. So the split is refused unless Flash's cut clears the fee — and the floor uses the **international** rate (`ceil((0.031 × totalC + 100) × 1.15)`, founder's decision), because a foreign card pays 3.1% and Flash cannot know which card will pay until after the charge.
+
+Two more that mattered: the split is **not sticky** to a saved card (the same authorization charged without the fields returned `fees_split: null` — Flash would have kept the store's share), and Paystack **never discloses which party a refund comes back from**.
+
+### Seven guards, all refusing *before* the charge
+
+No partner-store payment is ever sent without a split, and never with a wrong one. Any of these refuses: no active subaccount, no commission rate, a non-finite amount, `total ≠ items + delivery − premium`, `transaction_charge` outside `0 < charge < total` (strict, so a 100% store promotion leaving the store R0.00 is refused — FI-383), a cut below the international fee floor, or a store share that is not exactly `items − commission`. The customer sees plain words and **nothing is charged**; the founder gets an instant `split_refused` alert carrying the order number, the reason code and an admin link, and no personal data.
+
+Under today's pricing no real order can reach the fee floor — the delivery floor is R65 (R48.75 with Premium) and always exceeds the fee. The guard exists for a future pricing change, and a unit test pins a basket that clears the local fee and is refused against the international one.
+
+### After the payment, a check that cannot refuse anything
+
+The money is already moved by then, so the check only observes. `verify` is compared field by field with what was sent (`Number()` on everything, since Paystack returns the amounts as numbers and echoes `params.*` as strings) — Flash's cut, the store's share, `bearer`, and the subaccount code against every code this store has ever had. A mismatch flags the order and raises an instant `split_mismatch` alert; the payment still completes. The commission is frozen onto the order at **payment** now, write-once with `COALESCE`, so a later rate change cannot rewrite what the customer already paid.
+
+### Privacy
+
+The verify payload — and so the `charge.success` webhook body — carries the store's **full bank account number**, its `business_name` and its `settlement_bank`. Only `fees_split` and `subaccount.subaccount_code` are lifted out; the payload is never logged, stored, sent to Sentry or put in an alert. `payments.metadata` holds cents and the subaccount code, nothing else, and no customer, store-portal or driver response returns a `payments` row (checked by reading every route, then proven behaviourally). One pre-existing leak is recorded rather than hidden: `payment_refunds.provider_response` already stores the whole refund response, which carries a Paystack dashboard user's email — **FI-382**, deferred by the founder to its own PR straight after this one.
+
+### Refunds
+
+The founder's decision is to **plan for the worst case**: assume every refund on a partner order comes out of Flash's balance. The customer is refunded in full and at once, and the store's part is written to `store_refund_recoveries` as **`owed`** — record only, never auto-deducted (decision 8). An admin marks it `recovered` or `written_off`. Paystack's written answers on the pre-payout rule are due by 8 January; the design is deliberately arranged so those answers change only what an admin does, never a code path.
+
+And because Paystack enforces no ceiling of its own — it accepted a second partial refund on the same transaction, and R150.00 against a R190.00 charge where Flash's whole share was R92.51 — **Flash now enforces its own**: the cumulative refunded amount per payment is summed under a `SELECT … FOR UPDATE` on the payment row and anything exceeding what the customer actually paid is refused.
+
+### Files
+
+- **New** `backend/src/services/storeSplitService.js` — the arithmetic, the seven refusals, the metadata, the after-payment comparison.
+- **New** `backend/src/services/storeRefundRecovery.js` — the `owed` record and the store's part of a refund.
+- `paystackService.js` — the split on the hosted-checkout body and on `chargeAuthorization`; `fetchTransactionStatus` returns `feesSplit` and `subaccountCode` only.
+- `paymentController.js` — the refusal response and alert; the split computed **under the same row lock** as the saved-card charge.
+- `orderChargeService.js` — records the split, freezes the commission, runs the after-payment check, alerts after COMMIT.
+- `refundService.js` — the race-safe refund ceiling and the recovery record, in the same transaction.
+- `orderController.js` — the pre-pickup cancellation passes `storeKeeps` so the store's 10% is not double-counted.
+- `webhookController.js`, `paymentReconciliationJob.js` — carry the two fields through.
+- `alertService.js` — `split_refused`, `split_mismatch` (INSTANT, email).
+- `StoreSubaccount.js` — `allCodesForStore`, for the after-payment check.
+- Docs: design record §7.2 + §5 + §8, `KILL_SWITCHES.md`, `FOUND_ISSUES.md`.
+
+### Verification
+
+Real numbers, run locally, in the PR body. Four new test files; the integration suite runs against the local Docker Postgres, never production.
+
+### Still open
+
+PR 7 does **not** switch anything on. `partner_stores` stays off, and turning it on is still gated on **FI-326** — the store agreement's recovery clause — because a store cannot be asked to repay a refund it never agreed to repay.
+
+---
+
 ## 2026-12-27 — partner stores, Stage 0: "Get paid" — the store subaccount (`feat/store-get-paid`, PR 6 of 14)
 
 **Closes the subaccount half of FI-093 and closes FI-380 (found while building it). Opens FI-375, FI-376, FI-377, FI-378 and FI-379 — FI-376 is a blocker on ever switching `driver_payouts` on. Retires the transfer-recipient page. No migration (v54 already has the table), no new dependency, no env var change, no customer- or driver-app change, nothing touched on production. Nothing in this PR moves money.** `partner_stores` stays off, and in this PR it is a **route guard**, so no real shop can reach any of it.

@@ -145,6 +145,13 @@ class WebhookController {
       transactionId: data.id,
       amount:        data.amount,
       currency:      data.currency,
+      // Partner stores Stage 0 PR 7: what Paystack actually split, so the
+      // charge path can check it against what Flash sent. Only these two
+      // fields are taken -- `data.subaccount` also carries the store's FULL
+      // bank account number and business name, which must never be logged,
+      // stored or alerted.
+      feesSplit:      data.fees_split || null,
+      subaccountCode: data.subaccount?.subaccount_code || null,
     }, { eventId: event.id, eventType: event.event || 'charge.success', source: 'webhook' });
 
     if (applied.outcome !== 'paid') return;

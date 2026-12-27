@@ -70,6 +70,29 @@ const ALERT_EVENTS = Object.freeze({
     subject: 'a store has no pickup location, so its checkouts are failing',
   },
 
+  // ── Wired in partner stores Stage 0 PR 7 (the split at payment time) ──
+  // Both are money events, so both are instant and email-tier.
+  //
+  // split_refused: a partner-store card payment was REFUSED before anything
+  // was charged, because no safe split could be formed (no active subaccount,
+  // no commission rate, the cut below Paystack's fee ceiling, or the amounts
+  // not reconciling). The customer cannot pay that order until it is fixed,
+  // so somebody has to know at once. Body: the order number, the refusal code
+  // and an admin link -- never a name, an address or an account number.
+  split_refused: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a partner-store payment was refused because the split could not be formed',
+  },
+  // split_mismatch: the money WAS taken, and what Paystack actually split
+  // does not match what Flash sent. That can mean a store was paid the wrong
+  // amount, so it is the most serious of the two even though nothing is
+  // broken for the customer. Body: the order number, the expected and
+  // observed cents, and which checks failed.
+  split_mismatch: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a payment split does not match what Flash sent',
+  },
+
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────
   order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },

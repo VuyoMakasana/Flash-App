@@ -1,5 +1,6 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
+const StoreRefundRecovery = require("./storeRefundRecovery");
 const { sendPaymentAlertEmail } = require("./emailService");
 
 // Step 1 (#102), founder rule: a refund is tried automatically at most this
@@ -392,12 +393,65 @@ class RefundService {
         refundAmount = parsedOverride;
       }
 
+      // ── THE REFUND CEILING IS OURS (Stage 0 PR 7) ────────────────────
+      //
+      // Paystack does not enforce one. Measured against the real test API on
+      // 2026-12-27: a SECOND partial refund on the same transaction was
+      // accepted, and a refund of R150.00 was accepted on a R190.00 charge
+      // where Flash had only kept R92.51 -- with no warning and no indication
+      // of whose money would cover it. So Flash must never send more back
+      // than the customer actually paid.
+      //
+      // Race-safe two ways over: the order row is already held FOR UPDATE
+      // above, and the payment row is locked here as well, so a second
+      // refund for the same payment -- even one that never touches the order
+      // -- waits, then sees this sum. The existing 'processing'/'completed'
+      // short-circuit higher up already blocks the common double-submit; this
+      // is the arithmetic underneath it, and it is what keeps multiple
+      // PARTIAL refunds (a return of one item, then another) honest.
+      await client.query('SELECT id FROM payments WHERE id = $1 FOR UPDATE', [payment.id]);
+      const refundedSoFar = await client.query(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+           FROM payment_refunds
+          WHERE payment_id = $1 AND status IN ('processing', 'completed')`,
+        [payment.id],
+      );
+      const paidCents = Math.round(parseFloat(payment.amount) * 100);
+      // A SUM always returns a row in Postgres; the fallback is for callers
+      // (and tests) that stub the query layer.
+      const alreadyCents = Math.round(parseFloat(refundedSoFar.rows[0]?.total ?? 0) * 100);
+      const wantedCents = Math.round(refundAmount * 100);
+      if (alreadyCents + wantedCents > paidCents) {
+        throw new Error(
+          `Refund would exceed what the customer paid (${alreadyCents}c already refunded `
+          + `+ ${wantedCents}c requested > ${paidCents}c paid)`,
+        );
+      }
+
       const createRefund = await client.query(
         `INSERT INTO payment_refunds (order_id, user_id, payment_id, amount, provider, status, reason)
          VALUES ($1, $2, $3, $4, $5, 'processing', $6)
          RETURNING *`,
         [orderId, userId, payment.id, refundAmount, payment.provider, userReason(reason)],
       );
+
+      // Partner stores Stage 0 PR 7: what Flash is out of pocket for, recorded
+      // in the SAME transaction as the refund it belongs to. A record only --
+      // nothing is deducted from any store, ever (founder decision 8). Writes
+      // nothing for a Flash-owned store or a payment with no split.
+      await StoreRefundRecovery.recordOwed(client, {
+        orderId,
+        paymentId: payment.id,
+        refundAmount,
+        reason,
+        partial: overrideAmount != null,
+        storeKeeps: options.storeKeeps || 0,
+      }).catch((err) => {
+        // Never block a customer's refund on a bookkeeping row. The refund is
+        // what the customer is waiting for; a missing recovery row is
+        // recoverable from payment_refunds afterwards.
+        console.error(`[Recovery] could not record order ${orderId}: ${err.message}`);
+      });
 
       refundRow = createRefund.rows[0];
       await client.query("COMMIT");

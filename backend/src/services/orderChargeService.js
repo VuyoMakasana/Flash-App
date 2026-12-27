@@ -33,6 +33,9 @@
 const pool = require('../config/database');
 const paystackService = require('./paystackService');
 const RefundService = require('./refundService');
+const StoreSubaccount = require('../models/StoreSubaccount');
+const { splitForOrder, splitMetadata, checkAppliedSplit } = require('./storeSplitService');
+const alertService = require('./alertService');
 
 const STRAY_REASONS = {
   CANCELLED_ORDER: 'late_charge_cancelled_order',
@@ -67,6 +70,115 @@ function classify(order, charge) {
   if (!unpaid) return STRAY_REASONS.ALREADY_PAID;
   if (!paystackService.amountMatchesOrder(charge, order.total)) return STRAY_REASONS.AMOUNT_MISMATCH;
   return null;
+}
+
+/**
+ * Partner stores Stage 0 PR 7 -- what to record about this charge's split, and
+ * whether Paystack applied the one Flash sent.
+ *
+ * Returns the payments.metadata JSON (or null), the commission to freeze onto
+ * the order, and whether anything mismatched. It NEVER throws: the money is
+ * already taken by the time this runs, so every problem here is something to
+ * record and alert, not something to fail a payment over.
+ *
+ * Flash-owned stores (Flash Closet) return nothing at all -- no metadata, no
+ * commission stamp, no check -- so their orders keep exactly the behaviour they
+ * had before this feature, including leaving the commission to the completion
+ * path.
+ */
+async function describeSplit(client, order, charge) {
+  const none = {
+    metadata: null, commissionRand: null, commissionRate: null, commissionRateId: null,
+    mismatch: false, reasons: [], observed: null, expected: null,
+  };
+  // A legacy order with no store attached: nothing to split, nothing to check.
+  if (!order.store_id) return none;
+
+  let split;
+  try {
+    split = await splitForOrder(client, order);
+  } catch (err) {
+    // The charge succeeded, so a split WAS formed when it was sent -- if one
+    // can no longer be formed, something changed in between (the subaccount
+    // was deactivated, the rate was withdrawn). Record it and alert; never
+    // throw, and never stamp a commission that cannot be derived.
+    return {
+      ...none,
+      mismatch: true,
+      reasons: [`cannot_recompute:${err.code || err.name}`],
+      observed: { subaccount_code: charge.subaccountCode || null },
+      metadata: JSON.stringify({
+        split_mismatch: true,
+        mismatch_reasons: [`cannot_recompute:${err.code || err.name}`],
+        observed: { subaccount_code: charge.subaccountCode || null },
+      }),
+    };
+  }
+
+  if (!split) return none; // Flash's own shop
+
+  const storeCodes = await StoreSubaccount.allCodesForStore(order.store_id).catch(() => []);
+  const applied = checkAppliedSplit({
+    feesSplit: charge.feesSplit || null,
+    appliedSubaccountCode: charge.subaccountCode || null,
+    expected: split.expected,
+    storeCodes,
+  });
+
+  return {
+    metadata: JSON.stringify({
+      split: splitMetadata(split.expected),
+      observed: applied.observed,
+      split_mismatch: !applied.ok,
+      ...(applied.ok ? {} : { mismatch_reasons: applied.reasons }),
+    }),
+    // Rands, to match the NUMERIC(10,2) column and commissionService's own
+    // rounding -- derived from the same cents the split was built from.
+    commissionRand: split.expected.commissionC / 100,
+    commissionRate: split.expected.commissionRate,
+    commissionRateId: split.expected.commissionRateId,
+    mismatch: !applied.ok,
+    reasons: applied.reasons,
+    observed: applied.observed,
+    expected: split.expected,
+  };
+}
+
+/**
+ * The money moved and the split is not what Flash sent -- which can mean a
+ * store was paid the wrong amount. Instant alert, cents only: the order
+ * number, the amounts and which checks failed. No name, no address, no
+ * account number, and never the Paystack payload itself.
+ */
+async function alertSplitMismatch(order, splitCheck) {
+  const link = process.env.NODE_ENV === 'production'
+    ? `https://api.flashdelivery.co.za/admin-panel/resources/orders/records/${order.id}/show`
+    : null;
+  const expected = splitCheck.expected;
+  const observed = splitCheck.observed || {};
+  try {
+    await alertService.raise({
+      event: 'split_mismatch',
+      title: 'A payment split does not match what Flash sent',
+      lines: [
+        `Order: ${order.order_number || order.id}`,
+        `Failed checks: ${splitCheck.reasons.join(', ')}`,
+        expected
+          ? `Flash sent: store ${expected.storeShareC}c, Flash cut ${expected.transactionChargeC}c of ${expected.totalC}c`
+          : 'Flash could not recompute what it sent.',
+        `Paystack applied: store ${observed.subaccount_c ?? 'none'}c, `
+          + `Flash ${observed.integration_c ?? 'none'}c, fee ${observed.paystack_c ?? 'none'}c, `
+          + `bearer ${observed.bearer ?? 'none'}`,
+        'The payment is recorded and the order is flagged on its payment row.',
+      ],
+      link,
+    });
+  } catch (err) {
+    console.error(`[Split] mismatch alert failed for order ${order.id}: ${err.message}`);
+  }
+  console.error(
+    `[Split] MISMATCH orderId=${order.id} reasons=${splitCheck.reasons.join(',')}`,
+  );
 }
 
 /**
@@ -116,7 +228,9 @@ async function applyOrderCharge(charge, context = {}) {
     }
 
     const orderResult = await client.query(
-      `SELECT id, user_id, status, payment_status, total, paystack_reference
+      `SELECT id, order_number, user_id, status, payment_status, total, subtotal,
+              delivery_fee, premium_discount_applied, store_id, store_commission,
+              paystack_reference
        FROM orders WHERE id = $1 FOR UPDATE`,
       [orderId],
     );
@@ -141,21 +255,55 @@ async function applyOrderCharge(charge, context = {}) {
       const strayReason = classify(order, charge);
 
       if (!strayReason) {
+        // ── Partner stores Stage 0 PR 7: the split, recorded and checked ──
+        //
+        // The money is already taken, so NOTHING here can refuse the payment:
+        // refusing a charge that has succeeded would strand the customer with
+        // their money gone. A split that does not match what Flash sent is
+        // recorded, alerted and flagged instead.
+        //
+        // The expectation is recomputed from the order's own columns rather
+        // than remembered, and then compared against Paystack's own echo of
+        // what we sent (fees_split.params), so the comparison does not depend
+        // on Flash's memory of the charge at all.
+        const splitCheck = await describeSplit(client, order, charge);
+
         await client.query(
           `UPDATE orders
            SET payment_status = 'paid', payment_method = 'card', paystack_reference = $2,
-               delivery_payment_status = 'pending_driver', store_paid = true, updated_at = NOW()
+               delivery_payment_status = 'pending_driver', store_paid = true,
+               -- Write-once, exactly like delivered_at and like the completion
+               -- path's own stamp: the EXISTING value wins. For a partner-store
+               -- order the commission is frozen HERE, at payment, because that
+               -- is the number Paystack actually split on -- so a later rate
+               -- change can never make orders.store_commission disagree with
+               -- the rands that really moved. The completion path's
+               -- store_commission IS NULL guard then leaves it alone.
+               store_commission = COALESCE(store_commission, $3),
+               commission_rate_applied = COALESCE(commission_rate_applied, $4),
+               commission_rate_id = COALESCE(commission_rate_id, $5),
+               updated_at = NOW()
            WHERE id = $1`,
-          [order.id, reference],
+          [
+            order.id,
+            reference,
+            splitCheck.commissionRand,
+            splitCheck.commissionRate,
+            splitCheck.commissionRateId,
+          ],
         );
         await client.query(
           `INSERT INTO payments
-             (order_id, user_id, amount, method, provider, provider_transaction_id, status, type)
-           VALUES ($1, $2, $3, 'card', 'paystack', $4, 'paid', 'store')
+             (order_id, user_id, amount, method, provider, provider_transaction_id, status, type, metadata)
+           VALUES ($1, $2, $3, 'card', 'paystack', $4, 'paid', 'store', $5::jsonb)
            ON CONFLICT (provider_transaction_id) DO NOTHING`,
-          [order.id, order.user_id, amountRand, transactionId],
+          [order.id, order.user_id, amountRand, transactionId, splitCheck.metadata],
         );
         await client.query('COMMIT');
+        // After COMMIT, never before: an alert must not be able to roll the
+        // payment back, and a flagged order must be on disk before anyone is
+        // told about it.
+        if (splitCheck.mismatch) await alertSplitMismatch(order, splitCheck);
         const olderPage = order.paystack_reference && order.paystack_reference !== reference;
         console.log(
           `[Charge] Payment transition pending->paid orderId=${order.id} reference=${reference} source=${source}`

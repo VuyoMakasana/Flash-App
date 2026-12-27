@@ -159,7 +159,10 @@ describe('OrderController.cancelOrder — locked-read guard (§2.9)', () => {
       expect.anything(), 'driver-1', 5, 'order-1', 'pre_pickup_cancellation_compensation',
     );
     // customerItemRefund (95 - store 10%=10 -> 100-10-5=85) + full delivery fee (30) = 115
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115);
+    // PR 7: the 5th argument tells RefundService how much of the store's
+    // share the store already keeps, so a partner order's recovery row
+    // records only the rest. Flash-owned orders are unaffected.
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115, { storeKeeps: 10 });
   });
 
   // PR G1 (#106), Terms A9: the old 0%/8% "driver at the store" tier is
@@ -183,7 +186,10 @@ describe('OrderController.cancelOrder — locked-read guard (§2.9)', () => {
       expect.anything(), 'driver-1', 5, 'order-1', 'pre_pickup_cancellation_compensation',
     );
     // 85% of 100 = 85 to customer + full 30 delivery fee = 115
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115);
+    // PR 7: the 5th argument tells RefundService how much of the store's
+    // share the store already keeps, so a partner order's recovery row
+    // records only the rest. Flash-owned orders are unaffected.
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115, { storeKeeps: 10 });
   });
 
   // ── Concurrency guard (the actual §2.9 fix) ────────────────────────────────
