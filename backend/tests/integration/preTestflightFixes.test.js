@@ -59,8 +59,6 @@ d('pre-TestFlight fixes (real database)', () => {
       items: [{ productId: productIds[storeId], name: 'Tee', size: 'M', quantity: 1 }],
       delivery_mode: 'fleet',
       pickup_address: 'Store Address', // what the app sends today: ignored
-      pickup_lat: -33.884221,
-      pickup_lng: 25.5853185,
       dropoff_lat: -33.95,
       dropoff_lng: 25.61,
       dropoff_address: '1 Test Road',
@@ -87,12 +85,12 @@ d('pre-TestFlight fixes (real database)', () => {
     ({ FLASH_STORE_ADDRESS } = require('../../src/utils/geoBoundary'));
 
     const a = await pool.query(
-      `INSERT INTO stores (name, address, status, is_active) VALUES ($1, '7 Main Road, Gqeberha', 'approved', true) RETURNING id`,
+      `INSERT INTO stores (name, address, status, is_active, lat, lng) VALUES ($1, '7 Main Road, Gqeberha', 'approved', true, -33.884221, 25.5853185) RETURNING id`,
       [`${tag} Shop`],
     );
     storeWithAddress = a.rows[0].id;
     const b = await pool.query(
-      `INSERT INTO stores (name, address, status, is_active) VALUES ($1, NULL, 'approved', true) RETURNING id`,
+      `INSERT INTO stores (name, address, status, is_active, lat, lng) VALUES ($1, NULL, 'approved', true, -33.884221, 25.5853185) RETURNING id`,
       [`${tag} Bare`],
     );
     storeNoAddress = b.rows[0].id;

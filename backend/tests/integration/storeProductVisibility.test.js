@@ -31,8 +31,6 @@ d('H4/C3: only products of active, approved stores can be seen and ordered', () 
     userId,
     items,
     delivery_mode: 'fleet',
-    pickup_lat: -33.884221,
-    pickup_lng: 25.5853185,
     dropoff_lat: -33.95,
     dropoff_lng: 25.61,
   });
@@ -51,7 +49,7 @@ d('H4/C3: only products of active, approved stores can be seen and ordered', () 
     };
     for (const [key, s] of Object.entries(cases)) {
       const r = await pool.query(
-        'INSERT INTO stores (name, status, is_active) VALUES ($1, $2, $3) RETURNING id',
+        'INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, $2, $3, -33.884221, 25.5853185) RETURNING id',
         [`${tag}-${key}`, s.status, s.is_active],
       );
       stores[key] = r.rows[0].id;

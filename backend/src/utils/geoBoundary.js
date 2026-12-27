@@ -166,11 +166,16 @@ function logServiceAreaRefusal(kind, lat, lng) {
 const OUTSIDE_SERVICE_AREA_MESSAGE =
   'Flash currently only delivers within Nelson Mandela Bay (Gqeberha). This location is outside our service area.';
 
-// Flash's real pickup/warehouse coordinate: 12B Mkele Street, Kwazakhele,
-// 6205. There is no "malls"/store-location table anywhere in this
-// codebase — every order is currently treated as picking up from this one
-// fixed location rather than trusting client-supplied pickup coordinates
-// for something that never changes.
+// Flash's own shop coordinate: 12B Mkele Street, Kwazakhele, 6205. The
+// `stores` row for Flash Closet carries exactly these numbers (migrate.js
+// v41 seeds them).
+//
+// NO LONGER THE PICKUP POINT OF AN ORDER (FI-094, 2026-12-27). Every order
+// used to be stamped with this constant whichever store the goods came from;
+// orders.pickup_lat/pickup_lng now come from the serving store's own row
+// (models/Order.js), and a store without coordinates has its orders refused.
+// Kept because it is still the documented location of Flash's own shop and
+// the address below pairs with it; it is read by tests only.
 const FLASH_STORE_LOCATION = {
   lat: -33.8842210,
   lng: 25.5853185,

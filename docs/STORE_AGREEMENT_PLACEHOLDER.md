@@ -35,8 +35,8 @@ This is the only part most owners will read, so it carries the obligations that 
 ## Part B — The full agreement (placeholder skeleton)
 
 ### 1. Parties and what this covers
-`[PLACEHOLDER]` Flash's registered entity name and registration number, the store's legal name and registration or ID number, and a statement that this agreement governs the store's use of the Flash marketplace and delivery service.
-**For the lawyer:** Flash's own entity details are not recorded anywhere in this repo and must be supplied by the founder.
+`[PLACEHOLDER]` **Flash Delivery (Pty) Ltd**, registration number **2026/765806/07** (supplied by the founder, 2026-12-27), the store's legal name and registration or ID number, and a statement that this agreement governs the store's use of the Flash marketplace and delivery service.
+**For the lawyer:** the entity details above are the only part of this clause that is settled; everything else is still placeholder wording.
 
 ### 2. What each side does
 `[PLACEHOLDER]` Flash lists the store's products, takes payment from the customer, provides the driver and the delivery, and provides the store portal. The store sets its own prices, holds and packs its own stock, accepts or declines orders, and hands the goods to the driver.
@@ -103,7 +103,7 @@ What the clause must therefore establish:
 
 ## What the founder must settle before drafting
 
-1. **Flash's registered entity name and registration number** (clause 1) — not recorded anywhere in this repo.
+1. ~~**Flash's registered entity name and registration number** (clause 1).~~ **Settled 2026-12-27:** Flash Delivery (Pty) Ltd, registration number 2026/765806/07. Now in clause 1.
 2. **Whether the recovery amount includes the provider's non-refunded transaction fee** (clause 5.2).
 3. **What happens when a recovery goes unpaid** (clause 5.5).
 4. **Who bears a fraudulent chargeback on correctly-supplied goods** (clause 5.6) — the one genuinely contested case.

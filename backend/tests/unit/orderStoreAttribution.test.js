@@ -49,6 +49,11 @@ function makeClient({ inventory }) {
 
       if (text.includes('UPDATE flash_inventory')) return { rows: [] };
 
+      // FI-094: the pickup point is read off the serving store's own row.
+      if (text.includes('FROM stores WHERE id')) {
+        return { rows: [{ name: 'Flash Closet', address: '1 Test Road', lat: -33.884221, lng: 25.5853185 }] };
+      }
+
       // Premium subscription check -> not premium.
       if (text.includes('premium_subscriptions')) return { rows: [] };
 

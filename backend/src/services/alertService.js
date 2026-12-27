@@ -61,6 +61,15 @@ const ALERT_EVENTS = Object.freeze({
   driver_connection_lost:     { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a driver stopped reporting their location' },
   driver_documents_submitted: { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'a driver application is ready to review' },
 
+  // ── Wired in partner stores Stage 0 PR 2 (FI-094) ─────────────────────
+  // Email-tier because it is not a report, it is an outage: while a store has
+  // no pickup coordinates, EVERY checkout from that store fails. The body
+  // carries the store's id and an admin link, never its name.
+  store_location_missing: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a store has no pickup location, so its checkouts are failing',
+  },
+
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────
   order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },

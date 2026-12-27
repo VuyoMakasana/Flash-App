@@ -3,7 +3,7 @@
 
 const BaseModel = require('./BaseModel');
 const { randomBytes } = require('crypto');
-const { calculateDistance } = require('../utils/helpers');
+const { calculateDistance, isValidCoordinate } = require('../utils/helpers');
 const UserBlock = require('./UserBlock');
 const { hideDriverContactUnlessActive, ORDER_ROW_FIELDS } = require('../utils/driverContact');
 const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
@@ -55,6 +55,19 @@ class OrderItemsError extends Error {
     super(message);
     this.code = code;
     this.items = items;
+  }
+}
+
+// FI-094: the order's pickup point is the store's own lat/lng. A store with
+// no coordinates has no pickup point, so the order is refused rather than
+// sent to a guessed location -- see the refusal in create() for the full
+// reasoning. The store id rides along so the caller can report WHICH store
+// needs fixing (a UUID, not a name: alerts carry no names).
+class StoreLocationError extends Error {
+  constructor(storeId) {
+    super('This shop cannot take orders right now. Please try again shortly.');
+    this.code = 'STORE_NO_LOCATION';
+    this.storeId = storeId;
   }
 }
 
@@ -145,19 +158,17 @@ class Order extends BaseModel {
       dropoff_mall_id,
       // pickup_address from the app is ignored: set from the store below (E1).
       dropoff_address,
-      pickup_lat,
-      pickup_lng,
+      // pickup_lat/pickup_lng are deliberately NOT accepted from the caller
+      // any more (FI-094), the same way store_id and pickup_address already
+      // are not: the pickup point IS the store's own lat/lng, read below
+      // from the very store the items were derived from. The controller used
+      // to pass the one fixed FLASH_STORE_LOCATION constant for every order,
+      // which is right only while Flash's own shop is the only shop.
       dropoff_lat,
       dropoff_lng,
     } = orderData;
 
-    const orderNumber         = `FLASH-${Date.now().toString(36).toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
-    const computedDeliveryFee = this.calculateDeliveryFee({
-      pickupLat:  pickup_lat,
-      pickupLng:  pickup_lng,
-      dropoffLat: dropoff_lat,
-      dropoffLng: dropoff_lng,
-    });
+    const orderNumber = `FLASH-${Date.now().toString(36).toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
 
     // TRUSTED DRIVER EXCLUSIVITY WINDOW (see Driver.js getAvailableOrders/acceptOrder):
     // FI-366: the window is NO LONGER stamped here. It used to be
@@ -359,11 +370,52 @@ class Order extends BaseModel {
         ? [...inventoryStoreIds][0]
         : null;
 
-      // Pickup text for the driver, from the same store (a plain read).
+      // Pickup for the driver, from the same store (a plain read): both the
+      // text and, since FI-094, the coordinates.
       const storeRow = derivedStoreId
-        ? (await client.query('SELECT name, address FROM stores WHERE id = $1', [derivedStoreId])).rows[0]
+        ? (await client.query('SELECT name, address, lat, lng FROM stores WHERE id = $1', [derivedStoreId])).rows[0]
         : null;
       const serverPickupAddress = pickupAddressFor(storeRow);
+
+      // ── THE PICKUP POINT (FI-094) ──────────────────────────────────────────
+      //
+      // Every order used to be stamped with FLASH_STORE_LOCATION, the one
+      // fixed coordinate of Flash's own shop, whatever store the goods came
+      // from. That single value decides three things, so a second store would
+      // have broken all three at once: the delivery fee (haversine distance
+      // from pickup to dropoff), where the driver is sent to collect, and
+      // which drivers autoMatchService offers the order to (it ranks drivers
+      // by distance from orders.pickup_lat/lng).
+      //
+      // A store with no coordinates therefore has no pickup point at all, and
+      // the order is REFUSED. The alternative -- falling back to Flash's own
+      // shop -- is the bug itself: the fee would be priced from the wrong
+      // place, and a driver would be sent to Kwazakhele to collect goods that
+      // are somewhere else entirely. A refused checkout is recoverable; a
+      // driver at the wrong address is not.
+      //
+      // Flash Closet's row carries the same coordinates as the constant
+      // (migrate.js v41 seeds them, and the founder re-checked production on
+      // 2026-12-27), so this is a no-op for every order placed today. It can
+      // only bite if a store's coordinates are REMOVED, which the admin panel
+      // allows -- hence StoreLocationError's store id and the instant alert
+      // the controller raises on it (FI-371).
+      if (!isValidCoordinate(storeRow?.lat, storeRow?.lng)) {
+        throw new StoreLocationError(derivedStoreId);
+      }
+      const pickupLat = Number(storeRow.lat);
+      const pickupLng = Number(storeRow.lng);
+
+      // Priced from the store's own location, so it had to move in here: the
+      // store is not known until the locked inventory reads above are done.
+      // Every consumer of it (the premium discount, the total, Flash's
+      // commission and the driver's payout) is still below this line.
+      const computedDeliveryFee = this.calculateDeliveryFee({
+        pickupLat,
+        pickupLng,
+        dropoffLat: dropoff_lat,
+        dropoffLng: dropoff_lng,
+      });
 
       // Flash Premium (R99/mo) perk, approved 25% off the delivery fee,
       // uncapped: delivery_fee/driver_payout/flashCommission below are all
@@ -416,8 +468,8 @@ class Order extends BaseModel {
           null, // preferred_driver_expires_at -- set on entering waiting_for_driver (FI-366)
           serverPickupAddress, // never the app's value (E1)
           dropoff_address,
-          pickup_lat,
-          pickup_lng,
+          pickupLat,  // the store's own coordinates, never the app's (FI-094)
+          pickupLng,
           dropoff_lat,
           dropoff_lng,
         ]
