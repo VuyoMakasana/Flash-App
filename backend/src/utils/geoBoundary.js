@@ -147,6 +147,11 @@ function isWithinNelsonMandelaBay(lat, lng) {
 const REFUSAL_KINDS = Object.freeze({
   ORDER_DROPOFF: 'order dropoff',
   DRIVER_ONLINE: 'driver go-online',
+  // Partner stores Stage 0 PR 5: a shop owner setting their own pickup pin
+  // from the store portal. Logged through the same rounded, id-free format
+  // as the other two, so a shop in a suburb the polygon still misses shows up
+  // in the logs the same way an order or a driver would.
+  STORE_PIN: 'store pin',
 });
 
 function formatServiceAreaRefusal(kind, lat, lng) {

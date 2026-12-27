@@ -91,6 +91,7 @@ const storeAnalyticsRoutes = require("./routes/storeAnalyticsRoutes");
 const storeBankingRoutes = require("./routes/storeBankingRoutes");
 const storefrontRoutes = require("./routes/storefrontRoutes");
 const storeOnboardingRoutes = require("./routes/storeOnboardingRoutes");
+const storeProfileRoutes = require("./routes/storeProfileRoutes");
 const webhookRoutes = require("./routes/webhookRoutes");
 const subscriptionRoutes = require("./routes/subscriptionRoutes");
 const sizingRoutes = require("./routes/sizingRoutes");
@@ -255,6 +256,9 @@ function createApp({ withCronJobs = false } = {}) {
   app.use("/api/store-auth", storeAuthRoutes);
   app.use("/api/store-orders", storeOrderRoutes);
   app.use("/api/store-inventory", storeInventoryRoutes);
+  // Partner stores Stage 0 PR 5 (FI-321): the shop's own profile --
+  // pickup pin, address, logo, cover photo, description. Owner-only.
+  app.use("/api/store-profile", storeProfileRoutes);
   // Feed phase 1 (PR 2): a store's own Feed posts. Owner and store_manager.
   app.use("/api/store-feed", storeFeedRoutes);
   app.use("/api/store-staff", storeStaffRoutes);

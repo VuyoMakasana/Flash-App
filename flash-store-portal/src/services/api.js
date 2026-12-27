@@ -153,6 +153,26 @@ export const storeApi = {
       body: JSON.stringify({ image_urls: imageUrls, expected_image_urls: expectedImageUrls }),
     }),
   deleteFeedPost: (postId) => request(`/api/store-feed/${postId}`, { method: 'DELETE' }),
+  // Partner stores Stage 0 PR 5 (FI-321): the shop's own profile. Owner-only
+  // (the backend answers 403 for every other role). `name` is deliberately
+  // not writable anywhere here -- it is the public brand and appears on every
+  // product. setLocation sends both coordinates together and the browser's
+  // own accuracy in metres; the backend refuses a fix rounder than 100 m, a
+  // point outside Nelson Mandela Bay, and Flash's own shop (403
+  // STORE_PIN_LOCKED). The logo and cover go one at a time through the same
+  // FormData path as product photos.
+  getShopProfile: () => request('/api/store-profile'),
+  updateShopProfile: (fields) =>
+    request('/api/store-profile', { method: 'PATCH', body: JSON.stringify(fields) }),
+  setShopLocation: ({ lat, lng, accuracy_m }) =>
+    request('/api/store-profile/location', {
+      method: 'PUT',
+      body: JSON.stringify({ lat, lng, ...(accuracy_m === undefined ? {} : { accuracy_m }) }),
+    }),
+  updateShopLogo: (formData) =>
+    request('/api/store-profile/logo', { method: 'PATCH', body: formData }),
+  updateShopCover: (formData) =>
+    request('/api/store-profile/cover', { method: 'PATCH', body: formData }),
   getStaff: () => request('/api/store-staff'),
   createStaff: (data) => request('/api/store-staff', { method: 'POST', body: JSON.stringify(data) }),
   deactivateStaff: (staffId) => request(`/api/store-staff/${staffId}/deactivate`, { method: 'PATCH' }),

@@ -10,6 +10,7 @@ import OrdersPage from './pages/OrdersPage';
 import InventoryPage from './pages/InventoryPage';
 import FeedPage from './pages/FeedPage';
 import AnalyticsPage from './pages/AnalyticsPage';
+import ShopPage from './pages/ShopPage';
 import SettingsPage from './pages/SettingsPage';
 import AccountPage from './pages/AccountPage';
 import NotAvailablePage from './pages/NotAvailablePage';
@@ -69,6 +70,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <AnalyticsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/shop"
+            element={
+              <ProtectedRoute>
+                <ShopPage />
               </ProtectedRoute>
             }
           />
