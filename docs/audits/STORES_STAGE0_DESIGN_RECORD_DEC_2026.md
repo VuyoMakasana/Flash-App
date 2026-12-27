@@ -1,0 +1,269 @@
+# Partner stores, Stage 0 — design record (December 2026)
+
+**Date:** 2026-12-27. **Branch:** `docs/stores-stage0-design`, from `main` at `a824012`. **PR 1 of 14.**
+**Type:** documentation only. No code, schema, setting or behaviour was changed by this PR. No production, Render, Supabase or Paystack access was used.
+
+This is the decided design for **Stage 0** of partner stores: everything that must exist before a single partner store sells anything. It supersedes the Stage 0 sketch in [`STORES_MULTITENANT_AUDIT_DEC_2026.md`](STORES_MULTITENANT_AUDIT_DEC_2026.md) §8.3 and records the founder's decisions of **2026-12-27**.
+
+**Stage 1 (the multi-store cart) is not in scope here** and is untouched. A basket with items from more than one store is still refused at checkout, exactly as today.
+
+---
+
+## 0. The non-negotiable rule
+
+> **Flash never receives, holds or pays out a partner store's money.**
+
+Card payments for partner-store items use **Paystack Transaction Splits with one subaccount per store**, so the store's share settles straight to the store's own bank account. Flash receives only its commission and the delivery fee.
+
+**No transfer recipients. No "Flash collects, then settles."** The existing store-banking page (which registers a Paystack *transfer recipient*, i.e. "Flash pays the store later") and the orphan settlement tables are the wrong design and are retired by §6 below. **Flash Closet — Flash's own stock — is unchanged in every respect.**
+
+---
+
+## 1. Production facts this design is built on
+
+Checked read-only by the founder, 2026-12-27. Recorded here because several decisions depend on them.
+
+| Fact | Value |
+|---|---|
+| Flash Closet store id | `91fff27c-c2bb-4f06-8147-c72cb9f8db7a` |
+| Its coordinates | `lat -33.884221`, `lng 25.5853185` — **identical to `FLASH_STORE_LOCATION`** (`utils/geoBoundary.js`) |
+| Its state | `approved`, 3 active products |
+| Other stores | `E2E TEST STORE` (**suspended**) and `zara` (**rejected**) — neither has a location or any products |
+| **Partner stores approved for sales** | **none** |
+| `commission_rates` | exactly one active `global` row, **`0.1000`** (10%) |
+| Paystack account | **LIVE and South African.** Confirmed by a real R400 card order charged and refunded on 2026-12-23, and by Paystack support |
+
+**Correction to the December audit.** That audit states `/banks` returns 502 on "production's `sk_test_` Paystack key" (§2 step 6, S-10, and `roleNav.js`'s own comment). **That is stale.** Production's key is live. The audit has been corrected in this PR; `roleNav.js`'s comment is corrected in PR 6, where the page it describes is retired. The live key is why PR 6 can actually ship — but `GET /bank?country=south_africa` is still proven in **test mode** first (§7), because a bank dropdown that returns nothing makes the "Get paid" step a dead end.
+
+**No partner store may be approved for sales until** PRs 2 (FI-094), 4 (card-only) and 7 (split payments) are live **and** the store-agreement recovery clause exists (FI-326). That is a hard gate, enforced in code by PR 8.
+
+---
+
+## 2. The architectural decision, and the 7 framework questions
+
+The decision is narrower than Stage 1's: **how Flash tells a partner store from its own stock, and how a store's money is routed without Flash ever touching it.** Concretely — a `stores.is_flash_owned` flag, a `store_subaccounts` table, and a Paystack split built at payment time.
+
+### Why a flag and not a UUID
+
+Three ways to answer "is this a partner store":
+
+| | How | Verdict |
+|---|---|---|
+| (1) Hard-code `91fff27c-…` in app code | a constant compared at each site | **No.** Spreads a production UUID through the cash guard, the split builder and the approval gate; a fresh database or a second Flash-owned store breaks it silently. |
+| (2) **`stores.is_flash_owned` boolean** | one column, seeded `true` for Flash Closet, default `false` | **Chosen.** One source of truth, answerable in SQL, never editable in the admin panel. |
+| (3) Derive from `paystack_subaccount_code IS NOT NULL` | "has a subaccount ⇒ partner" | **No.** Conflates two different facts. A subaccount mistakenly attached to Flash Closet would silently route Flash's own takings to it — a money bug with no other guard. |
+
+The split builder additionally refuses to split when there is no **active** subaccount, so routing requires **two** independent conditions to be true, not one.
+
+### The 7 questions
+
+**1. What business problem does this actually solve?**
+A shop owner can today apply and be approved, but cannot be paid, cannot set their own shop location, and their items would land in a cash order the driver collects on their behalf. Flash therefore cannot onboard one real partner store. This makes the store the merchant of record for its own goods: the customer's card is split at Paystack, the store's share settles to the store's own bank, and Flash receives only commission plus the delivery fee.
+
+**2. Why is this better than extending the current design?**
+It *is* the extension. The current design (`store_transfer_recipients` plus the orphan `settlement_*` tables) is "Flash collects, then pays out" — precisely what the rule in §0 forbids. Splitting at the gateway removes Flash from the money path instead of adding controls around holding it. Flash Closet's path does not change at all: a Flash-owned store has no subaccount, so no split is built, and today's single-transaction flow runs untouched.
+
+**3. What trade-offs does it introduce?**
+- **Commission freezes at payment time, not completion,** for partner stores. Unavoidable: the split is decided when the charge is created. Flash Closet keeps completion-time stamping. Two timings for one column — documented in §5.2 and in the code.
+- **Flash carries real recovery risk.** A refund on an already-settled split, and *every* chargeback, is debited from Flash. Code can record what a store owes; only the agreement can recover it (FI-326).
+- **Paystack's fee is not refunded,** so a full refund still costs Flash the original fee. Priced into the commission (§5.4).
+- **A manual step Flash cannot remove:** every subaccount needs verification in the Paystack dashboard.
+- **One more flag to get wrong.** Mitigated as described above.
+
+**4. How does it behave at two stores?**
+Exactly as at one. Each store has at most one active subaccount (partial unique index), each order has one `store_id`, each split names one subaccount. Two stores means two independent rows and two independent splits — nothing shared, nothing ordered. Store isolation is unchanged: every store route still takes the store from the login token, never from the request.
+
+**5. How does it scale to thousands?**
+The code does not change shape: one indexed row per store, one subaccount code read inside the payment transaction. The limits are operational — dashboard verification and an R3 account check per store, both Flash's responsibility — so onboarding effort grows linearly with store count while the code does not. **Paystack's subaccount and split limits are unverified** (Paystack did not answer); §7 records whatever the API enforces.
+
+**6. How hard would it be to migrate away later?**
+Moderate and additive. `store_subaccounts` is a new table; stopping splits means not sending the `subaccount` field, and the transaction shape reverts to today's. Payments already split cannot be unsplit, only refunded. `store_transfer_recipients`' row history is kept, never deleted, so the old design stays readable.
+
+**7. Easier or harder for future developers?**
+Easier. Today "which store owns this money" is implied by code comments saying there is no multi-vendor concept, next to a `stores` table full of partner-store columns. After this there is one boolean for "is this Flash's own stock", one table for "where does this store's money go", and one function for "what is Flash's cut of this order". The genuinely confusing part — two commission timings — is the honest cost, and it lives in one place.
+
+---
+
+## 3. What changes, and what stays exactly the same
+
+**Customers.** Nothing until the founder switches `partner_stores` on. While it is off — and it **fails closed**, so no row also means off — partner-store products are filtered out of `/api/inventory` and `/api/storefront` exactly as a suspended store's are today. Once on: products show which shop they come from, a shop page exists, and partner items are **card-only**, refused server-side with a plain message. *Unchanged:* prices, the delivery fee (R90 / R180), cart, checkout, tracking, returns, the Feed.
+
+**Flash Closet.** Nothing, deliberately, and this is the most-tested claim in the whole stage. Seeded `is_flash_owned = true`; no subaccount; no split; cash still available; commission still stamped at completion. *The one risk* is PR 2 reading `stores.lat/lng` instead of the constant. Production's row is identical to `FLASH_STORE_LOCATION` (§1), so it is a no-op — and PR 2 additionally falls back to `FLASH_STORE_LOCATION` when a **Flash-owned** store has no coordinates, so even a NULL row cannot move a fee.
+
+**Drivers.** The pickup point becomes the store's own location instead of always Flash Closet's. For a Flash Closet order that is the same coordinate. *Unchanged:* **the driver app is not touched at all — no driver OTA in this stage**; auto-match's logic; the 75% payout rule; the stop flow. *Risk:* an order for a store with no coordinates would send a driver nowhere — prevented by refusing such an order at creation and by the approval gate making a location mandatory.
+
+**Stores.** Gain: their own location, logo, banner and description; a bank account that becomes a Paystack subaccount; a versioned agreement; a 6-step checklist and a live review status; per-order money. *Unchanged:* login, roles and RBAC, inventory, the Feed, the 15-minute acceptance countdown and new-order email (FI-313), analytics, suspension behaviour. *Goes away:* the transfer-recipient "Payout Details" path (§6).
+
+**Admin.** One review screen with everything (details, map pin, products and photos, bank **last 4 only**) and Approve / Ask for changes / Reject / Suspend, each with a reason that is saved and emailed (FI-315). Approve becomes **gated** (§5.5). *Unchanged:* every other resource; `stores.new`/`delete` stay inaccessible.
+
+**Money flow.** For a **partner** order only: `/transaction/initialize` carries the store's subaccount and Flash's cut (10% of the item value plus the whole delivery fee); the store's share settles to the store. For Flash Closet: identical to today. *Unchanged:* the driver's 75%, `DriverWallet` staging, the cancellation split policy, refund mechanics, the R100 return fee. **Nothing in Stage 0 ever transfers money to a store.**
+
+**Database.** One reviewed migration (**v54**), additive only, applied by the founder through `PROD_MIGRATIONS.md` steps A–E. Nothing is dropped. `store_transfer_recipients` and the `settlement_*` orphans are left exactly as they are. RLS on, no policies, nothing granted to `anon` or `authenticated` (WORKFLOW rule 9).
+
+**Existing orders.** Untouched. Nothing backfills, rewrites or recomputes an existing order. Every existing order's `store_id` is Flash Closet, which is `is_flash_owned`, so every flag branch takes today's path for all of them. Commission already stamped is never recalculated.
+
+---
+
+## 4. The store journey, as built
+
+Plain language, mobile-first, no technical knowledge needed, friendly errors, worked examples, save-and-continue, never a dead end.
+
+1. **Discover** — the website's "Sell on Flash" page: what it costs (a worked example at the real 10%), how they get paid (straight to their bank; Flash never holds their money), how fast (~15 minutes), one **Apply now** button. Copy in [`SELL_ON_FLASH_WEBSITE_COPY.md`](../SELL_ON_FLASH_WEBSITE_COPY.md); the website is a **separate repo** (`VuyoMakasana/flash-website-rebuild`) and is not touched from here.
+2. **Sign up (~2 min)** — shop name, owner name, email, phone. Existing "set your password" email. The founder gets an **instant alert** and the application is counted in the evening digest (FI-354, PR 10).
+3. **Guided setup** — one card, "Get your shop ready — X of 6 done": ① Location (address + map pin, "This is where drivers collect your orders"), ② Shop look (logo, banner, description, with a live preview of the app's shop page), ③ Get paid (bank, account number, holder name, account type, with a worked example), ④ First products (at least **3**, with photos, sizes and stock, each previewable), ⑤ Agreement (plain summary on top, full text below, one tick box, versioned acceptance with the time recorded), ⑥ Submit for review.
+4. **Review (target: 1 working day)** — the store always sees its status: *"We're reviewing your shop — usually within 1 working day"* / *"Changes needed: &lt;reason&gt;"* / *"You're live"*. The founder gets one review screen with Approve / Ask for changes / Reject / Suspend, each with a reason and an email. **Approve creates the Paystack subaccount; the founder must then verify it in the Paystack dashboard** — see §7.
+5. **Going live** — a "You're live on Flash" email with next steps; a shop page in the customer app (logo, banner, products, "Verified shop" badge) and the shop's name on every one of its products.
+6. **Selling every day** — the existing order flow, unchanged. Every order in the portal also shows the money: item value, Flash commission, "you receive", "paid to your bank by Paystack". Returns and refunds show the request, reason and photos, and exactly how much is refunded and from where.
+7. **Staying with Flash** — a weekly email (sales, best sellers, one tip), Feed posts, "coming soon" items, and one clear support contact in the portal.
+
+---
+
+## 5. How the money works
+
+### 5.1 The split, per order
+
+For a partner-store order:
+
+```
+Customer card ──► /transaction/initialize  (amount = items + delivery fee)
+                   with the store's SUBACCOUNT and Flash's cut
+                     │
+     ┌───────────────┴────────────────────┐
+     ▼                                    ▼
+ Store's subaccount                  Flash's balance
+ item value − 10% commission         10% commission + the whole delivery fee
+ → settles to the store's bank       → driver's 75% paid from here as today
+```
+
+- **Flash's cut is a rand amount, not a percentage** of the transaction: 10% of the item value **plus the whole delivery fee**. `percentage_charge` alone cannot express that, which is why the exact API shape is the first thing §7 verifies.
+- **Flash bears the Paystack fee** (founder decision 2), so the store sees a clean "you receive". In API terms that is the **`bearer` set to the main account, never the subaccount** — also verified in §7.
+- **Cash never enters this flow.** Partner stores are card-only (PR 4), enforced on both the route and the model.
+
+### 5.2 Commission timing
+
+| Store | Rate resolved and stamped | Mechanism |
+|---|---|---|
+| **Flash Closet** (`is_flash_owned`) | at **completion**, exactly as today | unchanged |
+| **Partner store** | at **payment**, when the split is built | `store_commission`, `commission_rate_applied`, `commission_rate_id` written then |
+
+The completion-time stamp keeps its existing guards (`COALESCE(store_commission, $6)` in the UPDATE, and the `store_commission == null` check before it), so a partner order already stamped at payment is **never re-stamped**. That guard exists today and is load-bearing here; PR 7 adds a test that pins it.
+
+### 5.3 Refunds, returns, cancellations
+
+- **Refunds** go to Paystack against the one transaction, exactly as today. Paystack decides the source: the store's share while Paystack still holds it, otherwise **Flash's balance**. **Chargebacks always hit Flash.**
+- **What Flash is left out of pocket for is recorded, never auto-deducted** (founder decision 8, option (i)): one `store_refund_recoveries` row per event — order, store, amount, cause (`refund` / `partial_refund` / `return` / `chargeback`), the Paystack refund id, and a status of `owed` / `recovered` / `written_off`. Recovery happens by invoice under the agreement. The two rejected alternatives both reintroduce the §0 problem: netting it off a later order's split makes one customer's order pay for another's refund, and a transfer-recipient debit puts Flash back in the money path.
+- **Returns:** the existing flat **R100 customer return fee** stands, and **stores pay nothing in Stage 0** (founder decision 9). Changing who bears returns needs the per-part refund work in Stage 1.8.
+- **Cancellations:** the existing cancellation split policy is unchanged (10% store share, 5% driver share, recorded in `order_cancellation_store_shares`, still never paid — FI-110 is Stage 1).
+
+### 5.4 Does 10% cover the Paystack fee? — the worked example
+
+**The fee is an input, not a fact I could verify.** Paystack's official pricing page refuses automated fetches (HTTP 403). Third-party South African sources agree on **2.9% + R1.00 per local card transaction, excluding VAT**, with the R1.00 waived under R10 — but none is authoritative. **The founder must confirm the real rate on the live dashboard, including whether 15% VAT is added.** Both columns are shown below so the answer holds either way.
+
+Flash's gross on a partner order = 10% of the item value + the whole delivery fee. The driver takes 75% of the fee (`max(R10, 25%)` stays with Flash), and the Paystack fee is charged on the **whole** amount the customer pays — the store's share included.
+
+| Item value | Delivery | Customer pays | Store receives | Driver | Paystack fee (ex VAT) | **Flash net** (ex VAT) | **Flash net** (inc 15% VAT) |
+|---|---|---|---|---|---|---|---|
+| R500 | R90 (near) | R590 | R450 | R67.50 | R18.11 | **R54.39** | R51.67 |
+| R150 | R90 (near) | R240 | R135 | R67.50 | R7.96 | **R29.54** | R28.35 |
+| R100 | R180 (far) | R280 | R90 | R135 | R9.12 | **R45.88** | R44.51 |
+| R50 | R180 (far) | R230 | R45 | R135 | R7.67 | **R42.33** | R41.18 |
+| R5,000 | R90 (near) | R5,090 | R4,500 | R67.50 | R148.61 | **R373.89** | R351.60 |
+
+**The answer: yes, with room, and Flash's net is never negative.**
+
+Two things worth seeing, because they are not obvious:
+
+1. **On small items the commission alone does not cover the gateway fee — Flash's 25% delivery-fee cut absorbs it.** Break-even, where 10% of the item value exactly equals the fee on the whole transaction (inc VAT): **item value ≈ R62 for a near delivery, ≈ R107 for a far one**. Below that the commission is in deficit on its own. It never matters in practice because Flash's cut of the fee is R22.50 (near) or R45 (far), against a gateway fee of about R4 (near) to R7 (far) on a delivery-only amount, so the floor on Flash's net per split order is about **R18 (near) / R38 (far)** even on a near-worthless item.
+2. **Flash pays the gateway fee on the store's share too,** since the fee is charged on the full transaction. That is what makes the commission rate the real constraint: it must stay comfortably above the fee percentage (~3.3% inc VAT) at any item value. **10% is comfortable. At 5% the commission alone would be in deficit on any item under about R250 (near) or R430 (far) — most of the catalogue — and a rate near the fee itself (~3.3%) would leave Flash earning nothing on the store's goods at all.**
+
+### 5.5 Gates, enforced in code
+
+- **A store cannot be approved** until **all five** hold: a location (`lat`/`lng`), an **active** subaccount, at least **3** active products, an agreement acceptance for the current version, and `status` in `pending`/`under_review`. The admin screen names whichever is missing rather than silently disabling the button (PR 8).
+- **`partner_stores`** — a global feature switch, **default OFF and fail-closed**, so no row, a cold start or a failed check all mean off. It is **not a route guard**: a 503 would break the whole catalog. It filters partner-store products out of the customer catalog and storefront, the same way a suspended store's products already drop out. Same pattern as `feed` and `driver_free_month` (`docs/KILL_SWITCHES.md` §"For developers").
+- **A new switch key needs a migration** — `feature_switches.key` carries a CHECK of the allowed keys. v54 widens it and seeds `partner_stores = false`.
+
+---
+
+## 6. Retiring the wrong design — exactly how
+
+The "Payout Details" page is already unreachable: `roleNav.js` lists it for no role and `App.jsx` has no `/banking` route. Stage 0 makes that permanent.
+
+| Thing | What happens to it |
+|---|---|
+| `storeBankingRoutes.js`, `storeBankingController.js` | **Removed** (PR 6). The endpoints stop existing. |
+| `StoreTransferRecipient.js`, the `store_transfer_recipients` table, **and every row** | **Kept, never deleted.** "Which account did this store's money go to" must stay answerable. |
+| `roleNav.js`'s "restore once a live key exists" comment | **Replaced with a tombstone**: never restore this for paying a store; see `store_subaccounts`. |
+| `settlement_config`, `store_settlements`, `store_settlement_line_items` | **Left exactly as they are** (unused orphans, FI-065). Marked in `SCHEMA_BASELINE.md` as retired and **never to be used to pay a store**. |
+| `paystackService.createTransferRecipient`, `initiateTransfer` | **Kept.** Drivers use them (`payoutService`), and Paystack has confirmed `basa` driver transfers are allowed for a registered business. |
+
+---
+
+## 7. What must be proven in Paystack **test mode** before PRs 6 and 7
+
+Run locally against the real test API with a `sk_test_` key in **`backend/.env.test`** (git-ignored by `backend/.gitignore:14`; the key is pasted in by the founder and is never printed, logged or committed). `paystackService.request` only throws on a test key when `NODE_ENV=production`, so a local run reaches the real test API. `tests/setup/assertLocalTestEnv.js` refuses any `sk_live_`/`pk_live_` key outright.
+
+| # | To prove | How, and why it matters |
+|---|---|---|
+| 1 | **Subaccount creation works in ZA** | `POST /subaccount` with `business_name`, `settlement_bank`, `account_number`, `percentage_charge`. Record the response and whether it comes back unverified. |
+| 2 | **Which split shape routes a flat rand cut** — the one thing genuinely unpredictable | Intended: `subaccount` + `transaction_charge` + `bearer` on `/transaction/initialize`, with `transaction_charge` = Flash's cut. **The direction of `transaction_charge` is unverified** — whether it is what the main account keeps or what the subaccount is charged. Proof is one R100 test charge where the dashboard shows Flash keeping exactly its cut. Fallback: the `/split` API with `type: 'flat'`, which also carries us to Stage 1.7's multi-split. |
+| 3 | **`bearer` puts the fee on Flash, not the store** | Founder decision 2 in API terms. Read the dashboard, not the docs. |
+| 4 | **`GET /bank?country=south_africa`** | The "Get paid" dropdown depends on it. Test mode first; then the live key, since the whole page is a dead end without it. |
+| 5 | **Refunds on a split** | A full and a partial refund, on a settled and an unsettled split, reading the dashboard for whether the store's share or Flash's balance was debited. Paystack's email of 2026-12-10 says both happen depending on settlement; the plan wants to see it. |
+| 6 | **Settlement timing** | What the dashboard actually reports for a ZA subaccount. **The portal says "usually the next working day" only if that is what is observed** (founder decision 7). |
+| 7 | **Limits** | Subaccounts per account, recipients per split. Paystack did not answer; record whatever the API enforces. |
+
+Every call made and every response shape is recorded in the PR that uses it, including anything that contradicts Paystack's emails of 30 November and 10 December 2026.
+
+---
+
+## 8. The PRs
+
+Each is independently reviewable, shippable and testable. `partner_stores` stays **off** throughout, so nothing reaches a customer until the founder switches it on. The founder reviews and merges each before the next starts.
+
+| # | PR | Stage item | Needs |
+|---|---|---|---|
+| 1 | **This one.** Design record, agreement placeholder, website copy, FI updates, the stale `sk_test` correction | — | nothing |
+| 2 | Pickup from the store's own location; a partner store with no location is refused | 0.1 / FI-094 | backend deploy |
+| 3 | **Migration v54, file only.** No code reads it | — | **A–E** |
+| 4 | Partner stores card-only, both paths; `partner_stores` filtering | 0.2 / FI-312 | backend deploy |
+| 5 | The shop: location pin + logo/banner/description, with a live preview | 0.4 / FI-321 | backend + portal |
+| 6 | Subaccount registration + "Get paid"; retires the recipient page (§6) | 0.5a | backend + portal. Gated on §7 |
+| 7 | The split, commission at payment time, and the recovery record | 0.5b / FI-093 | backend deploy. Gated on §7 **and FI-326** |
+| 8 | Agreement acceptance + the five approval gates | 0.5c | backend + portal |
+| 9 | The admin review screen; reasons saved and emailed; FI-316 | 0.8 / FI-315 | backend deploy |
+| 10 | Portal sign-up alert + digest count; category dropdown; sign-up wording | 0.8 / FI-354, FI-320 | backend + portal |
+| 11 | The 6-step checklist and the store's live status | journey 3–4 | backend + portal |
+| 12 | Store name and logo on products; the shop page; "Verified shop" | 0.6 / FI-314 | backend, then **customer OTA 1.1.0** |
+| 13 | The money on every order; returns and refunds in plain words | journey 6 | backend + portal |
+| 14 | The weekly store email and one support contact | journey 7 | backend deploy |
+
+**Why the checklist (PR 11) comes after the screens it links.** Building it in PRs 5, 6 and 8 would mean writing it three times. The switch is off throughout, so no real store ever sees a half-built checklist.
+
+**Why PRs 6 and 7 are separate.** Registering a subaccount and routing a payment through it are different risks. Registration is proven, reviewed and merged before anything about payment routing moves.
+
+---
+
+## 9. Founder decisions (2026-12-27)
+
+| # | Decision |
+|---|---|
+| 1 | **Commission: 10%** — the existing active global row. Changing it later stays an INSERT, not a deploy. |
+| 2 | **Flash bears the Paystack fee** out of its cut; the store sees a clean "you receive". Worked example: §5.4. |
+| 3 | **Minimum products before submitting: 3.** |
+| 4 | **No `/bank/validate` in Stage 0.** Revisit after Paystack's POPIA answer, due 8 January 2027. |
+| 5 | **First test order: a manual checklist item only**, not built. |
+| 6 | **Opening hours: later.** Recorded as **FI-369**. |
+| 7 | **Settlement: Paystack's ZA default**, confirmed in test mode before PR 6 ships. The portal says "usually the next working day" **only if that is what is observed**. |
+| 8 | **Refund/chargeback recovery: option (i)** — `store_refund_recoveries`, **record only, never auto-deduct**. |
+| 9 | **Returns: the R100 customer fee stands; stores pay nothing in Stage 0.** |
+| 10 | **Store ratings: deferred.** The shop page shows "Verified shop" only. Recorded as **FI-370**. |
+
+---
+
+## 10. What I could not verify
+
+- **Paystack's real South African card fee and VAT treatment.** The official pricing page returns HTTP 403 to automated fetches; §5.4's figures come from third-party sources and are flagged as such. The founder confirms from the live dashboard.
+- **Everything in Paystack's emails** of 30 November and 10 December 2026: split support, multi-split, the refund and chargeback rules, `basa` driver transfers, subaccount verification, the R3 account check. No Paystack API call has been made and nobody has been contacted.
+- **Paystack's subaccount and split limits**, and `GET /bank?country=south_africa` on the live key — §7 items 4 and 7.
+- **POPIA: ID-number retention and consent**, and **Apple Pay** — Paystack has answered neither.
+- **Real-phone and real-portal behaviour** of anything in §4. Every PR carries its own device checklist for exactly that reason.
