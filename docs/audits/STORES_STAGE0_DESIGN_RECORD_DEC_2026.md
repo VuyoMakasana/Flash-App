@@ -233,7 +233,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 |---|---|---|---|
 | 1 | **This one.** Design record, agreement placeholder, website copy, FI updates, the stale `sk_test` correction | — | nothing |
 | 2 | **Built.** Pickup from the store's own location; **any** store with no location is refused (see the correction in §3) | 0.1 / FI-094 | backend deploy |
-| 3 | **Migration v54, file only.** No code reads it | — | **A–E** |
+| 3 | **Built.** Migration v54, file only: `stores.is_flash_owned`, `store_subaccounts`, `store_agreement_acceptances`, `store_refund_recoveries`, the `partner_stores` switch seeded off. No code reads it (FI-372) | — | **A–E** |
 | 4 | Partner stores card-only, both paths; `partner_stores` filtering | 0.2 / FI-312 | backend deploy |
 | 5 | The shop: location pin + logo/banner/description, with a live preview | 0.4 / FI-321 | backend + portal |
 | 6 | Subaccount registration + "Get paid"; retires the recipient page (§6) | 0.5a | backend + portal. Gated on §7 |

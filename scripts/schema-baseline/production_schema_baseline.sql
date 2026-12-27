@@ -478,6 +478,18 @@ ALTER TABLE ONLY public.store_actions
 ALTER TABLE ONLY public.store_actions
     ADD CONSTRAINT store_actions_store_user_id_fkey FOREIGN KEY (store_user_id) REFERENCES public.store_users(id) ON DELETE CASCADE;
 
+ALTER TABLE ONLY public.store_agreement_acceptances
+    ADD CONSTRAINT store_agreement_acceptances_accepted_by_fkey FOREIGN KEY (accepted_by) REFERENCES public.store_users(id);
+
+ALTER TABLE ONLY public.store_agreement_acceptances
+    ADD CONSTRAINT store_agreement_acceptances_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.store_agreement_acceptances
+    ADD CONSTRAINT store_agreement_acceptances_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
+ALTER TABLE ONLY public.store_agreement_acceptances
+    ADD CONSTRAINT store_agreement_acceptances_store_id_version_key UNIQUE (store_id, version);
+
 ALTER TABLE ONLY public.store_boosts
     ADD CONSTRAINT store_boosts_pkey PRIMARY KEY (id);
 
@@ -511,6 +523,15 @@ ALTER TABLE ONLY public.store_promotions
 ALTER TABLE ONLY public.store_promotions
     ADD CONSTRAINT store_promotions_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
 
+ALTER TABLE ONLY public.store_refund_recoveries
+    ADD CONSTRAINT store_refund_recoveries_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id);
+
+ALTER TABLE ONLY public.store_refund_recoveries
+    ADD CONSTRAINT store_refund_recoveries_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.store_refund_recoveries
+    ADD CONSTRAINT store_refund_recoveries_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
 ALTER TABLE ONLY public.store_settlement_line_items
     ADD CONSTRAINT store_settlement_line_items_order_id_fkey FOREIGN KEY (order_id) REFERENCES public.orders(id);
 
@@ -525,6 +546,15 @@ ALTER TABLE ONLY public.store_settlements
 
 ALTER TABLE ONLY public.store_settlements
     ADD CONSTRAINT store_settlements_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
+ALTER TABLE ONLY public.store_subaccounts
+    ADD CONSTRAINT store_subaccounts_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.store_users(id);
+
+ALTER TABLE ONLY public.store_subaccounts
+    ADD CONSTRAINT store_subaccounts_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.store_subaccounts
+    ADD CONSTRAINT store_subaccounts_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
 
 ALTER TABLE ONLY public.store_transfer_recipients
     ADD CONSTRAINT store_transfer_recipients_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.store_users(id);
@@ -707,6 +737,8 @@ ALTER TABLE public.sos_alerts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.store_actions ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.store_agreement_acceptances ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.store_boosts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.store_credits ENABLE ROW LEVEL SECURITY;
@@ -715,9 +747,13 @@ ALTER TABLE public.store_password_tokens ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.store_promotions ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.store_refund_recoveries ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.store_settlement_line_items ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.store_settlements ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.store_subaccounts ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.store_transfer_recipients ENABLE ROW LEVEL SECURITY;
 
@@ -947,11 +983,17 @@ CREATE INDEX idx_store_credits_user ON public.store_credits USING btree (user_id
 
 CREATE INDEX idx_store_password_tokens_store_user_id ON public.store_password_tokens USING btree (store_user_id);
 
+CREATE INDEX idx_store_refund_recoveries_order ON public.store_refund_recoveries USING btree (order_id);
+
+CREATE INDEX idx_store_refund_recoveries_store_status ON public.store_refund_recoveries USING btree (store_id, status);
+
 CREATE INDEX idx_store_settlement_line_items_settlement_id ON public.store_settlement_line_items USING btree (store_settlement_id);
 
 CREATE INDEX idx_store_settlements_status ON public.store_settlements USING btree (status);
 
 CREATE INDEX idx_store_settlements_store_id ON public.store_settlements USING btree (store_id);
+
+CREATE INDEX idx_store_subaccounts_store_created ON public.store_subaccounts USING btree (store_id, created_at DESC);
 
 CREATE INDEX idx_store_transfer_recipients_store_created ON public.store_transfer_recipients USING btree (store_id, created_at DESC);
 
@@ -1302,7 +1344,7 @@ CREATE TABLE public.feature_switches (
     enabled boolean NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_by uuid,
-    CONSTRAINT feature_switches_key_check CHECK ((key = ANY (ARRAY['card_payments'::text, 'new_orders'::text, 'cash_orders'::text, 'driver_payouts'::text, 'store_portal_writes'::text, 'signups'::text, 'premium'::text, 'boosts'::text, 'feed'::text, 'driver_free_month'::text])))
+    CONSTRAINT feature_switches_key_check CHECK ((key = ANY (ARRAY['card_payments'::text, 'new_orders'::text, 'cash_orders'::text, 'driver_payouts'::text, 'store_portal_writes'::text, 'signups'::text, 'premium'::text, 'boosts'::text, 'feed'::text, 'driver_free_month'::text, 'partner_stores'::text])))
 );
 
 CREATE TABLE public.feed_comments (
@@ -1782,6 +1824,15 @@ CREATE TABLE public.store_actions (
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE public.store_agreement_acceptances (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    store_id uuid NOT NULL,
+    accepted_by uuid NOT NULL,
+    version text NOT NULL,
+    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT store_agreement_acceptances_version_check CHECK (((char_length(version) >= 1) AND (char_length(version) <= 40)))
+);
+
 CREATE TABLE public.store_boosts (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     store_id uuid NOT NULL,
@@ -1828,6 +1879,25 @@ CREATE TABLE public.store_promotions (
     created_at timestamp with time zone DEFAULT now()
 );
 
+CREATE TABLE public.store_refund_recoveries (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    order_id uuid NOT NULL,
+    store_id uuid NOT NULL,
+    amount numeric(10,2) NOT NULL,
+    cause text NOT NULL,
+    status text DEFAULT 'owed'::text NOT NULL,
+    paystack_refund_id text,
+    resolved_at timestamp with time zone,
+    admin_notes text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT store_refund_recoveries_admin_notes_check CHECK (((admin_notes IS NULL) OR (char_length(admin_notes) <= 1000))),
+    CONSTRAINT store_refund_recoveries_amount_check CHECK ((amount > (0)::numeric)),
+    CONSTRAINT store_refund_recoveries_cause_check CHECK ((cause = ANY (ARRAY['refund'::text, 'partial_refund'::text, 'return'::text, 'chargeback'::text]))),
+    CONSTRAINT store_refund_recoveries_paystack_refund_id_check CHECK (((paystack_refund_id IS NULL) OR (char_length(paystack_refund_id) <= 100))),
+    CONSTRAINT store_refund_recoveries_status_check CHECK ((status = ANY (ARRAY['owed'::text, 'recovered'::text, 'written_off'::text])))
+);
+
 CREATE TABLE public.store_settlement_line_items (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     store_settlement_id uuid NOT NULL,
@@ -1851,6 +1921,23 @@ CREATE TABLE public.store_settlements (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT store_settlements_cycle_check CHECK ((cycle_end > cycle_start)),
     CONSTRAINT store_settlements_status_check CHECK (((status)::text = ANY ((ARRAY['accruing'::character varying, 'under_review'::character varying, 'finalized'::character varying, 'paid'::character varying, 'adjusted'::character varying])::text[])))
+);
+
+CREATE TABLE public.store_subaccounts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    store_id uuid NOT NULL,
+    subaccount_code text NOT NULL,
+    bank_code text NOT NULL,
+    bank_name text,
+    account_last4 text NOT NULL,
+    account_name text NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT store_subaccounts_account_last4_check CHECK ((account_last4 ~ '^[0-9]{4}$'::text)),
+    CONSTRAINT store_subaccounts_account_name_check CHECK (((char_length(account_name) >= 1) AND (char_length(account_name) <= 255))),
+    CONSTRAINT store_subaccounts_subaccount_code_check CHECK (((char_length(subaccount_code) >= 1) AND (char_length(subaccount_code) <= 100)))
 );
 
 CREATE TABLE public.store_transfer_recipients (
@@ -1906,6 +1993,7 @@ CREATE TABLE public.stores (
     reviewed_by uuid,
     reviewed_at timestamp with time zone,
     rejection_reason text,
+    is_flash_owned boolean DEFAULT false NOT NULL,
     CONSTRAINT stores_status_check CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('under_review'::character varying)::text, ('approved'::character varying)::text, ('rejected'::character varying)::text, ('suspended'::character varying)::text])))
 );
 
@@ -2006,7 +2094,13 @@ CREATE UNIQUE INDEX idx_payment_methods_user_provider_fingerprint ON public.paym
 
 CREATE UNIQUE INDEX idx_settlement_config_one_active_global ON public.settlement_config USING btree (scope_type) WHERE (((scope_type)::text = 'global'::text) AND (is_active = true));
 
+CREATE UNIQUE INDEX idx_store_refund_recoveries_refund_id ON public.store_refund_recoveries USING btree (paystack_refund_id) WHERE (paystack_refund_id IS NOT NULL);
+
 CREATE UNIQUE INDEX idx_store_settlement_line_items_order_id ON public.store_settlement_line_items USING btree (order_id);
+
+CREATE UNIQUE INDEX idx_store_subaccounts_code ON public.store_subaccounts USING btree (subaccount_code);
+
+CREATE UNIQUE INDEX idx_store_subaccounts_one_active ON public.store_subaccounts USING btree (store_id) WHERE is_active;
 
 CREATE UNIQUE INDEX idx_store_transfer_recipients_one_active ON public.store_transfer_recipients USING btree (store_id) WHERE (is_active = true);
 

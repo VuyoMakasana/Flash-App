@@ -21,9 +21,9 @@
  *     makes it safe with a second Render instance, not just a restart;
  *   - a different job, or the next SAST day, claims freely.
  *
- * v53 is the newest migration, so LATER is empty. The "rollback refuses while
- * a later migration is recorded" rule is proved by inserting a fake v54
- * ledger row inside a transaction instead, so nothing is left behind.
+ * v54 now sits after v53, so LATER names it: v53's rollback refuses until
+ * v54's has run, and every full rollback/re-apply cycle here takes both in
+ * order (v54 down, v53 down, v53 up, v54 up).
  */
 const fs = require('fs');
 const path = require('path');
@@ -34,9 +34,11 @@ const d = hasDb ? describe : describe.skip;
 const MIGRATIONS = path.join(__dirname, '..', '..', 'src', 'db', 'migrations');
 const V53 = 'v53_daily_job_runs.sql';
 const ROLLBACK = path.join(MIGRATIONS, 'rollback', 'v53_daily_job_runs.rollback.sql');
-// Migrations after v53: none yet. A new migration adds one line here, and
-// v53's rollback then refuses until that one is rolled back first.
-const LATER = [];
+// Migrations after v53. Each new migration adds one line here: v53's rollback
+// refuses while any of them is in the ledger, so each must come down first.
+const LATER = [
+  { version: 'v54', file: 'v54_partner_stores.sql' },
+];
 const rollbackFile = (file) => path.join(MIGRATIONS, 'rollback', file.replace(/\.sql$/, '.rollback.sql'));
 
 const CLAIM = `INSERT INTO public.daily_job_runs (job_name, sast_date)
@@ -289,17 +291,18 @@ d('v53 daily_job_runs (local Postgres)', () => {
   });
 
   test('the rollback refuses while a later migration is recorded', async () => {
-    // There is no v54 yet, so the rule is proved with a fake ledger row inside
-    // a transaction that always rolls back -- nothing is left behind.
-    await expect(inTransaction(async (client) => {
-      await client.query("INSERT INTO public.schema_migrations_ledger (version, sha256) VALUES ('v54', $1)", ['b'.repeat(64)]);
-      return client.query(fs.readFileSync(ROLLBACK, 'utf8'));
-    })).rejects.toThrow(/v53 rollback: the ledger records migrations after v53/);
+    // v54 is really in the ledger, so running v53's rollback on its own -- the
+    // mistake an operator makes by reaching for the wrong file -- must refuse
+    // rather than drop a table v54's guards depend on.
+    expect((await pool.query(
+      'SELECT count(*)::int AS n FROM public.schema_migrations_ledger WHERE version = ANY($1)',
+      [LATER.map((l) => l.version)],
+    )).rows[0].n).toBe(LATER.length);
+    await expect(inTransaction(
+      (client) => client.query(fs.readFileSync(ROLLBACK, 'utf8')),
+    )).rejects.toThrow(/v53 rollback: the ledger records migrations after v53/);
     expect(await hasTable()).toBe(true);
     expect((await ledger()).sha256).toBe(mf.readChecksums()[V53]);
-    expect((await pool.query(
-      "SELECT count(*)::int AS n FROM public.schema_migrations_ledger WHERE version = 'v54'",
-    )).rows[0].n).toBe(0);
   });
 
   test('the rollback drops the table and its ledger row even with markers in it; a second one is refused; v53 applies again', async () => {
