@@ -16,6 +16,13 @@
  * None of that may reach a log line, Sentry, the database, an email or an
  * alert. Only the cents and the subaccount code may.
  *
+ * ABOUT THESE THREE VALUES, because this repository is public: they belong to
+ * a TEST-MODE probe subaccount, and the account number is one I typed when
+ * creating it -- ZA subaccounts are never name- or account-verified by
+ * Paystack (proven in PR 6), which is why an arbitrary number was accepted.
+ * No real shop's banking details appear here, and none ever should: what the
+ * test needs is only three strings that must not show up in the output.
+ *
  * These tests use the REAL payload shape and the REAL functions, and search
  * everything that comes out of them -- return values, INSERT parameters and
  * captured console output -- for the account number, the bank and the business
