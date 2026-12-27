@@ -88,7 +88,7 @@ const storeInventoryRoutes = require("./routes/storeInventoryRoutes");
 const storeFeedRoutes = require("./routes/storeFeedRoutes");
 const storeStaffRoutes = require("./routes/storeStaffRoutes");
 const storeAnalyticsRoutes = require("./routes/storeAnalyticsRoutes");
-const storeBankingRoutes = require("./routes/storeBankingRoutes");
+const storePayoutRoutes = require("./routes/storePayoutRoutes");
 const storefrontRoutes = require("./routes/storefrontRoutes");
 const storeOnboardingRoutes = require("./routes/storeOnboardingRoutes");
 const storeProfileRoutes = require("./routes/storeProfileRoutes");
@@ -265,7 +265,12 @@ function createApp({ withCronJobs = false } = {}) {
   app.use("/api/store-analytics", storeAnalyticsRoutes);
   // Phase 2a — store payout destination. Owner-only; the router applies its
   // own auth chain, same as the other store-scoped routers.
-  app.use("/api/store-banking", storeBankingRoutes);
+  // Partner stores Stage 0 PR 6: "Get paid" -- the store's own Paystack
+  // subaccount, so its share settles straight to its own bank. Replaces
+  // /api/store-banking (a transfer recipient was the wrong shape: it is
+  // somewhere Flash SENDS money from its own balance). The whole router is
+  // behind the partner_stores switch, which is off.
+  app.use("/api/store-payout", storePayoutRoutes);
   app.use("/api/subscriptions", subscriptionRoutes);
   app.use("/api/sizing", sizingRoutes);
   app.use("/api/feed", feedRoutes);

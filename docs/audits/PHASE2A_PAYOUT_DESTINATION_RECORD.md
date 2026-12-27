@@ -67,6 +67,45 @@ payout destination changed, correctly or otherwise.
 Two tests assert this posture explicitly rather than leaving it implicit, so
 that a later reader cannot assume verification is happening.
 
+## 0. CORRECTION — read this before anything below (2026-12-27)
+
+Two claims in this record are **wrong**, and both are corrected here rather
+than silently edited out, because this document is the evidence trail for a
+decision that was taken on them.
+
+1. **"Production runs on `sk_test_`" is false.** Production's Paystack key is
+   **live** and South African — founder-confirmed on 2026-12-27, evidenced by a
+   real R400 card order charged and refunded on 2026-12-23, which a test key
+   cannot do (`paystackService.request` throws on any `sk_test_` call while
+   `NODE_ENV=production`). So the §8 claim that `POST /api/store-banking` and
+   `GET /banks` "will return 502 … every time, for every store" was wrong about
+   the reason as well as the result.
+2. **`getBankList`'s empty list was a bug in Flash's own code, not Paystack's
+   doing.** §3 records `country=south_africa` returning `status: true` with
+   zero rows and leaves it there. The underscore was the whole cause: Paystack
+   answers **HTTP 200 with an empty list** for `country=south_africa` and
+   **33 South African banks** for `country=south%20africa` (or
+   `currency=ZAR`). Proven against the real test API on 2026-12-27 and fixed in
+   Stage 0 PR 6. The same empty list is why the driver bank dropdown has always
+   been empty.
+
+**What is still true, and load-bearing:** `/bank/resolve` does not support ZAR
+(re-proven 2026-12-27, same message), `/bank/validate` is the paid ZA call and
+is still declined for Stage 0, and **nothing can check that a South African
+account number belongs to the shop that typed it**.
+
+**What this page describes is retired.** The transfer-recipient page
+(`/api/store-banking`, `storeBankingController.js`) was **deleted** in Stage 0
+PR 6: a transfer recipient is somewhere Flash *sends its own money from its own
+balance*, which is the one shape Stage 0 forbids for a store. Stores are now
+paid by **Paystack subaccount split**, straight into their own bank account —
+`store_subaccounts`, `storePayoutController.js`,
+[`STORES_STAGE0_DESIGN_RECORD_DEC_2026.md`](STORES_STAGE0_DESIGN_RECORD_DEC_2026.md).
+`store_transfer_recipients` and its rows are **kept, never deleted**, and
+`createTransferRecipient` stays for **drivers**, who are paid that way.
+
+---
+
 ## 3. Why there is no bank verification — the live probe
 
 This section is the evidence, because the conclusion is uncomfortable and
@@ -78,7 +117,7 @@ mocks). Three results:
 | Call | Result |
 |---|---|
 | `createTransferRecipient` | **Worked.** Returned `RCP_x91pcx1c3zncdeq`. `data.recipient_code` is exactly where the code reads it, and `data.details` carries `account_number, account_name, bank_code, bank_name` |
-| `getBankList` (`country=south_africa`) | `status: true` but **zero rows** |
+| `getBankList` (`country=south_africa`) | `status: true` but **zero rows** — *the underscore was the cause; see §0* |
 | `verifyBankAccount` (`/bank/resolve`) | **`"Please supply one of the following valid currencies: NGN, USD, GHS, KES"`** — ZAR absent |
 
 `/bank/resolve` is a **Nigeria/Ghana product**. The South African equivalent is

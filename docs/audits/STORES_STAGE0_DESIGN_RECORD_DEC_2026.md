@@ -205,9 +205,9 @@ The "Payout Details" page is already unreachable: `roleNav.js` lists it for no r
 
 | Thing | What happens to it |
 |---|---|
-| `storeBankingRoutes.js`, `storeBankingController.js` | **Removed** (PR 6). The endpoints stop existing. |
+| `storeBankingRoutes.js`, `storeBankingController.js` | **Removed in PR 6**, together with `tests/unit/storeBankingController.test.js` and the `/api/store-banking` mount in `src/server.js`. The endpoints no longer exist (404). No `storeBanking` reference remains anywhere in `src/` or `tests/`. |
 | `StoreTransferRecipient.js`, the `store_transfer_recipients` table, **and every row** | **Kept, never deleted.** "Which account did this store's money go to" must stay answerable. |
-| `roleNav.js`'s "restore once a live key exists" comment | **Replaced with a tombstone**: never restore this for paying a store; see `store_subaccounts`. |
+| `roleNav.js`'s "restore once a live key exists" comment | **Replaced in PR 6** with a tombstone *and a correction*: both halves of the old claim were false (the key is live; the bank list was empty because of Flash's own underscore bug). Never restore this for paying a store; see `store_subaccounts`. |
 | `settlement_config`, `store_settlements`, `store_settlement_line_items` | **Left exactly as they are** (unused orphans, FI-065). Marked in `SCHEMA_BASELINE.md` as retired and **never to be used to pay a store**. |
 | `paystackService.createTransferRecipient`, `initiateTransfer` | **Kept.** Drivers use them (`payoutService`), and Paystack has confirmed `basa` driver transfers are allowed for a registered business. |
 
@@ -231,6 +231,37 @@ Every call made and every response shape is recorded in the PR that uses it, inc
 
 ---
 
+### 7.1 What test mode actually returned (2026-12-27, before PR 6 was written)
+
+Run against the **real Paystack test API** with the founder's `sk_test_` key in
+`backend/.env.test`, never printed, logged or committed. Items 1, 2, 3, 4 and 7
+are **proven**; items 5 and 6 remain PR 7's gate. The founder checked these
+numbers independently and confirmed them the same day.
+
+| # | Result |
+|---|---|
+| 1 | **Proven.** `POST /subaccount` needs exactly four fields: `business_name`, `bank_code` (`settlement_bank` is accepted as a synonym), `account_number`, `percentage_charge`. Currency is derived from the bank. The response **echoes the full account number**, returns `settlement_bank` as the bank's **name**, a `subaccount_code` (`ACCT_…`), `is_verified: false`, `settlement_schedule: "AUTO"`, `active: true`, `domain: "test"`, and `account_name: null` — ZA subaccounts are **never** name-verified. Deactivation works: `PUT /subaccount/:code {active:false}` → 200, and the change persists on re-fetch. Paystack does **not** dedupe bank accounts: the same account number created a second subaccount, so one-per-store is v54's indexes, not Paystack's. |
+| 2 | **Proven, and the docs are wrong.** `percentage_charge` is what the **main account KEEPS** (docs-v2 says the opposite): R100.00 with `percentage_charge: 10` → store **R90.00**, Flash **R5.51**, Paystack **R4.49**. And **`transaction_charge` completely overrides `percentage_charge`** — on Flash's real shape, R190.00 (R100 items + R90 delivery) with `transaction_charge: 10000` → Paystack R7.49, Flash **R92.51**, store **exactly R90.00**. So PR 7's flat cut works, and the `/split` fallback is not needed. |
+| 3 | **Proven.** `bearer: 'account'` puts the Paystack fee on Flash (it is also the default when omitted); `bearer: 'subaccount'` moves it to the store (store R70.51, Flash the full R25.00). Founder decision 2 holds as written. The fee is **inc-VAT**: 2.9% + R1 × 1.15 — R4.49 on R100.00, R7.49 on R190.00. |
+| 4 | **Proven — and it was a bug in Flash's code.** `country=south_africa` (underscore) answers **HTTP 200 with zero banks**; `country=south africa` and `currency=ZAR` each return **33 ZA banks** with 6-digit BASA codes. That underscore is why the store page was shelved and why the driver bank dropdown has always been empty. Fixed in PR 6. **No live call was made**; the live key was never read. |
+| 5 | **Not proven. PR 7's gate.** Refunds on a split, full and partial, settled and unsettled. |
+| 6 | **Not proven. PR 7's gate.** Settlement timing for a ZA subaccount. The portal therefore says **nothing** about when money arrives (founder decision 7). |
+| 7 | **Proven as far as the API enforces it.** `percentage_charge` accepts 0 and 100, refuses 101, allows decimals (10.5), refuses non-numeric; a bad bank code → "Settlement Bank is invalid"; `account_number: "1"` → `invalid_account_number`. `settlement_schedule` is per-subaccount, defaults to `AUTO`, accepts `auto`/`weekly`/`monthly`/`manual` (stored upper-case) and refuses `daily`. No subaccount-count limit was hit. **ZA account-name resolution does not exist:** `GET /bank/resolve` → *"Please supply one of the following valid currencies: NGN, USD, GHS, KES"*, and `POST /bank/validate` accepts the ZA shape but answers *"You have insufficient balance to perform account validation"* — it is the paid call the founder declined. |
+
+**What PR 6 sets, and why.** `percentage_charge: 10` at creation. PR 6 charges
+nothing; the number only matters if PR 7 ever omits `transaction_charge`. In
+that case 10% of the **whole** total over-pays the store (R190.00 → store
+R171.00, Flash R11.51): Flash under-collects its commission and loses the
+delivery fee, but **the store is never short-paid and no customer is
+overcharged**. Every other value fails worse. PR 7 must still compute
+`transaction_charge` = 10% of items + the whole delivery fee and **refuse to
+charge rather than fall back** (FI-379).
+
+**13 test-domain probe subaccounts** exist from this work. The founder's
+instruction is to leave them alone.
+
+---
+
 ## 8. The PRs
 
 Each is independently reviewable, shippable and testable. `partner_stores` stays **off** throughout, so nothing reaches a customer until the founder switches it on. The founder reviews and merges each before the next starts.
@@ -242,7 +273,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | 3 | **Built.** Migration v54, file only: `stores.is_flash_owned`, `store_subaccounts`, `store_agreement_acceptances`, `store_refund_recoveries`, the `partner_stores` switch seeded off. No code reads it (FI-372) | — | **A–E** |
 | 4 | **Built.** Partner stores card-only, both paths; `partner_stores` filtering of the catalog, storefront, checkout **and the Feed** (the founder's review found the fourth). Closes FI-312 and FI-372 | 0.2 / FI-312 | backend deploy |
 | 5 | **Built.** The shop: the location pin (the browser's own position, no map library — FI-373), logo, cover photo, description and address, Owner-only, with a live preview. Flash's own shop's pin is locked server-side. Closes FI-321 | 0.4 / FI-321 | backend + portal |
-| 6 | Subaccount registration + "Get paid"; retires the recipient page (§6) | 0.5a | backend + portal. Gated on §7 |
+| 6 | **Built.** Subaccount registration + "Get paid", Owner-only and behind `partner_stores` as a **route guard** (the one exception in `KILL_SWITCHES.md`); retires the recipient page (§6); fixes `getBankList` and gates the two driver bank routes on `driver_payouts`. Records FI-375…FI-380 | 0.5a | backend + portal |
 | 7 | The split, commission at payment time, and the recovery record | 0.5b / FI-093 | backend deploy. Gated on §7 **and FI-326** |
 | 8 | Agreement acceptance + the five approval gates | 0.5c | backend + portal |
 | 9 | The admin review screen; reasons saved and emailed; FI-316 | 0.8 / FI-315 | backend deploy |

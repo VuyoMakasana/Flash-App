@@ -433,8 +433,66 @@ class PaystackService {
   }
 
   // Fetch the list of supported banks (used in onboarding picklist).
+  //
+  // THE COUNTRY NAME TAKES A SPACE, NOT AN UNDERSCORE. "south_africa" is not
+  // an error to Paystack: it answers HTTP 200 with an EMPTY list, so every
+  // caller saw a successful response with no banks in it and nothing in the
+  // logs. Proven against the real test API on 2026-12-27 (Stage 0 PR 6):
+  //   /bank?country=south_africa&per_page=100  -> 200, 0 banks
+  //   /bank?country=south africa               -> 200, 33 banks
+  //   /bank?currency=ZAR                       -> 200, 33 banks
+  // This is why the store portal's payout page was shelved as "the test key's
+  // fault" (roleNav.js) and why the driver app's bank dropdown is empty in
+  // production today. It was one underscore.
+  //
+  // perPage (camelCase) is Paystack's documented pagination parameter; the
+  // old per_page was simply ignored, which did not matter at 33 banks and
+  // still does not, but it is spelled correctly now.
   async getBankList() {
-    return await this.request("GET", "/bank?country=south_africa&per_page=100");
+    return await this.request("GET", "/bank?country=south%20africa&perPage=100");
+  }
+
+  // ── Partner stores, Stage 0 (PR 6) ─────────────────────────────────────
+  //
+  // A store's own Paystack SUBACCOUNT. This is the opposite shape from
+  // createTransferRecipient above: a recipient is somewhere Flash SENDS money
+  // from its own balance, a subaccount is a destination Paystack settles to
+  // DIRECTLY, so a store's share never passes through Flash at all. That is
+  // the non-negotiable Stage 0 rule, and it is why the recipient path is
+  // retired for stores (drivers still use it; see the three transfer methods
+  // above, which are untouched).
+  //
+  // Field names and behaviour proven against the real TEST API, 2026-12-27:
+  //   - exactly four fields are required: business_name, bank_code (the name
+  //     settlement_bank is also accepted), account_number, percentage_charge;
+  //   - currency is derived from the bank (ZAR for every ZA bank code); it is
+  //     not sent;
+  //   - percentage_charge is what the MAIN account keeps, not the
+  //     subaccount's share. Proven by a R100.00 test charge: with
+  //     percentage_charge 10 the subaccount received R90.00 and Flash R5.51
+  //     (R10.00 less the R4.49 inc-VAT Paystack fee). Paystack's own v2
+  //     split-payments page says the opposite and is wrong;
+  //   - Paystack does NOT deduplicate: the same account number creates a
+  //     second subaccount. One-per-store is enforced by v54's indexes;
+  //   - the response echoes the FULL account number. Nothing here persists,
+  //     logs or returns it.
+  async createSubaccount({ businessName, bankCode, accountNumber, percentageCharge }) {
+    return await this.request("POST", "/subaccount", {
+      business_name: businessName,
+      bank_code: bankCode,
+      account_number: accountNumber,
+      percentage_charge: percentageCharge,
+    });
+  }
+
+  // Switch a subaccount off at Paystack, so it can never receive a split
+  // again (founder, 2026-12-27). Used when a store replaces its bank account
+  // and when a subaccount Paystack created could not be attached to a store
+  // row -- an orphan that must not stay live.
+  async deactivateSubaccount(subaccountCode) {
+    return await this.request("PUT", `/subaccount/${encodeURIComponent(subaccountCode)}`, {
+      active: false,
+    });
   }
 
   // FIX 7: Initiates a real Paystack bank transfer — replaces the simulated payout that wrote "Simulated payout completed" with no actual money movement

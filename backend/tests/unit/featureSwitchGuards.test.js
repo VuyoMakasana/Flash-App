@@ -76,7 +76,6 @@ const GUARDED = [
   ['post', '/api/store-staff', {}, 'store_portal_writes'],
   ['patch', `/api/store-staff/${ORDER}/deactivate`, {}, 'store_portal_writes'],
   ['patch', `/api/store-staff/${ORDER}/reactivate`, {}, 'store_portal_writes'],
-  ['post', '/api/store-banking', {}, 'store_portal_writes'],
   ['post', '/api/auth/user/register', {}, 'signups'],
   ['post', '/api/auth/driver/register', {}, 'signups'],
   ['post', '/api/store-onboarding/apply', {}, 'signups'],
@@ -102,12 +101,29 @@ const GUARDED = [
   ['put', '/api/store-profile/location', {}, 'store_portal_writes'],
   ['patch', '/api/store-profile/logo', {}, 'store_portal_writes'],
   ['patch', '/api/store-profile/cover', {}, 'store_portal_writes'],
+  // Partner stores Stage 0 PR 6 -- "Get paid". The WHOLE router, the read
+  // included, is behind partner_stores (the founder's gate A): production's
+  // Paystack key is live, so without it a real store could register a real
+  // subaccount against a real bank account the day this merged. That guard
+  // runs before the store_portal_writes one, which is why every row here
+  // names partner_stores; the second guard has its own test below.
+  ['get', '/api/store-payout', {}, 'partner_stores'],
+  ['get', '/api/store-payout/banks', {}, 'partner_stores'],
+  ['post', '/api/store-payout', {}, 'partner_stores'],
+  // The driver bank writes (Stage 0 PR 6). /bank/save creates a REAL
+  // Paystack transfer recipient on production's live key; until this PR the
+  // only thing stopping a driver was an empty bank dropdown, which PR 6
+  // fixes. driver_payouts is off in production.
+  ['post', '/api/drivers/bank/save', as('driver'), 'driver_payouts'],
+  ['post', '/api/drivers/bank/verify', as('driver'), 'driver_payouts'],
 ];
 
-// partner_stores is deliberately absent from GUARDED: it is not a route guard
-// (docs/KILL_SWITCHES.md). It filters a partner store's products, stores and
-// Feed posts out of customer reads, which tests/integration/
-// partnerStoreVisibility.test.js proves against a real database.
+// partner_stores guards ONE router and nothing else: /api/store-payout (Stage
+// 0 PR 6, the founder's gate A), the documented exception in
+// docs/KILL_SWITCHES.md. Everywhere else it is not a route guard -- it
+// filters a partner store's products, stores and Feed posts out of customer
+// reads, because a 503 would break the catalog. That filtering is proven in
+// tests/integration/partnerStoreVisibility.test.js against a real database.
 
 // Never blocked by any switch (approved list).
 const NEVER_BLOCKED = [
@@ -172,6 +188,26 @@ describe('every switch OFF (FEATURE_<KEY>=off)', () => {
 describe('every switch ON (from the feature_switches table)', () => {
   test.each(GUARDED)('%s %s is not refused when %s is on', async (method, path, headers) => {
     const res = await call([method, path, headers]);
+    expect(res.body?.code).not.toBe('FEATURE_OFF');
+  });
+});
+
+describe('/api/store-payout carries BOTH guards', () => {
+  // With partner_stores ON, the writes are still store settings, so
+  // store_portal_writes must still refuse them -- and the read must not be
+  // refused, because an owner must be able to see which account is on file
+  // while writes are paused.
+  beforeAll(() => { process.env.FEATURE_STORE_PORTAL_WRITES = 'off'; });
+  afterAll(() => { delete process.env.FEATURE_STORE_PORTAL_WRITES; });
+
+  test('POST is refused by store_portal_writes once partner_stores is on', async () => {
+    const res = await call(['post', '/api/store-payout', {}]);
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: MESSAGES.store_portal_writes, code: 'FEATURE_OFF', feature: 'store_portal_writes' });
+  });
+
+  test('the read is not refused by store_portal_writes', async () => {
+    const res = await call(['get', '/api/store-payout', {}]);
     expect(res.body?.code).not.toBe('FEATURE_OFF');
   });
 });
