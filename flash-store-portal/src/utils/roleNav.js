@@ -13,24 +13,26 @@
 // calculation logic. Finance's real screen per FLASH_STORE_ADMIN_DESIGN.md
 // §5.3 ("Financial/analytics screens only"); Owner and Store Manager also
 // see it (the same RBAC table lists "financials" under both).
-// TEMPORARY — no Payout Details screen is listed for any role, including
-// Owner, and there is deliberately no /store-banking route in App.jsx either.
+// PAYOUT / "Get paid" — partner stores Stage 0 PR 6. The owner's entry below
+// carries feature: 'partner_stores' and is hidden until the backend says that
+// switch is on (PortalLayout reads GET /api/status/features). The switch is
+// off, and the backend refuses the whole /api/store-payout router while it is
+// — this list is the UX half of that gate, never the enforcement.
 //
-// The backend for it EXISTS and is live (Phase 2a: GET/POST
-// /api/store-banking, owner-only, password re-authenticated). It is hidden
-// because it cannot currently be completed: GET /api/store-banking/banks
-// returns 502 on production's sk_test_ Paystack key, so the bank dropdown a
-// payout form needs has nothing to populate it, and POST would 502 as well.
-//
-// Same treatment, and the same reasoning, as the customer app hiding the Card
-// option in flash-user-app/screens/PaymentScreen.js: a store owner tapping
-// "Payout Details" would hit a genuine dead end rather than a temporary
-// inconvenience, so no entry point is offered at all rather than a broken one.
-//
-// To restore once a live, ZA-configured Paystack key exists and /banks returns
-// real banks: add the route in App.jsx and a { path: '/banking', label:
-// 'Payout Details' } entry to owner below. See
-// docs/audits/PHASE2A_PAYOUT_DESTINATION_RECORD.md.
+// CORRECTION TO WHAT THIS COMMENT USED TO SAY. It claimed no payout screen
+// could exist because "GET /api/store-banking/banks returns 502 on
+// production's sk_test_ Paystack key". Both halves were wrong:
+//   - production's key is LIVE (proven 23 December 2026 by a real R400 card
+//     charge, taken and refunded);
+//   - the bank list was empty because paystackService.getBankList() asked
+//     Paystack for "south_africa" with an UNDERSCORE, which answers HTTP 200
+//     with an empty list, not a 502. Proven against the real test API on
+//     2026-12-27 and fixed in PR 6: the same call with "south africa" returns
+//     33 South African banks.
+// The retired page (/api/store-banking, store_transfer_recipients) is gone;
+// a transfer recipient was the wrong shape anyway, because it is somewhere
+// Flash SENDS money from its own balance. See
+// docs/audits/STORES_STAGE0_DESIGN_RECORD_DEC_2026.md.
 export const ROLE_NAV = {
   // Feed phase 1, decision 1: owner and store_manager post to the Feed
   // (/api/store-feed refuses every other role with 403).
@@ -44,6 +46,8 @@ export const ROLE_NAV = {
     // -- the backend's /api/store-profile refuses every other role with 403,
     // so this list and that router agree by construction.
     { path: '/shop', label: 'My shop' },
+    // Stage 0 PR 6: hidden until partner_stores is on (see the note above).
+    { path: '/payout', label: 'Get paid', feature: 'partner_stores' },
     { path: '/settings', label: 'Settings' },
   ],
   store_manager: [
@@ -63,8 +67,16 @@ export const ROLE_NAV = {
   ],
 };
 
-export function getNavForRole(role) {
-  return ROLE_NAV[role] || [];
+// `features` is the { key: { enabled } } map from GET /api/status/features.
+// An item with no `feature` is always listed. An item WITH one is listed only
+// when that switch is known to be on -- so while the status call is still in
+// flight, or if it failed, the entry stays hidden. That matches the backend,
+// where partner_stores fails closed, and means the portal never offers a shop
+// owner a screen the server would refuse.
+export function getNavForRole(role, features = null) {
+  return (ROLE_NAV[role] || []).filter(
+    (item) => !item.feature || Boolean(features && features[item.feature] && features[item.feature].enabled),
+  );
 }
 
 export function getDefaultRouteForRole(role) {

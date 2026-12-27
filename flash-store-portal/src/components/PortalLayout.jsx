@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useStoreAuth } from '../context/StoreAuthContext';
 import { getNavForRole } from '../utils/roleNav';
@@ -14,8 +14,23 @@ export default function PortalLayout({ children }) {
   const { storeUser, logout } = useStoreAuth();
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
+  // Which feature-gated screens to offer. Partner stores Stage 0 PR 6: the
+  // "Get paid" entry appears only when the backend says partner_stores is on
+  // (the founder's gate C). Null until the answer arrives and if it fails, so
+  // a gated entry stays hidden -- the same fail-closed direction as the
+  // switch itself. The server is the real boundary either way: the whole
+  // /api/store-payout router answers 503 while the switch is off.
+  const [features, setFeatures] = useState(null);
   const navClass = ({ isActive }) => (isActive ? 'nav-link nav-link-active' : 'nav-link');
-  const nav = getNavForRole(storeUser?.role);
+  const nav = getNavForRole(storeUser?.role, features);
+
+  useEffect(() => {
+    let cancelled = false;
+    storeApi.getFeatures()
+      .then((data) => { if (!cancelled) setFeatures(data.features || null); })
+      .catch(() => { /* hidden, which is the safe default */ });
+    return () => { cancelled = true; };
+  }, []);
 
   async function handleDeleteAccount() {
     const confirmed = window.confirm(

@@ -7,6 +7,7 @@ const {
   requireApprovedDriver,
 } = require("../middleware/auth");
 const { locationLimiter } = require("../middleware/rateLimiter");
+const { requireFeature } = require("../middleware/requireFeature");
 const { body } = require("express-validator");
 const { validate, validateId, UUID_RE } = require("../middleware/validation");
 const DriverController = require("../controllers/driverController");
@@ -227,6 +228,22 @@ router.get(
   requireRole("driver"),
   DriverController.getSupportedBanks,
 );
+// BOTH OF THESE ARE BEHIND driver_payouts (founder decision, 2026-12-27,
+// Stage 0 PR 6), which is OFF in production.
+//
+// WHY, now. Until this PR, paystackService.getBankList() asked Paystack for
+// "south_africa" with an underscore, which answers 200 with an EMPTY list --
+// so the driver app's bank dropdown has always been empty and no driver could
+// finish bank setup. PR 6 fixes that one character, and fixing it would have
+// turned a UI-blocked path into a working one: /bank/save calls
+// createTransferRecipient, which on production's LIVE key creates a REAL
+// Paystack transfer recipient against a real bank account, while payouts are
+// switched off and FI-376 (this table still stores the FULL account number)
+// is unfixed. The switch keeps the driver side exactly as it is today.
+//
+// /bank/verify is gated too, though it has never worked in South Africa:
+// /bank/resolve answers "valid currencies: NGN, USD, GHS, KES" for every ZA
+// request (FI-377).
 router.post(
   "/bank/verify",
   authenticate,
@@ -234,6 +251,7 @@ router.post(
   // Review of #110: resolves an account holder's name through Paystack, so
   // approved drivers only (the app offers bank setup only once approved).
   requireApprovedDriver,
+  requireFeature("driver_payouts"),
   DriverController.verifyBankAccount,
 );
 router.post(
@@ -241,6 +259,7 @@ router.post(
   authenticate,
   requireRole("driver"),
   requireApprovedDriver,
+  requireFeature("driver_payouts"),
   DriverController.saveBankAccount,
 );
 router.get(

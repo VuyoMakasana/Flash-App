@@ -4,6 +4,91 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-27 — partner stores, Stage 0: "Get paid" — the store subaccount (`feat/store-get-paid`, PR 6 of 14)
+
+**Closes the subaccount half of FI-093 and closes FI-380 (found while building it). Opens FI-375, FI-376, FI-377, FI-378 and FI-379 — FI-376 is a blocker on ever switching `driver_payouts` on. Retires the transfer-recipient page. No migration (v54 already has the table), no new dependency, no env var change, no customer- or driver-app change, nothing touched on production. Nothing in this PR moves money.** `partner_stores` stays off, and in this PR it is a **route guard**, so no real shop can reach any of it.
+
+### The rule this exists to satisfy
+
+**Flash never receives, holds or pays out a partner store's money.** A store's share of a card payment settles **straight into the store's own bank account**, from Paystack, as a **transaction split against a per-store subaccount**. Flash receives only its commission and the delivery fee. This PR registers the subaccount; PR 7 routes the payment.
+
+That is why the page it replaces had to go. A **transfer recipient** is somewhere Flash *sends its own money from its own balance* — the exact shape Stage 0 forbids for a store. It was built in Phase 2a, was never reachable (no nav entry, no route), and is now deleted.
+
+### Proven against the real Paystack TEST API first (full numbers in the design record §7.1)
+
+Nothing was designed from the documentation, because the documentation is wrong about the central question. With the founder's `sk_test_` key in `backend/.env.test` (git-ignored, never printed, logged or committed; the live key was never read and no live call was made):
+
+- **`percentage_charge` is what the MAIN account keeps** — docs-v2 says the opposite. R100.00 at 10% → store **R90.00**, Flash **R5.51**, Paystack **R4.49**.
+- **`transaction_charge` completely overrides it.** On Flash's real shape — R190.00, being R100 items + R90 delivery — `transaction_charge: 10000` → Paystack R7.49, Flash **R92.51**, store **exactly R90.00**. So PR 7's flat cut works and the `/split` fallback is not needed.
+- **`bearer: 'account'`** puts the Paystack fee on Flash (and is the default). The fee is inc-VAT: 2.9% + R1 × 1.15.
+- **ZA subaccounts are never name-verified** (`is_verified: false`, `account_name: null`), `/bank/resolve` does not support ZAR, and `/bank/validate` is the paid call the founder declined. **Nothing can check that an account number belongs to the shop that typed it.**
+- **Paystack does not dedupe bank accounts** — the same number created a second subaccount. One-per-store is v54's partial unique index, not Paystack's doing.
+
+The founder checked these numbers independently and confirmed them before the build started.
+
+### FI-380 — one underscore, every bank screen in Flash
+
+`paystackService.getBankList()` asked Paystack for `country=south_africa`. Paystack answers **HTTP 200 with an empty list** for that spelling, and **33 South African banks** for `country=south%20africa`. So the store payout page and the driver bank screen have *always* shown an empty dropdown. The Phase 2a record blamed "production's `sk_test_` key" and `roleNav.js` repeated it: **both claims were false** — production's key is **live** (the founder's R400 charge-and-refund of 23 December proves it), and a 200-with-no-rows is not a 502. Both notes are corrected in this PR, at the call site and in the two documents.
+
+`GET /api/store-payout/banks` now treats **an empty list as a 502**, not a success, so an empty dropdown can never again be presented as a working screen.
+
+### How it is gated — the founder's gate A + C
+
+Production's Paystack key is live. Without a guard, a real shop owner could register a real bank account as a **live** Paystack subaccount months before Flash is ready. So:
+
+- **A — the whole `/api/store-payout` router is behind `requireFeature('partner_stores')`**, the read included, failing closed. This is the **one deliberate exception** to the rule that `partner_stores` guards no route, and it is written up in `KILL_SWITCHES.md`.
+- **C — the "Get paid" nav entry does not exist** until `GET /api/status/features` says the switch is on. UX only; the router is the boundary.
+
+### What a shop owner sees
+
+Owner-only (`authenticateStore → requireOwnStore → requireStorePasswordCurrent → requireStoreRole('owner')`, the store from the token), `requireFeature('store_portal_writes')` and `storeWriteLimiter` on the write, a `store_actions` row carrying `{ bank_code, account_last4 }` and nothing else, and the existing change-of-destination email.
+
+> Customers pay by card in the Flash app. Your share of every order is paid **straight into your own bank account** by Paystack, our payment provider. Flash never holds your money.
+
+and, whenever the form is open, in red:
+
+> **Check the number carefully.** We cannot check it against your bank, so please read it back once more. If it is wrong, your money could go to someone else's account and Flash cannot get it back.
+
+The warning is blunt on purpose: there is no name check in this market, and the password step, the read-back and the confirmation email are the whole of the protection. A saved account is shown as `Absa Bank Limited, South Africa ••••7890` — the last four digits, never the full number and never the subaccount code.
+
+### The two money-safety behaviours the founder added
+
+- **Changing bank deactivates the old subaccount at Paystack** (`PUT /subaccount/:code {active:false}`), after the database commit, so the superseded account can never receive a split. The superseded row is **kept**.
+- **Orphans are cleaned up at once.** If Paystack creates the subaccount but Flash's write fails — including a double-submit losing the race to v54's global unique index — the new subaccount is deactivated immediately and **only its code is logged**. Tested on the real database.
+
+### What was deleted, and what was deliberately kept
+
+**Deleted:** `storeBankingRoutes.js`, `storeBankingController.js`, `tests/unit/storeBankingController.test.js`, and the `/api/store-banking` mount. No `storeBanking` reference remains in `src/` or `tests/`.
+
+**Kept, untouched:** the `store_transfer_recipients` table **and every row** (which account a store's money went to must stay answerable), `StoreTransferRecipient.js`, the settlement tables, and `paystackService`'s three transfer functions — **drivers** are paid that way.
+
+### The driver side, locked rather than opened
+
+`getBankList` is fixed for everyone, so the driver bank dropdown would have started working. Tracing that path end to end: **`POST /api/drivers/bank/save` creates a real Paystack transfer recipient on the live key**, and neither it nor `/bank/verify` was gated. Both now carry `requireFeature('driver_payouts')`, which is **off in production** — so nothing changes for drivers, and nothing can be written while **FI-376** stands: `transfer_recipients` stores the driver's **full** account number, where the store side keeps only the last four. Production has **0 rows** today, which is what makes it cheap to fix now.
+
+### No-leak proof
+
+The full account number and the password must never reach logs, Sentry, the error handler, an audit row or an email. Proven, not assumed: pino-http's serializer is handed a wrapper with **no `body`** and `authorization` already redacted (asserted through a **real** express + pino-http request, not a hand-made object — the first draft of that test was wrong and the file says so); `errorHandler` sends Sentry only `{url, method, headers}` with `sendDefaultPii: false` and a recursive scrub; and express-validator's `errors.array()`, which **carries the submitted value**, is stripped in the controller.
+
+### Verification
+
+- **Backend, before (`origin/main` cf28479):** 174 suites / 2915 tests. **After: 176 suites / 2967 tests, 0 failed** (664.2 s, `--runInBand`). Net +2 suites: three added, one deleted with the page it tested.
+- **Portal, before:** 13 files / 177 tests. **After: 14 files / 194 tests, 0 failed** (`PayoutPage.test.jsx`, 17 tests, 19.5 s).
+- New backend tests: `storePayoutController.test.js` **27/27**, `storePayoutNoLeak.test.js` **8/8**, `storePayout.test.js` (integration, real local Postgres) **20/20**, `featureSwitchGuards.test.js` **103/103** — which now proves `/api/store-payout` (read, `/banks` and write) is refused by `partner_stores`, both driver bank routes by `driver_payouts`, and the payout write additionally by `store_portal_writes` while the read is not.
+- The integration test proves, against the real database: the gate refuses all three routes and **nothing reaches Paystack**; a `store_manager` and a `sales_staff` are refused; a wrong password creates nothing; the full account number is in **no** row, audit row, email or response; a change deactivates the old code at Paystack and keeps the superseded row; v54's partial unique index refuses a second active row; and the orphan path deactivates and changes nothing.
+
+### Open, and deliberately not in this PR
+
+- **FI-376 (High): `transfer_recipients` stores the driver's full account number — a blocker for switching `driver_payouts` on.**
+- FI-377: `/bank/verify` calls an endpoint that cannot work in ZA.
+- FI-378: `fees_split.integration` can come back as a string; PR 7 must `Number()` it.
+- FI-379: PR 7 must use `transaction_charge` = 10% of items + the whole delivery fee, `bearer: 'account'`, and **refuse to charge rather than fall back**.
+- FI-375: replaced shop logos and cover photos stay in Cloudinary.
+- §7 items **5 (refunds on a split)** and **6 (settlement timing)** are still unproven and remain **PR 7's gate** — which is also why the portal promises nothing about when money arrives.
+- The 13 test-domain probe subaccounts are left alone, at the founder's instruction.
+
+---
+
 ## 2026-12-27 — partner stores, Stage 0: the shop's own profile (`feat/store-shop-profile`, PR 5 of 14)
 
 **Closes FI-321. Opens FI-373 and FI-374, both recorded rather than built, at the founder's instruction. No migration, no schema change, no dependency, no env var, no customer- or driver-app change, nothing touched on production.** `partner_stores` stays off, so no real shop sees any of this yet. Every column this writes (`address`, `lat`, `lng`, `logo_url`, `banner_url`, `description`) already exists in `stores` on production — checked against the live column list before planning, which is why there is no v55.

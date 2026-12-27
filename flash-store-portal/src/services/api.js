@@ -173,6 +173,27 @@ export const storeApi = {
     request('/api/store-profile/logo', { method: 'PATCH', body: formData }),
   updateShopCover: (formData) =>
     request('/api/store-profile/cover', { method: 'PATCH', body: formData }),
+  // Partner stores Stage 0 PR 6 -- "Get paid". The store's own Paystack
+  // subaccount, so its share of every order settles straight into its own
+  // bank account; Flash never holds it. Owner-only, and the whole router is
+  // behind the partner_stores switch, so every call here answers 503
+  // FEATURE_OFF until the founder switches partner stores on.
+  //
+  // setPayout sends the account number and the owner's password. NEITHER is
+  // ever stored, logged or returned: the backend keeps only the last four
+  // digits. The reply carries bank name, last4 and the holder's name -- never
+  // the subaccount code.
+  getPayout: () => request('/api/store-payout'),
+  getPayoutBanks: () => request('/api/store-payout/banks'),
+  setPayout: ({ account_number, bank_code, account_name, password }) =>
+    request('/api/store-payout', {
+      method: 'POST',
+      body: JSON.stringify({ account_number, bank_code, account_name, password }),
+    }),
+  // Public kill-switch status, used to decide which feature-gated screens to
+  // offer at all (utils/roleNav.js). No auth needed; cached 15 s by the
+  // backend.
+  getFeatures: () => request('/api/status/features'),
   getStaff: () => request('/api/store-staff'),
   createStaff: (data) => request('/api/store-staff', { method: 'POST', body: JSON.stringify(data) }),
   deactivateStaff: (staffId) => request(`/api/store-staff/${staffId}/deactivate`, { method: 'PATCH' }),
