@@ -9,6 +9,7 @@ const { hideDriverContactUnlessActive, ORDER_ROW_FIELDS } = require('../utils/dr
 const { LOW_STOCK_THRESHOLD } = require('../utils/productCatalog');
 const { FLASH_STORE_ADDRESS } = require('../utils/geoBoundary');
 const { comingSoonSql } = require('../services/inventorySchema');
+const { customerStoreFilterSql } = require('../services/partnerStores');
 
 // The pickup text the driver sees: "<store name>, <store address>", from the
 // store's own row. The app's pickup_address is never used (older apps sent
@@ -188,6 +189,13 @@ class Order extends BaseModel {
     // status = 'waiting_for_driver' -- by which point the window exists.
     // TRUSTED_DRIVER_WINDOW_MINUTES now lives on the state machine.
 
+    // Partner stores Stage 0 PR 4. Resolved HERE, before the transaction is
+    // opened, and not inside it: the switch read is cached for 15 s, but the
+    // one call in 15 s that does reach the database would need a second pool
+    // connection, and asking for one while this transaction holds one can
+    // exhaust the pool under load. See services/partnerStores.js.
+    const partnerFilter = await customerStoreFilterSql('s');
+
     return await this.transaction(async (client) => {
 
       // ── SERVER-SIDE PRICE VALIDATION (C3, #94) ─────────────────────────────
@@ -196,6 +204,14 @@ class Order extends BaseModel {
       // is active and approved (H4). Its price and name are taken from that
       // locked row; the client's price and name are never used. Anything else
       // refuses the whole basket with "... is no longer available" (HTTP 400).
+      //
+      // While `partner_stores` is off, a partner store's product is refused by
+      // that very message and that very clause (partnerFilter), because the
+      // catalog is not the only way an item can reach a basket: an app holding
+      // a cached catalogue, or one whose cart was filled while the switch was
+      // on, would otherwise still check out a product the catalog no longer
+      // shows. This is the pairing H4 already established -- hidden in
+      // Inventory.js, refused here.
       // ──────────────────────────────────────────────────────────────────────
       // Final admin-panel completion pass, §4 — the store-wide promotion's
       // discount_percent (Boost.createPromotion) now actually reduces price,
@@ -260,7 +276,7 @@ class Order extends BaseModel {
              AND EXISTS (
                SELECT 1 FROM stores s
                WHERE s.id = flash_inventory.store_id
-                 AND s.is_active = true AND s.status = 'approved'
+                 AND s.is_active = true AND s.status = 'approved'${partnerFilter}
              )
            ${failing ? '' : 'FOR UPDATE OF flash_inventory'}`,
           [item.productId]

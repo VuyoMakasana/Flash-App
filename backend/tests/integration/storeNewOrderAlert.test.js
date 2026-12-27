@@ -90,7 +90,7 @@ d('FI-313 store new-order alert', () => {
     ({ getStoreOrderRecipients } = require('../../src/services/emailService'));
 
     const s = await pool.query(
-      `INSERT INTO stores (name, status, is_active) VALUES ($1, 'approved', true) RETURNING id`,
+      `INSERT INTO stores (name, status, is_active, is_flash_owned) VALUES ($1, 'approved', true, true) RETURNING id`,
       [tag],
     );
     storeId = s.rows[0].id;

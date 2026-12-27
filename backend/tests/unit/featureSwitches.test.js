@@ -80,7 +80,7 @@ describe('featureSwitches.isEnabled', () => {
     for (const key of KEYS) {
       expect(await sw.isEnabled(key)).toBe(!FAIL_CLOSED.has(key));
     }
-    expect([...FAIL_CLOSED].sort()).toEqual(['boosts', 'driver_payouts', 'feed', 'premium']);
+    expect([...FAIL_CLOSED].sort()).toEqual(['boosts', 'driver_payouts', 'feed', 'partner_stores', 'premium']);
   });
 
   test('a key missing from the table uses the same cold-start default', async () => {
@@ -128,6 +128,10 @@ describe('featureSwitches.isEnabled', () => {
       premium: "This feature isn't available yet.",
       boosts: "This feature isn't available yet.",
       feed: "This feature isn't available yet.",
+      // Never shown: partner_stores guards no route. The partner-store
+      // refusal a customer can really see is CARD_ONLY_MESSAGE in
+      // services/partnerStores.js.
+      partner_stores: "This feature isn't available yet.",
     });
   });
 });

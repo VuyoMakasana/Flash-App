@@ -47,9 +47,16 @@ d('H4/C3: only products of active, approved stores can be seen and ordered', () 
       rejected: { status: 'rejected', is_active: true },
       pending: { status: 'pending', is_active: true },
     };
+    // Partner stores Stage 0 PR 4: every store here is Flash's OWN shop in a
+    // different lifecycle state, so each is flagged is_flash_owned -- this
+    // file tests the STATUS rule and nothing else. v54's seed only matches
+    // Flash Closet's real production id, so a store a test creates is a
+    // partner store by default, and while `partner_stores` is off a partner
+    // store's products are deliberately left out of the catalog. That rule
+    // has its own file: tests/integration/partnerStoreVisibility.test.js.
     for (const [key, s] of Object.entries(cases)) {
       const r = await pool.query(
-        'INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, $2, $3, -33.884221, 25.5853185) RETURNING id',
+        'INSERT INTO stores (name, status, is_active, is_flash_owned, lat, lng) VALUES ($1, $2, $3, true, -33.884221, 25.5853185) RETURNING id',
         [`${tag}-${key}`, s.status, s.is_active],
       );
       stores[key] = r.rows[0].id;

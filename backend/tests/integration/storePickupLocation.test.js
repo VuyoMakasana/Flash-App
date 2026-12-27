@@ -67,8 +67,8 @@ d('FI-094: the pickup point is the serving store\'s own location', () => {
     };
     for (const [key, shop] of Object.entries(shops)) {
       const s = await pool.query(
-        `INSERT INTO stores (name, address, status, is_active, lat, lng)
-         VALUES ($1, $2, 'approved', true, $3, $4) RETURNING id`,
+        `INSERT INTO stores (name, address, status, is_active, is_flash_owned, lat, lng)
+         VALUES ($1, $2, 'approved', true, true, $3, $4) RETURNING id`,
         [`${tag}-${key}`, shop.address, shop.lat, shop.lng],
       );
       stores[key] = s.rows[0].id;

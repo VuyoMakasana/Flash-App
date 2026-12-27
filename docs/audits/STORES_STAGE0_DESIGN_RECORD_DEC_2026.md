@@ -86,7 +86,9 @@ Easier. Today "which store owns this money" is implied by code comments saying t
 
 ## 3. What changes, and what stays exactly the same
 
-**Customers.** Nothing until the founder switches `partner_stores` on. While it is off — and it **fails closed**, so no row also means off — partner-store products are filtered out of `/api/inventory` and `/api/storefront` exactly as a suspended store's are today. Once on: products show which shop they come from, a shop page exists, and partner items are **card-only**, refused server-side with a plain message. *Unchanged:* prices, the delivery fee (R90 / R180), cart, checkout, tracking, returns, the Feed.
+**Customers.** Nothing until the founder switches `partner_stores` on. While it is off — and it **fails closed**, so no row also means off — partner-store products are filtered out of `/api/inventory` and `/api/storefront` exactly as a suspended store's are today. Once on: products show which shop they come from, a shop page exists, and partner items are **card-only**, refused server-side with a plain message. *Unchanged:* prices, the delivery fee (R90 / R180), cart, checkout, tracking, returns, the Feed **for Flash's own stock**.
+
+> **Corrected 2026-12-27, reviewing PR 4's plan.** "the Feed" above was wrong as an unqualified claim, and the founder caught it: `models/Feed.js` carries its own copy of the "store is live" condition for feed posts, and the `feed` switch is **on** in production. Without the same partner condition there, a partner store's posts — and the product cards tagged on them — would have reached customers while `partner_stores` was still off. PR 4 therefore filters **four** customer-facing reads, not three: the catalog, the storefront, checkout and the Feed. A test pins each, and removing the Feed one was confirmed to fail that test.
 
 **Flash Closet.** Nothing, deliberately, and this is the most-tested claim in the whole stage. Seeded `is_flash_owned = true`; no subaccount; no split; cash still available; commission still stamped at completion. *The one risk* is PR 2 reading `stores.lat/lng` instead of the constant. Production's row is identical to `FLASH_STORE_LOCATION` (§1), so it is a no-op.
 
@@ -101,6 +103,10 @@ Easier. Today "which store owns this money" is implied by code comments saying t
 **Money flow.** For a **partner** order only: `/transaction/initialize` carries the store's subaccount and Flash's cut (10% of the item value plus the whole delivery fee); the store's share settles to the store. For Flash Closet: identical to today. *Unchanged:* the driver's 75%, `DriverWallet` staging, the cancellation split policy, refund mechanics, the R100 return fee. **Nothing in Stage 0 ever transfers money to a store.**
 
 **Database.** One reviewed migration (**v54**), additive only, applied by the founder through `PROD_MIGRATIONS.md` steps A–E. Nothing is dropped. `store_transfer_recipients` and the `settlement_*` orphans are left exactly as they are. RLS on, no policies, nothing granted to `anon` or `authenticated` (WORKFLOW rule 9).
+
+> **How a partner store is told apart, and the one cost of it (added 2026-12-27, when PR 4 was built).** `stores.is_flash_owned` is never read as a bare column: `services/partnerStores.js` reads the store row as JSON (`to_jsonb(s) ->> 'is_flash_owned'`), the same trick `inventorySchema.comingSoonSql` uses for v49, so every customer-facing query is valid whether or not v54 is applied — no cache, no retry, no deploy-order hazard. **An unknown value means FLASH-OWNED,** the opposite of `coming_soon`'s default, because before v54 no partner store can exist and the opposite default would empty the whole catalog and stop every checkout if v54 were rolled back.
+>
+> **The cost, stated plainly:** if v54 were **rolled back while a partner store existed and was approved**, that store's orders would become cash-payable again — the flag that makes them card-only goes with the column. It cannot happen today (no partner store is approved, and the rollback drops `store_subaccounts`, so no store could be paid at all), and PR 7's split builder has its own independent requirement of an **active subaccount**, so routing a partner store's money needs two separate facts to be true. Also recorded in [`KILL_SWITCHES.md`](../KILL_SWITCHES.md).
 
 **Existing orders.** Untouched. Nothing backfills, rewrites or recomputes an existing order. Every existing order's `store_id` is Flash Closet, which is `is_flash_owned`, so every flag branch takes today's path for all of them. Commission already stamped is never recalculated.
 
@@ -234,7 +240,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | 1 | **This one.** Design record, agreement placeholder, website copy, FI updates, the stale `sk_test` correction | — | nothing |
 | 2 | **Built.** Pickup from the store's own location; **any** store with no location is refused (see the correction in §3) | 0.1 / FI-094 | backend deploy |
 | 3 | **Built.** Migration v54, file only: `stores.is_flash_owned`, `store_subaccounts`, `store_agreement_acceptances`, `store_refund_recoveries`, the `partner_stores` switch seeded off. No code reads it (FI-372) | — | **A–E** |
-| 4 | Partner stores card-only, both paths; `partner_stores` filtering | 0.2 / FI-312 | backend deploy |
+| 4 | **Built.** Partner stores card-only, both paths; `partner_stores` filtering of the catalog, storefront, checkout **and the Feed** (the founder's review found the fourth). Closes FI-312 and FI-372 | 0.2 / FI-312 | backend deploy |
 | 5 | The shop: location pin + logo/banner/description, with a live preview | 0.4 / FI-321 | backend + portal |
 | 6 | Subaccount registration + "Get paid"; retires the recipient page (§6) | 0.5a | backend + portal. Gated on §7 |
 | 7 | The split, commission at payment time, and the recovery record | 0.5b / FI-093 | backend deploy. Gated on §7 **and FI-326** |

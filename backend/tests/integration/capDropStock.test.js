@@ -63,7 +63,7 @@ d('cap drop: limited identical stock under real concurrency', () => {
     ({ toPublicProduct } = require('../../src/utils/productCatalog'));
 
     const s = await pool.query(
-      `INSERT INTO stores (name, status, is_active, lat, lng) VALUES ($1, 'approved', true, -33.884221, 25.5853185) RETURNING id`, [tag],
+      `INSERT INTO stores (name, status, is_active, is_flash_owned, lat, lng) VALUES ($1, 'approved', true, true, -33.884221, 25.5853185) RETURNING id`, [tag],
     );
     storeId = s.rows[0].id;
     const p = await pool.query(

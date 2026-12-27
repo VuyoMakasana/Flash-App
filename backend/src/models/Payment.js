@@ -1,6 +1,7 @@
 const BaseModel = require("./BaseModel");
 const crypto = require("crypto");
 const { encrypt, decrypt, getKey } = require("../utils/paymentCrypto");
+const { orderIsCardOnly, CardOnlyError } = require("../services/partnerStores");
 
 class Payment extends BaseModel {
   static tableName = "payments";
@@ -188,6 +189,23 @@ class Payment extends BaseModel {
       const order = orderResult.rows[0];
       if (order.user_id !== userId) {
         throw new Error("Not your order");
+      }
+
+      // FI-312, partner stores Stage 0 PR 4: the SECOND of the two card-only
+      // guards. The controller refuses this before anything is written, with
+      // a 409 and the customer message; this one exists so that no future
+      // caller of the model can write cash onto a partner store's order by
+      // taking a different route in. It reads inside this transaction, on
+      // this client, under the same snapshot as the UPDATE below.
+      //
+      // Why cash can never be right here: cash_to_collect is the WHOLE order
+      // total, item money included, so the driver would collect a partner
+      // store's takings on its behalf -- Flash holding a store's money, which
+      // is the one thing Stage 0 forbids outright. Unconditional on the
+      // `partner_stores` switch, deliberately.
+      const { cardOnly, storeId } = await orderIsCardOnly(orderId, client, { userId });
+      if (cardOnly) {
+        throw new CardOnlyError(storeId);
       }
 
       await client.query(

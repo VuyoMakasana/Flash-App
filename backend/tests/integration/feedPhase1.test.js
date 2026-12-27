@@ -105,7 +105,7 @@ d('Feed phase 1 (real database, real HTTP)', () => {
   }
 
   async function insertStore(name, status = 'approved') {
-    return (await row(`INSERT INTO stores (name, status, is_active) VALUES ($1, $2, true) RETURNING id`, [`${tag} ${name}`, status])).id;
+    return (await row(`INSERT INTO stores (name, status, is_active, is_flash_owned) VALUES ($1, $2, true, true) RETURNING id`, [`${tag} ${name}`, status])).id;
   }
   async function insertStoreUser(storeId, role, name) {
     const u = await row(

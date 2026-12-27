@@ -1,5 +1,6 @@
 const BaseModel = require("./BaseModel");
 const { hasProductPhotosColumn, resetInventorySchemaCache, comingSoonSql } = require("../services/inventorySchema");
+const { customerStoreFilterSql } = require("../services/partnerStores");
 
 // Public-facing reads (getProducts/getProduct) must never return cost_price —
 // it's Flash's internal wholesale/margin data, not something either public
@@ -39,9 +40,16 @@ async function publicQuery(model, buildSql, params) {
 // H4 (#94): customers only see products whose store is active and approved —
 // the same rule Store.listActive applies to stores. A suspended, rejected or
 // pending store's products are hidden here and refused by Order.create.
-const STORE_IS_LIVE = `EXISTS (
+//
+// Partner stores Stage 0 PR 4: `partnerFilter` adds one more condition on the
+// same store row — "and it is Flash's own stock" — while the `partner_stores`
+// switch is off, so a partner store's products drop out of the catalog for
+// exactly the same reason, and in exactly the same place, as a suspended
+// store's. It is '' when partner stores are live, so the SQL is then
+// character-for-character today's. See services/partnerStores.js.
+const storeIsLiveSql = (partnerFilter) => `EXISTS (
       SELECT 1 FROM stores s
-      WHERE s.id = flash_inventory.store_id AND s.is_active = true AND s.status = 'approved'
+      WHERE s.id = flash_inventory.store_id AND s.is_active = true AND s.status = 'approved'${partnerFilter}
     )`;
 
 // Coming-soon products (v49). App versions released before this feature
@@ -56,6 +64,7 @@ class Inventory extends BaseModel {
   static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude" } = {}) {
     const mode = COMING_SOON_MODES.includes(comingSoon) ? comingSoon : "exclude";
     const offset = (page - 1) * limit;
+    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s"));
     // Final admin-panel completion pass, §4 — a real, active boost
     // (Boost.activateBoost, product_id-targeted) now actually ranks its
     // product first, instead of store_boosts existing with no observable
@@ -83,6 +92,7 @@ class Inventory extends BaseModel {
   // the same reason as the list above.
   static async getProduct(productId, { includeComingSoon = false } = {}) {
     const comingSoonFilter = includeComingSoon ? "" : ` AND NOT ${IS_COMING_SOON}`;
+    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s"));
     const result = await publicQuery(
       this,
       (columns) => `SELECT ${columns} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter}`,
