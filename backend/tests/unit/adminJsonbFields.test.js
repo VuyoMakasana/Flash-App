@@ -132,8 +132,11 @@ describe('#96: the hooks are wired into the resources that need them', () => {
   const actionsOf = (t) => resources.find((r) => r.resource.tableName === t).options.actions;
   const names = (hooks) => (hooks || []).map((h) => h.hookName || h.name);
 
-  test('stores edit: hidden fields dropped, then jsonb prepared, BEFORE the generic empty-field hook', () => {
-    expect(names(actionsOf('stores').edit.before)).toEqual(['dropFieldsHiddenFromEdit', 'prepareJsonbFields', 'nullifyEmptyNonTextFields']);
+  // PR 9 (FI-371) appended guardStoreCoordinates to this chain. It MUST stay last:
+  // nullifyEmptyNonTextFields turns a blank lat/lng into null first, and the guard
+  // then judges the both-or-neither rule on what the row will actually become.
+  test('stores edit: hidden fields dropped, then jsonb prepared, BEFORE the generic empty-field hook, with the coordinate guard last', () => {
+    expect(names(actionsOf('stores').edit.before)).toEqual(['dropFieldsHiddenFromEdit', 'prepareJsonbFields', 'nullifyEmptyNonTextFields', 'guardStoreCoordinates']);
   });
 
   test('flash_inventory edit and new: jsonb prepared before the other hooks; edit drops is_active, both drop coming_soon', () => {

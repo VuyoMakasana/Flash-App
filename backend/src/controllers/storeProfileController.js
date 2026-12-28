@@ -30,6 +30,8 @@ const { clearCache } = require('../middleware/cache');
 const s3Service = require('../services/s3Service');
 const { detectRealMimeType } = require('../utils/fileSignature');
 const { isValidCoordinate } = require('../utils/helpers');
+const alertService = require('../services/alertService');
+const storeReview = require('../services/storeReview');
 const {
   isWithinNelsonMandelaBay, OUTSIDE_SERVICE_AREA_MESSAGE,
   REFUSAL_KINDS, logServiceAreaRefusal,
@@ -213,6 +215,27 @@ class StoreProfileController {
       // is_flash_owned is re-checked in the UPDATE itself, so the lock holds
       // even if the flag changed between the read above and this write.
       if (!result.rows.length) return res.status(403).json(PIN_LOCKED);
+
+      // FI-374 (Stage 0 PR 9): tell Flash. Since FI-094 this pin decides the
+      // delivery fee, where the driver is sent and which drivers are offered
+      // the job, and until now a shop could change all three with nobody told.
+      //
+      // Only approved shops can reach this at all -- authenticateStore refuses
+      // any store whose status is not 'approved' and which is not active -- so
+      // there is no status check to make here.
+      //
+      // NO COORDINATES IN THE BODY (founder, 2026-12-28): a small shop may be
+      // trading from someone's home and an alert goes to an inbox. They are on
+      // the review screen, behind the admin login, which is where checking
+      // them is the job.
+      alertService.raise({
+        event: 'store_pin_moved',
+        lines: [
+          `Store: ${req.storeId}`,
+          'It moved its pickup pin. Check it on the review screen.',
+        ],
+        link: storeReview.adminStoreLink(req.storeId),
+      }).catch(() => null);
 
       return afterWrite(
         req,

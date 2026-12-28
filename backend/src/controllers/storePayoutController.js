@@ -56,6 +56,9 @@ const StoreSubaccount = require('../models/StoreSubaccount');
 const StoreAction = require('../models/StoreAction');
 const paystackService = require('../services/paystackService');
 const { sendStorePayoutDestinationChangedEmail } = require('../services/emailService');
+// FI-374: Flash is told when a shop changes where its money goes.
+const alertService = require('../services/alertService');
+const storeReview = require('../services/storeReview');
 
 // What Flash's main account keeps when a transaction is routed to this
 // subaccount WITHOUT a per-order transaction_charge. After PR 7 that never
@@ -204,7 +207,7 @@ class StorePayoutController {
       //    again (founder, 2026-12-27). After the new row is committed, so a
       //    failure here can never leave a store with nothing active.
       if (supersededCode && supersededCode !== createdCode) {
-        await StorePayoutController._deactivateAtProvider(supersededCode, 'superseded');
+        await StorePayoutController._deactivateAtProvider(supersededCode, 'superseded', req.storeId);
       }
 
       // 6. Audit, then notify. The audit row carries the bank code and the
@@ -214,6 +217,21 @@ class StorePayoutController {
         req.storeUserId, req.storeId, 'store_subaccount_set', 'store_subaccounts', payout.id,
         { bank_code: bankCode, account_last4: payout.account_last4 },
       );
+
+      // FI-374 (Stage 0 PR 9): tell FLASH too, not just the owner. From PR 7
+      // onwards this row decides which bank account every future order's split
+      // settles into, and until now the only signal Flash got was none. Body
+      // carries the bank code and the last four digits -- the same fields the
+      // audit row holds, and all that is ever persisted of an account number.
+      alertService.raise({
+        event: 'store_bank_changed',
+        lines: [
+          `Store: ${req.storeId}`,
+          `New payout account: ${bankCode} \u2022\u2022\u2022\u2022${payout.account_last4}`,
+          'Every future order of theirs settles there.',
+        ],
+        link: storeReview.adminStoreLink(req.storeId),
+      }).catch(() => null);
 
       // Fire-and-forget, after the write is committed: an email cannot be
       // rolled back, and a mail failure must not undo a change the owner made.
@@ -238,20 +256,42 @@ class StorePayoutController {
   }
 
   // An orphan at Paystack: created there, attached to no store here.
-  static async _abandon(subaccountCode, why) {
+  static async _abandon(subaccountCode, why, storeId = null) {
     console.error(`[StorePayout] orphaned subaccount ${subaccountCode}: ${why}; deactivating at Paystack`);
-    await StorePayoutController._deactivateAtProvider(subaccountCode, 'orphaned');
+    await StorePayoutController._deactivateAtProvider(subaccountCode, 'orphaned', storeId);
   }
 
   // Only the code is ever logged -- never the account number, never the name.
-  static async _deactivateAtProvider(subaccountCode, why) {
+  //
+  // FI-374 (Stage 0 PR 9): a failure here used to be a console line and
+  // nothing else. The old account can no longer receive a Flash split -- Flash
+  // only ever sends the stored ACTIVE code -- but an account left live at the
+  // provider is not a thing to find out about by reading logs. The alert
+  // carries the store id and never the subaccount code: whoever holds a code
+  // can build a split with it.
+  static async _deactivateAtProvider(subaccountCode, why, storeId = null) {
+    const alertFailure = () => {
+      alertService.raise({
+        event: 'store_subaccount_deactivate_failed',
+        lines: [
+          `Store: ${storeId || 'not attached to a store'}`,
+          `An old payout account (${why}) could not be switched off at Paystack.`,
+          'It can no longer receive a Flash split, but it should not be left active.',
+          'Switch it off in the Paystack dashboard.',
+        ],
+        link: storeId ? storeReview.adminStoreLink(storeId) : null,
+      }).catch(() => null);
+    };
+
     try {
       const result = await paystackService.deactivateSubaccount(subaccountCode);
       if (!result || !result.status) {
         console.error(`[StorePayout] could not deactivate ${why} subaccount ${subaccountCode}: ${(result && result.message) || 'no status'}`);
+        alertFailure();
       }
     } catch (err) {
       console.error(`[StorePayout] could not deactivate ${why} subaccount ${subaccountCode}: ${err.message}`);
+      alertFailure();
     }
   }
 }

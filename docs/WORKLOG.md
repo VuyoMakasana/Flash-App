@@ -176,6 +176,219 @@ key).
   unchanged.
 - **Deploy order:** the backend first, then the OTA. The app degrades silently
   either way, so the order is a preference, not a requirement.
+---
+
+## 2026-12-28 — Stage 0 PR 9: the admin store review screen, FI-371 and FI-374 (`feat/store-review-screen`)
+
+**Closes FI-371 and FI-374. Opens FI-396, FI-397, FI-398, FI-399. No migration, no dependency, no env var, no app or portal change, `partner_stores` stays off, nothing on production.**
+
+### What this is
+
+One admin page that answers two questions — *which shops need me?* and *what is
+the state of this shop?* — plus the two issues that were deliberately parked
+for it.
+
+Built as a **custom AdminJS page**, the same pattern `userLookup` and
+`fleetClusters` already use: a server-side handler does every read,
+`adminComponents/StoreReview.jsx` only renders it. The `stores` resource's
+list, show and edit are untouched.
+
+### Every action is a link, not a post
+
+The seven store actions already exist on the resource, and three of them need a
+typed value. Re-rendering those forms on the review page would put the field
+names and the warning copy in a second place that **no test in this repo can
+catch drifting** — nothing here renders an AdminJS panel. So each button
+navigates to the action's own URL, exactly as clicking it in the record menu
+does, and the form the founder fills in is the one that is already proven. One
+page transition per action; one definition of every write and every form.
+(Approved by the founder, 2026-12-28.)
+
+### The gates are read, never restated
+
+`storeReview.listForReview()` is **one set-based query** whose five gate
+columns are built from `storeGates.gateSql`'s own fragments — not N calls to
+`gateStatusForStore`, which would be an N+1 on a page the founder opens
+repeatedly. The three buckets are then derived in JS from those same booleans:
+
+| Bucket | Definition |
+|---|---|
+| New applications | `status` is one of `Store.STORE_STATUS_TRANSITIONS.approve` — derived, not written out again, so the bucket and the action's own `isAccessible` cannot disagree |
+| Ready for a test order | approved, not Flash-owned, gates 1–4 pass, gate 5 missing, **no window already open** |
+| Lost a gate | approved, not Flash-owned, gate 5 **passes**, something else now fails |
+
+"Lost a gate" is deliberately the same condition `storeGateWatchJob` alerts on,
+so the screen and the alert cannot disagree about which shops are hidden.
+
+Three small additions to `storeGates.js` keep that honest:
+`activeProductCountSql` (one definition of "on sale", now read by gate 4,
+`gateStatusForStore` and the review list), `GATE_ADMIN_LABELS` (Flash's words
+for the same five gates — labels, not rules), and `anyOpenWindowSql`, which
+answers "is this shop mid-test" for the back office. **That last one carries a
+loud warning and a test**: it drops the single-viewer pairing that makes a test
+window safe, so a customer filter built on it would show an unfinished shop to
+every customer. The refactor of gate 4 was proved byte-identical — the
+generated customer filter is character-for-character what it was.
+
+### What the screen shows, and what it will not
+
+The application details, the status, the five gates, the pin as a **"Check on
+Google Maps"** link, the bank as **bank name + ••••last4 + account name only**,
+the agreement version and date, the active product count, the window and
+test-order state, and the last ten events from `store_actions` and
+`admin_actions`.
+
+Every query selects an explicit allowlist. The things this screen must never
+render are all one `SELECT *` away, so `tests/integration/storeReview.test.js`
+asserts against the **real serialised payload, with real rows present**, that
+it contains no subaccount code, no account number, no `provider_response`, no
+token and no password hash — and that the shop whose code it is looking for
+really does have bank details, so the test cannot pass by looking at nothing.
+
+### FI-371: the pin can never be blanked
+
+`nullifyEmptyNonTextFields` writes NULL for a cleared number field, `lat`/`lng`
+are editable, and since PR 2 a store without coordinates has **every order
+refused**. For Flash Closet that is every order Flash takes.
+
+`guardStoreCoordinates` runs **after** that hook — the NULLs it guards against
+are the ones that hook produces, so the order is load-bearing here (unlike
+`validateInventoryPrices`, where it is not). Five paths: both blank → the
+columns are dropped and the stored pin kept; one of the two → refused; a pair →
+validated with `isValidCoordinate` and `isWithinNelsonMandelaBay`, **the same
+two checks the store portal's own pin write uses**, so the two ways a pin can
+be set cannot disagree; a store with no pin yet can still be given one by hand,
+which it has to be able to be; and Flash Closet follows the same rules, so a
+blank or untouched form can never move it while a deliberate valid pair still
+can.
+
+### FI-374: three silent changes now speak
+
+| Event | What it says |
+|---|---|
+| `store_pin_moved` | the store id and "check it on the review screen" — **no coordinates** |
+| `store_bank_changed` | the store id, the bank code and ••••last4 |
+| `store_subaccount_deactivate_failed` | the store id — **never the subaccount code** |
+
+All three link to the review screen, which is where the founder acts on them.
+
+**The no-coordinates rule needed a real test, and finding that out was the most
+useful thing in this PR.** `lat` and `lng` are already in
+`alertStageA2.test.js`'s FORBIDDEN list, so adding the two controllers to that
+sweep looked sufficient. It is not: the sweep matches **property reads** only,
+and `updateLocation` destructures `const { lat, lng } = req.body`, so `${lat}`
+is invisible to it. Proven by putting the coordinates back in — the sweep still
+passed 26 of 26. `tests/unit/storeAlertBodies.test.js` now captures the real
+`raise()` argument and reads the body; with coordinates added back **it fails,
+2 of 6**. The sweep's blind spot is FI-399, and it affects any alert that reads
+a personal value into a local variable first — which is the normal way to write
+one.
+
+### Finding 1: the rejection reason, and the email that never existed
+
+Two things were broken, not one. `rejectStore` and `suspendStore` were
+`component: false`, which renders a confirm dialog with **no form** — so
+`request.payload.reason` was always `undefined` and `stores.rejection_reason`
+was always written NULL. The column's whole purpose had never once been
+exercised. And nothing was ever sent to the applicant.
+
+Both now work: the two actions share the existing `StoreGateAction` form table
+(a `multiline` entry rendering the same `TextArea`, `maxLength={1000}`, that
+the return actions use), each handler returns early on the GET that renders the
+form, and `sanitiseAdminReason` strips control characters and caps at 1000
+characters server-side as well. `StoreOnboardingService.reject` then emails the
+applicant.
+
+The email is the **only** one in this codebase whose body carries admin-typed
+text going to someone outside Flash, so the reason is escaped with
+`escapeHtmlLite` in the HTML part and tested with real markup, a real
+`<script>` tag and a real link with an `&` in its query string. Markup is not
+stripped on the way in — it is escaped at the point of use — so what is stored
+is what was typed.
+
+The notice says what actually happened: emailed, **no address on file** (which
+is production's real state for Flash Closet, where `owner_email` is NULL), or
+the email did not go out. A mail failure never undoes the rejection.
+
+### Finding 2: the lifecycle audit insert
+
+`AdminAction.logStrict()` — the same INSERT, awaited and throwing. The four
+lifecycle actions use it; `log()` is unchanged for its other 33 callers
+(FI-397).
+
+**The notice wording is load-bearing, and the founder corrected mine.** The
+change has already committed by the time the audit runs, so "the store was not
+changed" would be false. It reads: *"The change was saved, but its audit record
+could not be written. Check this store's status before doing anything else."*
+A test asserts both that wording and that `logStrict` cannot be reached without
+the state change having happened.
+
+### Files changed
+
+**New:** `src/services/storeReview.js` (the read model, the three buckets, the
+admin link), `src/adminComponents/StoreReview.jsx` (the page), and five test
+files — `tests/unit/storeReview.test.js`, `adminStoreCoordinates.test.js`,
+`storeRejectionEmail.test.js`, `storeRejectService.test.js`,
+`storeAlertBodies.test.js`, plus `tests/integration/storeReview.test.js`.
+
+**Modified:** `src/services/storeGates.js` (the three additions),
+`src/models/AdminAction.js` (`logStrict`), `src/adminPanel.js` (the page, the
+hook, the two forms, the four audits, `sanitiseAdminReason`, `auditLifecycle`),
+`src/adminComponents/StoreGateAction.jsx` (two form entries, `TextArea`),
+`src/services/emailService.js` (the rejection email),
+`src/services/storeOnboardingService.js` (`reject` sends it),
+`src/services/alertService.js` (three events),
+`src/controllers/storeProfileController.js` and `storePayoutController.js` (the
+three `raise` calls), `tests/unit/alertStageA2.test.js` (two files added to the
+sweep), `tests/unit/adminJsonbFields.test.js` (the exact hook-order assertion
+for `stores.edit` now includes `guardStoreCoordinates`, with the reason the
+guard must stay last written beside it), `docs/FOUND_ISSUES.md`,
+`docs/WORKLOG.md`.
+
+### Verification
+
+- **Backend, before (`origin/main` 7b24c84):** 192 suites / 3180 tests, **1
+  suite / 28 tests failed** — `unpaidStockHold`, a `beforeAll` DB connection
+  timeout under load, which **passes 28/28 alone**. Environmental, not logic:
+  the run took 730 s against PR 8's 352 s, and **C: is 97% full with 9.0 GB
+  free**, which is reported to the founder.
+- **Backend, after:** **198 suites / 3249 tests, all passed**, 552 s (151 unit + 47 integration suites; 6 new suites, +69 tests over the baseline's 3180). The baseline's `unpaidStockHold` timeout did **not** recur in either full run of this branch, which supports the reading that it was load, not logic.
+
+  The first full run caught one failure the targeted suites could not:
+  `adminJsonbFields.test.js` asserts the `stores.edit` hook chain **by exact
+  array equality**, so appending `guardStoreCoordinates` broke it. That is the
+  test doing its job — the assertion is there so a hook cannot be added or
+  reordered silently. Updated, with the reason the guard must come last
+  recorded next to it.
+- **Portal, before and after:** 15 files / 203 tests passed. PR 9 touches no
+  portal file.
+- **App:** not touched by PR 9. Its baseline (50 suites / 461 tests, 1 timeout
+  failure that passes alone) is recorded in PR 12's entry.
+- **Mutation checks, both run for real:** the alert sweep does **not** catch
+  coordinates put back into the alert body (26/26 still pass — FI-399); the new
+  `storeAlertBodies` test **does** (2 of 6 fail). The gate-4 refactor was
+  checked by generating the customer filter from both the old and new file and
+  comparing: identical.
+- **Not verified, and cannot be here:** the panel's own UI. `StoreReview.jsx`
+  is a real AdminJS component registered the same way as the six that already
+  work, and everything it renders comes from a handler whose output is tested —
+  but nothing in this repo renders an AdminJS panel, so **I could not verify
+  that the page or the two new forms actually render.**
+
+### Risks
+
+- **`guardStoreCoordinates` sits on a form an admin uses to fix things.** It
+  refuses a half-filled pair, which is the point, but it also means an admin
+  cannot deliberately clear a pin any more. That is the fix, not a side effect
+  — and no path to clearing one remains, by design.
+- **Rejection emails are new outbound mail to real applicants.** The reason is
+  shown verbatim; the form says so in capitals.
+- **A failed audit cannot undo a committed lifecycle change.** The notice is
+  honest about it; genuine atomicity needs the audit row written inside each
+  service's own transaction, which is four working services and a separate
+  proposal.
+- **The review list is one query with five correlated subqueries per store.**
+  Fine at admin scale; FI-393 is unchanged.
 
 ---
 

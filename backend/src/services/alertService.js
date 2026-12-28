@@ -115,6 +115,37 @@ const ALERT_EVENTS = Object.freeze({
     tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
     subject: 'a live shop has been hidden from customers',
   },
+
+  // ── Partner stores Stage 0 PR 9 (FI-374): three SILENT changes. ──────────
+  //
+  // Each of these already wrote an audit row (PR 5 and PR 6 chose what goes in
+  // them) and told Flash nothing. Since FI-094 the pin decides the delivery
+  // fee, where the driver is sent and which drivers are offered the job; since
+  // PR 7 the bank row decides which account every future split settles into.
+  // A shop can change either one at any time, from its own portal.
+  //
+  // store_pin_moved carries NO COORDINATES (founder, 2026-12-28): a small shop
+  // may be trading from someone's home, and an alert goes to an inbox. The
+  // coordinates stay on the review screen, behind the admin login, where
+  // checking them is the point.
+  store_pin_moved: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a shop moved its pickup pin',
+  },
+  // Where a shop's money goes, changed by the shop. The body carries the bank
+  // code and the last four digits only -- the same fields the audit row holds,
+  // and all that is ever persisted of an account number anywhere.
+  store_bank_changed: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a shop changed its payout account',
+  },
+  // The superseded subaccount could not be switched off at Paystack. It can no
+  // longer receive a Flash split (Flash only ever sends the stored active
+  // code), but it should not be left live. The code itself is NOT in the body.
+  store_subaccount_deactivate_failed: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'an old payout account could not be switched off',
+  },
   // store_test_window_opened: an admin has given ONE customer account a
   // private view of ONE store that passes gates 1-4, for 60 minutes, so the
   // test order can be placed at all. Worth an instant alert precisely because

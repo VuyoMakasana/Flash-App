@@ -57,6 +57,13 @@ const FILES = [
   'services/storeTestWindow.js',
   'jobs/storeGateWatchJob.js',
   'adminStoreGateActions.js',
+  // Partner stores Stage 0 PR 9 (FI-374). storeProfileController is the one
+  // that matters most here: the founder's instruction (2026-12-28) is that the
+  // pin-moved alert carries NO COORDINATES, because a small shop may be
+  // trading from someone's home. 'lat' and 'lng' are already in FORBIDDEN
+  // below, so this sweep is what holds that promise.
+  'controllers/storeProfileController.js',
+  'controllers/storePayoutController.js',
 ];
 
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
