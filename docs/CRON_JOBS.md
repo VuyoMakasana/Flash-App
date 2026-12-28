@@ -13,7 +13,7 @@
    - **Interval jobs** (every N minutes) need no catch-up: they run whenever the process is up, including outside the window if something keeps it awake.
 5. **No last-run record is persisted**, so a restart inside the window can re-run a daily job that already ran today. Every daily job below is idempotent, which is what makes that safe. If that ever stops being true, the job needs a persisted last-run row (a schema change, through `PROD_MIGRATIONS.md`).
 
-## The jobs (18)
+## The jobs (20)
 
 Before L0.3, `node-cron` ran in the server's timezone, which is **UTC on Render**. The "before" column converts that to SAST.
 
@@ -23,6 +23,7 @@ Before L0.3, `node-cron` ran in the server's timezone, which is **UTC on Render*
 | `prune-browsing-events` | 05:30 daily (outside) | **06:52 daily** | yes | delete `browsing_events` older than 60 days | yes |
 | `purge-expired-tokens` | 03:30 daily (outside) | **06:54 daily** | yes | delete expired `refresh_tokens` / `revoked_tokens` | yes |
 | `wallet-and-refund-reconciliation` | 04:00 daily (outside) | **06:56 daily** | yes | ledger vs `wallet_balance` for every driver; spot-check the last 20 completed refunds with Paystack; Sentry on mismatch | yes (read-only; a re-run can repeat a mismatch alert) |
+| `evening-digest` | — (new in the alert centre, PR 3b) | **19:30 daily** | yes | the one daily digest email: the day's counts and anything still open. *(Added to this table in Stage 0 PR 8; it was missing.)* | yes (the digest is a read; a re-run repeats the email, not the data) |
 | `morning-release` | 07:00 daily | 07:00 daily (unchanged instant, now explicit SAST) | **only during operating hours** (07:00–19:00) | `scheduled_for_morning` → `pending_store_acceptance` | yes (state machine; only `scheduled_for_morning` rows) |
 | `payment-reconciliation` | every 5 min | every 5 min | — | stuck pending payments, stuck and missing refunds | yes |
 | `cancelled-order-payments` | — (new in #118) | every 5 min | — | a payment on an already-cancelled order whose webhook was lost is recorded as stray and refunded (48-hour lookback). *(Added to this table in G-C; it was missing.)* | yes |
@@ -31,6 +32,7 @@ Before L0.3, `node-cron` ran in the server's timezone, which is **UTC on Render*
 | `reassign-stuck-assigned-orders` | every 10 min | every 10 min | — | requeue orders stuck >45 min in `driver_assigned` / `driver_arrived_store`; driver `cancel_count` +1; suspend at 5 | row-locked by the state machine |
 | `flag-driver-connection-lost` | every 10 min | every 10 min | — | flag `picked_up` / `in_transit` orders whose driver has been silent >25 min (`DRIVER_SILENT_MINUTES`). **Then, in its own try (G-C, FI-262):** the silent-driver reminder: online, approved, idle drivers with a push token, silent 25–35 min at this tick, get "Still taking orders?", 07:00–19:00 SAST only. | yes: the flag is `IS NULL`; the reminder keeps no record but each silent spell crosses the 25–35 min window at exactly one 10-minute tick, so a restart can't re-send it and a skipped tick means no reminder, never a late one |
 | `flag-stuck-delivered` | every 30 min | every 30 min | — | flag orders stuck at `delivered` >2 h | yes (`IS NULL` flag) |
+| `store-gate-watch` | — (new in Stage 0 PR 8) | **every hour, on the hour** | — | partner stores only, and only while `partner_stores` is ON: a shop Flash once signed off that has stopped meeting one of the five gates is already hidden from customers automatically; this notices and raises `store_gate_lost` once per shop per set of missing gates per 24 h. Orders already placed are unaffected. | yes (read-only; the de-duplication lives in process memory, so a deploy can repeat one alert — deliberate) |
 | `cancel-no-driver-orders` | every 15 min | every 15 min | — | cancel + refund paid orders with no driver >30 min | state machine |
 | `cancel-store-acceptance-timeout` | every 15 min | every 15 min | — | cancel + refund orders unaccepted >15 min | state machine |
 | `cancel-payment-never-initiated` | every 15 min | every 15 min | — | cancel abandoned `payment_pending` orders | state machine |

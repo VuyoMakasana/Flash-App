@@ -12,6 +12,7 @@ import FeedPage from './pages/FeedPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import ShopPage from './pages/ShopPage';
 import PayoutPage from './pages/PayoutPage';
+import AgreementPage from './pages/AgreementPage';
 import SettingsPage from './pages/SettingsPage';
 import AccountPage from './pages/AccountPage';
 import NotAvailablePage from './pages/NotAvailablePage';
@@ -87,6 +88,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <PayoutPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/agreement"
+            element={
+              <ProtectedRoute>
+                <AgreementPage />
               </ProtectedRoute>
             }
           />

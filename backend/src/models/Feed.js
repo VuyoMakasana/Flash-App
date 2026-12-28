@@ -45,7 +45,7 @@ class Feed extends BaseModel {
   // GET /api/feed. Newest first; `limit` is capped by the controller.
   static async getFeed(userId, page = 1, limit = 20) {
     const offset = (page - 1) * limit;
-    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s", { viewerId: userId }));
     const result = await this.query(
       `SELECT fp.id, fp.caption, fp.image_url, fp.image_urls, fp.likes_count, fp.comments_count,
               fp.created_at, s.id AS store_id, s.name AS store_name, s.logo_url AS store_logo_url,
@@ -121,8 +121,8 @@ class Feed extends BaseModel {
   // resolved here; a caller that passes `runner` as a transaction client MUST
   // pass it (toggleLike and addComment both do), so the switch is never read
   // while a transaction is holding a pool connection.
-  static async visiblePost(runner, postId, { lock = false, partnerFilter = null } = {}) {
-    const filter = partnerFilter === null ? await customerStoreFilterSql("s") : partnerFilter;
+  static async visiblePost(runner, postId, { lock = false, partnerFilter = null, viewerId = null } = {}) {
+    const filter = partnerFilter === null ? await customerStoreFilterSql("s", { viewerId }) : partnerFilter;
     const result = await runner.query(
       `SELECT fp.id FROM feed_posts fp WHERE fp.id = $1 AND ${postIsVisibleSql(filter)}${lock ? " FOR UPDATE OF fp" : ""}`,
       [postId],
@@ -134,7 +134,7 @@ class Feed extends BaseModel {
   // post row is locked), and the count is recounted, so a double tap can't
   // error or leave it wrong. Null if customers can't see the post.
   static async toggleLike(postId, userId) {
-    const partnerFilter = await customerStoreFilterSql("s");
+    const partnerFilter = await customerStoreFilterSql("s", { viewerId: userId });
     return this.inTransaction(async (client) => {
       if (!(await this.visiblePost(client, postId, { lock: true, partnerFilter }))) throw NOT_FOUND;
       const removed = await client.query(
@@ -188,7 +188,7 @@ class Feed extends BaseModel {
 
   // FI-299: only on a visible post. The comment and the count commit together.
   static async addComment(postId, userId, content) {
-    const partnerFilter = await customerStoreFilterSql("s");
+    const partnerFilter = await customerStoreFilterSql("s", { viewerId: userId });
     return this.inTransaction(async (client) => {
       if (!(await this.visiblePost(client, postId, { lock: true, partnerFilter }))) throw NOT_FOUND;
       const inserted = await client.query(
@@ -230,14 +230,14 @@ class Feed extends BaseModel {
   // Decision 5: a customer reports a visible post. Returns the report, or
   // "not_found" / "duplicate" (one report per person per post).
   static async reportPost(postId, reporterId, reason, details) {
-    if (!(await this.visiblePost(this, postId))) return "not_found";
+    if (!(await this.visiblePost(this, postId, { viewerId: reporterId }))) return "not_found";
     return this.insertReport({ postId, commentId: null, reporterId, reason, details });
   }
 
   // A customer reports someone else's comment on a visible post. The post is
   // taken from the comment, never from the client.
   static async reportComment(commentId, reporterId, reason, details) {
-    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s", { viewerId: reporterId }));
     const result = await this.query(
       `SELECT fc.id, fc.post_id, fc.user_id FROM feed_comments fc
          JOIN feed_posts fp ON fp.id = fc.post_id
@@ -272,7 +272,7 @@ class Feed extends BaseModel {
   // deleted, on a visible post), so a comment id can't be used to look up
   // anyone's name. Returns { name } or "not_found" / "self".
   static async blockCommentAuthor(commentId, blockerId) {
-    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s"));
+    const POST_IS_VISIBLE = postIsVisibleSql(await customerStoreFilterSql("s", { viewerId: blockerId }));
     const result = await this.query(
       `SELECT fc.user_id, u.name FROM feed_comments fc
          JOIN users u ON u.id = fc.user_id

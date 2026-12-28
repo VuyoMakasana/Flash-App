@@ -207,9 +207,9 @@ class Store extends BaseModel {
   // The fragment is '' when partner stores are live. See
   // services/partnerStores.js; the switch is resolved before the query so
   // nothing here ever runs inside somebody else's transaction.
-  static async listActive(page = 1, limit = 20) {
+  static async listActive(page = 1, limit = 20, { viewerId = null } = {}) {
     const offset = (page - 1) * limit;
-    const partnerFilter = await customerStoreFilterSql('stores');
+    const partnerFilter = await customerStoreFilterSql('stores', { viewerId });
     const result = await this.query(
       `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE is_active = true AND status = 'approved'${partnerFilter} ORDER BY created_at LIMIT $1 OFFSET $2`,
       [limit, offset],
@@ -219,8 +219,8 @@ class Store extends BaseModel {
 
   // Single-store-detail counterpart to listActive — same public column
   // allowlist, used by the storefront's individual store page.
-  static async findPublicById(id) {
-    const partnerFilter = await customerStoreFilterSql('stores');
+  static async findPublicById(id, { viewerId = null } = {}) {
+    const partnerFilter = await customerStoreFilterSql('stores', { viewerId });
     const result = await this.query(
       `SELECT ${PUBLIC_COLUMNS} FROM stores WHERE id=$1 AND is_active = true AND status = 'approved'${partnerFilter}`,
       [id],

@@ -21,6 +21,8 @@ const {
   notifyOrderStatusChange,
 } = require('../services/orderStateMachineService');
 const RefundService = require('../services/refundService');
+const storeGates = require('../services/storeGates');
+const storeTestWindow = require('../services/storeTestWindow');
 const { notifyDriverOrderCancelled } = require('../services/notificationService');
 const { clearCache } = require('../middleware/cache');
 
@@ -52,6 +54,20 @@ const alertService = require('../services/alertService');
 // restart re-arms it -- the same shape alertService uses for its own
 // announcedMissingChannel set.
 const alertedStoreLocations = new Set();
+
+// Partner stores Stage 0 PR 8. Raises store_test_order_placed when an order
+// was placed by the very account a store's open test window names -- the one
+// case in which a customer can order from a store that is not yet live.
+async function noteTestOrderIfInWindow(order, userId) {
+  if (!order || !order.store_id || !userId) return;
+  if (!(await storeGates.anyTestWindowOpen())) return;
+  const window = await storeTestWindow.openWindowFor(order.store_id);
+  if (!window || (window.metadata || {}).user_id !== userId) return;
+  await storeTestWindow.alertTestOrderPlaced({
+    storeId: order.store_id,
+    order: { id: order.id, orderNumber: order.order_number },
+  });
+}
 
 // Errors thrown by Order.create's item checks (an item that is not a real,
 // active product of an approved store, C3/H4 #94) and inventory stock checks
@@ -173,6 +189,20 @@ class OrderController {
       // should say ("Only 2 left", "Sold out"), so it is refreshed now.
       refreshInventoryCache();
       res.status(201).json({ order, orderNumber: order.order_number });
+
+      // Partner stores Stage 0 PR 8: was this the test order (gate 5)?
+      //
+      // After the response, and never in its way. Guarded by the cached
+      // "is any test window open anywhere" boolean, which is false in normal
+      // operation -- always, except in the hour the founder is placing a test
+      // order -- so an ordinary checkout pays nothing for this check.
+      //
+      // The order itself carries no test flag: `orders` has no such column and
+      // adding one would be a migration, so this alert and the admin_actions
+      // rows ARE the audit trail (accepted by the founder, 2026-12-28).
+      noteTestOrderIfInWindow(order, req.userId).catch((err) => {
+        console.warn('[Order] test-window check failed:', err.message);
+      });
     } catch (err) {
       // Cap drop: stock and availability problems name the basket lines
       // (code + items), so the app can mark each one. Checkout's answer

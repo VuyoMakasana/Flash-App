@@ -92,6 +92,7 @@ const storePayoutRoutes = require("./routes/storePayoutRoutes");
 const storefrontRoutes = require("./routes/storefrontRoutes");
 const storeOnboardingRoutes = require("./routes/storeOnboardingRoutes");
 const storeProfileRoutes = require("./routes/storeProfileRoutes");
+const storeAgreementRoutes = require("./routes/storeAgreementRoutes");
 const webhookRoutes = require("./routes/webhookRoutes");
 const subscriptionRoutes = require("./routes/subscriptionRoutes");
 const sizingRoutes = require("./routes/sizingRoutes");
@@ -113,6 +114,7 @@ const { redactRequestForLog } = require("./utils/redactUrl");
 const { stripOrderSecretsMiddleware } = require("./middleware/stripOrderSecrets");
 const { realClientIp } = require("./middleware/clientIp");
 const { createCronRunner, dailySast } = require("./jobs/cronRunner");
+const { checkStoreGates } = require("./jobs/storeGateWatchJob");
 
 // L0.3 (#75) / FI-014: one runner per process. Cron jobs are registered only
 // by startServer() (createApp({ withCronJobs: true })), at most once; every
@@ -271,6 +273,13 @@ function createApp({ withCronJobs = false } = {}) {
   // somewhere Flash SENDS money from its own balance). The whole router is
   // behind the partner_stores switch, which is off.
   app.use("/api/store-payout", storePayoutRoutes);
+  // Partner stores Stage 0 PR 8: the partner-store agreement, and the
+  // five-gate checklist that answers "why isn't my shop live yet". Owner-only.
+  // Deliberately NOT behind partner_stores, unlike /api/store-payout above:
+  // accepting the agreement creates nothing at a payment provider, and it is
+  // itself one of the gates the switch's own customer filter asks for, so
+  // gating it on the switch would make that gate unsatisfiable.
+  app.use("/api/store-agreement", storeAgreementRoutes);
   app.use("/api/subscriptions", subscriptionRoutes);
   app.use("/api/sizing", sizingRoutes);
   app.use("/api/feed", feedRoutes);
@@ -419,6 +428,24 @@ let _io = io;
   // from payment-reconciliation so its Paystack calls never delay the
   // pending-payment and refund checks; the cron runner never lets a job
   // overlap itself (a tick while the previous run is going is skipped).
+  // PARTNER-STORE GATE WATCH (Stage 0 PR 8): hourly. A shop Flash signed off
+  // that has stopped meeting a gate is already HIDDEN from customers by the
+  // filter in services/partnerStores.js -- that is the safe failure, and the
+  // founder's decision (2026-12-28, option (a)). But it is a SILENT one: the
+  // owner sees no orders and nobody at Flash knows why. This notices and
+  // alerts, once a day per store per set of reasons. It returns immediately
+  // while partner_stores is off, which it is.
+  job("store-gate-watch", "0 * * * *", async () => {
+    try {
+      const r = await checkStoreGates();
+      if (r.alerted.length) {
+        console.warn(`[Cron] store-gate-watch: ${r.alerted.length} of ${r.checked} live shops are hidden`);
+      }
+    } catch (e) {
+      console.warn("[Cron] store gate watch error:", e.message);
+    }
+  });
+
   job("cancelled-order-payments", "*/5 * * * *", async () => {
     try {
       await reconcileCancelledOrderPayments();

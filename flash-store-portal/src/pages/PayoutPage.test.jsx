@@ -282,9 +282,12 @@ describe('the nav entry is gated too', () => {
     expect(labels({})).not.toContain('Get paid');                                    // not in the answer
     expect(labels({ partner_stores: { enabled: false } })).not.toContain('Get paid'); // off
     expect(labels({ partner_stores: { enabled: true } })).toContain('Get paid');      // on
-    // Nothing else moved.
+    // Nothing else moved. ('Agreement' is Stage 0 PR 8, and sits after
+    // 'Get paid' deliberately: it is NOT behind partner_stores, because
+    // accepting the agreement is one of the five gates the switch's own
+    // customer filter asks for.)
     expect(labels({ partner_stores: { enabled: true } })).toEqual([
-      'Orders', 'Inventory', 'Feed', 'Analytics', 'My shop', 'Get paid', 'Settings',
+      'Orders', 'Inventory', 'Feed', 'Analytics', 'My shop', 'Get paid', 'Agreement', 'Settings',
     ]);
     // No other role has it at all, whatever the switch says.
     for (const role of ['store_manager', 'inventory_staff', 'sales_staff', 'finance']) {

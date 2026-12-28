@@ -9,6 +9,21 @@ if (process.env.REDIS_URL && process.env.REDIS_URL !== "disabled") {
   redisClient.on("error", (err) => console.warn("[Redis]", err.message));
 }
 
+// Partner stores Stage 0 PR 8: `req.testWindowUserId` is set, by
+// middleware/storeTestWindow.js, ONLY for the one customer who has an open
+// test window -- a private view of a store no one else may see yet. Keying on
+// it is what stops that response being stored under the shared, anonymous key
+// and then served to the next visitor out of Redis. Correct SQL alone would
+// not prevent that; this is the other half of the guarantee, and
+// tests/unit/storeTestWindowCache.test.js is the test for it.
+//
+// `req.userId` keeps precedence and its behaviour is unchanged: an
+// authenticated route still segregates exactly as it did.
+function cacheKeyFor(req) {
+  const who = req.userId || req.testWindowUserId || null;
+  return `cache:${who ? `user:${who}:` : ""}${req.originalUrl || req.url}`;
+}
+
 const cache = (duration = 300) => {
   return async (req, res, next) => {
     if (!redisClient || process.env.NODE_ENV === "test") {
@@ -22,7 +37,7 @@ const cache = (duration = 300) => {
     // by req.userId (present only on authenticated requests, after the
     // `authenticate` middleware runs) makes this safe to use on any route,
     // not just the public ones it's wired onto today.
-    const key = `cache:${req.userId ? `user:${req.userId}:` : ""}${req.originalUrl || req.url}`;
+    const key = cacheKeyFor(req);
 
     try {
       const cachedData = await redisClient.get(key);
@@ -62,4 +77,4 @@ const clearCache = async (pattern) => {
   }
 };
 
-module.exports = { cache, clearCache, redisClient };
+module.exports = { cache, clearCache, cacheKeyFor, redisClient };
