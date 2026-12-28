@@ -1338,6 +1338,61 @@ your password -- someone else may have access to your account.`,
   });
 }
 
+// ─── Store: an application was rejected (Stage 0 PR 9) ─────────────────────
+// The ONE email in this file whose body contains text an admin typed. The
+// reason is shown to the applicant verbatim, by design -- that is the point of
+// collecting it -- so it is escaped in the HTML part with escapeHtmlLite, the
+// same helper every user-supplied value here goes through. Control characters
+// were already stripped and the length capped (adminPanel.js's
+// sanitiseAdminReason) before it was stored, so the text part needs no further
+// mangling and what the applicant reads is what was saved.
+//
+// Deliberately carries NO internal detail: not which gate failed, not who
+// decided, not a link into a portal the account cannot use. Just the decision,
+// the reason, and how to come back.
+//
+// NOT added to EMAIL_SUBJECTS / TRACKED_EMAIL_KINDS: that map exists so a
+// bounce updates a store_users delivery column for accounts Flash depends on
+// reaching. There is no action attached to a bounced rejection.
+async function sendStoreApplicationRejectedEmail(toEmail, { ownerName, reason } = {}) {
+  const name = ownerName || 'there';
+  const reasonText = reason ? `\n${reason}\n` : '';
+
+  return sendEmail({
+    to:      toEmail,
+    subject: 'About your Flash store application',
+    text:    `Hi ${name},
+
+Thank you for applying to open a shop on Flash. After reviewing your
+application, we aren't able to approve it.
+${reasonText}
+You're welcome to apply again if your circumstances change. If you think this
+is a mistake, contact Flash support.
+
+-- Flash`,
+    html: `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:sans-serif;background:#f5f5f5;padding:20px;margin:0">
+  <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:32px">
+    <div style="text-align:center;margin-bottom:24px">
+      <div style="display:inline-block;background:#0a0a0a;border-radius:16px;padding:16px">
+        <span style="color:#fff;font-size:28px;font-weight:900;letter-spacing:4px">FLASH</span>
+      </div>
+    </div>
+    <h2 style="color:#111827;margin-top:0">About your Flash store application</h2>
+    <p style="color:#6b7280">Hi ${escapeHtmlLite(name)}, thank you for applying to open a shop on
+      Flash. After reviewing your application, we aren&rsquo;t able to approve it.</p>
+    ${reason ? `<div style="background:#f3f4f6;color:#111827;padding:14px 18px;border-radius:12px;margin:20px 0;white-space:pre-wrap">${escapeHtmlLite(reason)}</div>` : ''}
+    <p style="color:#6b7280;font-size:13px">You&rsquo;re welcome to apply again if your circumstances
+      change. If you think this is a mistake, contact Flash support.</p>
+  </div>
+</body>
+</html>`,
+  });
+}
+
 // ─── Store: a new order is waiting to be accepted (FI-313) ─────────────────
 // Why this exists: a paid order reaching pending_store_acceptance fired four
 // signals and not one reached the store -- the customer got a push, the admin
@@ -1448,7 +1503,7 @@ module.exports = {
   sendPasswordResetEmail, sendDriverPasswordResetEmail, sendEmailVerificationEmail, sendReturnAwaitingReviewEmail,
   sendSosAlertEmail, sendOrderEscalationEmail, sendOrderMissedEmail, sendMarketingLeadEmail,
   sendPaymentAlertEmail, sendAdminAlertEmail,
-  sendStorePasswordResetEmail, sendStoreWelcomeEmail,
+  sendStorePasswordResetEmail, sendStoreWelcomeEmail, sendStoreApplicationRejectedEmail,
   sendStorePayoutDestinationChangedEmail,
   sendStoreNewOrderEmail,
   // The daily alert-email budget (founder, 2026-12-24). The 19:30 digest

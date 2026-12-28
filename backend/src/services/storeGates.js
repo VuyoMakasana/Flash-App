@@ -79,6 +79,21 @@ const GATE_LABELS = Object.freeze({
   test_order: 'one test order with Flash',
 });
 
+// Stage 0 PR 9: the same five gates in Flash's own language, for the admin
+// review screen. The shop-facing words above read wrongly on a back-office
+// screen ("where to collect from" as a checklist item an admin is auditing).
+//
+// LABELS, NOT RULES. Every condition still comes from gateSql below -- this is
+// only how a passing or failing gate is NAMED. It lives in this file, beside
+// the words it mirrors, so the two cannot be edited apart.
+const GATE_ADMIN_LABELS = Object.freeze({
+  location: 'Pickup pin set',
+  payout: 'Bank account active',
+  agreement: 'Agreement accepted',
+  products: `${MIN_ACTIVE_PRODUCTS}+ products on sale`,
+  test_order: 'Flash test order verified',
+});
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A UUID safe to inline, or null. Everything else degrades to "no window". */
@@ -93,6 +108,22 @@ function literal(value) {
     throw new Error(`storeGates: refusing to inline an unexpected literal: ${s}`);
   }
   return `'${s}'`;
+}
+
+/**
+ * "How many products has this store actually got on sale."
+ *
+ * One definition, three readers: gate 4 below, gateStatusForStore's count, and
+ * PR 9's review list. "On sale" means active and not coming soon -- the same
+ * two conditions the catalog applies, read the same way.
+ */
+function activeProductCountSql(ref) {
+  return `(
+      SELECT count(*) FROM flash_inventory fi
+       WHERE fi.store_id = ${ref}.id
+         AND fi.is_active = true
+         AND NOT ${comingSoonSql('fi')}
+    )`;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,12 +160,12 @@ const gateSql = Object.freeze({
   // 4. Three active products that are actually for sale. coming_soon is read
   //    through comingSoonSql so this is valid whether or not v49 is applied,
   //    the same way the catalog reads it.
-  products: (ref) => `(
-      SELECT count(*) FROM flash_inventory fi
-       WHERE fi.store_id = ${ref}.id
-         AND fi.is_active = true
-         AND NOT ${comingSoonSql('fi')}
-    ) >= ${MIN_ACTIVE_PRODUCTS}`,
+  //
+  //    The count itself is activeProductCountSql below, because three places
+  //    need it: this gate, gateStatusForStore's "how many has it got", and
+  //    PR 9's review list. Written out three times it would be three chances
+  //    for "on sale" to come to mean something slightly different.
+  products: (ref) => `${activeProductCountSql(ref)} >= ${MIN_ACTIVE_PRODUCTS}`,
 
   // 5. The admin's own mark that a real test order went through and the money
   //    reached the store's bank. Recorded in admin_actions, which is why this
@@ -169,6 +200,35 @@ function testWindowSql(ref, viewerId) {
          AND w.target_table = 'stores'
          AND w.target_id = ${ref}.id
          AND (w.metadata ->> 'user_id') = ${literal(viewer)}
+         AND (w.metadata ->> 'expires_at')::timestamptz > now()
+         AND NOT EXISTS (
+           SELECT 1 FROM admin_actions c
+            WHERE c.action_type = ${literal(ACTION_WINDOW_CLOSED)}
+              AND (c.metadata ->> 'window_id') = w.id::text
+         )
+    )`;
+}
+
+/**
+ * "Is ANY test window open on this store, for anybody?" -- PR 9's review screen.
+ *
+ * DO NOT USE THIS IN A CUSTOMER FILTER. EVER. testWindowSql above is paired
+ * with one viewer on purpose: a window makes a not-yet-live shop orderable, and
+ * only by the one named account. This fragment drops that pairing, so a
+ * customer filter built on it would show an unfinished shop to EVERY customer
+ * for as long as any window was open -- the whole point of the mechanism,
+ * inverted. It exists only to answer "is this shop mid-test" on a back-office
+ * screen, which is why it is named for what it asks rather than for a gate.
+ *
+ * tests/unit/storeGates.test.js asserts partnerStoreSellableSql never contains
+ * what this produces.
+ */
+function anyOpenWindowSql(ref) {
+  return `EXISTS (
+      SELECT 1 FROM admin_actions w
+       WHERE w.action_type = ${literal(ACTION_WINDOW_OPENED)}
+         AND w.target_table = 'stores'
+         AND w.target_id = ${ref}.id
          AND (w.metadata ->> 'expires_at')::timestamptz > now()
          AND NOT EXISTS (
            SELECT 1 FROM admin_actions c
@@ -278,9 +338,7 @@ async function gateStatusForStore(storeId, { runner = pool, now = Date.now() } =
             ${gateSql.agreement('s', { now })} AS gate_agreement,
             ${gateSql.products('s')}   AS gate_products,
             ${gateSql.test_order('s')} AS gate_test_order,
-            (SELECT count(*) FROM flash_inventory fi
-              WHERE fi.store_id = s.id AND fi.is_active = true
-                AND NOT ${comingSoonSql('fi')})::int AS active_products
+            ${activeProductCountSql('s')}::int AS active_products
        FROM stores s
       WHERE s.id = $1`,
     [storeId],
@@ -328,8 +386,11 @@ module.exports = {
   ACTION_WINDOW_CLOSED,
   GATE_KEYS,
   GATE_LABELS,
+  GATE_ADMIN_LABELS,
   gateSql,
+  activeProductCountSql,
   testWindowSql,
+  anyOpenWindowSql,
   partnerStoreSellableSql,
   anyTestWindowOpen,
   resetTestWindowCache,

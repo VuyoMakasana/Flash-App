@@ -34,7 +34,15 @@ const { STORE_STATUS_TRANSITIONS } = require('./models/Store');
 const Return = require('./models/Return');
 // OPEN_FOLLOWUPS #21 R10 -- the same validators the store portal's three
 // write paths use, so all four agree on one rule.
-const { validateProductPrice, validateProductCostPrice } = require('./utils/helpers');
+const { validateProductPrice, validateProductCostPrice, isValidCoordinate } = require('./utils/helpers');
+// FI-371: the same two checks the store portal's own pin write uses, so the
+// two ways a store can get a pin cannot disagree about what a valid one is.
+const { isWithinNelsonMandelaBay } = require('./utils/geoBoundary');
+// Stage 0 PR 9: the review screen's read model and its three buckets.
+const storeReview = require('./services/storeReview');
+// The gate labels and the uuid guard only. Every gate CONDITION stays in
+// services/storeGates.js and is never restated in this file.
+const storeGates = require('./services/storeGates');
 const {
   acceptOrder,
   rejectPendingAcceptance,
@@ -899,6 +907,126 @@ function nullifyEmptyNonTextFields(request, context) {
   });
 
   return request;
+}
+
+// ── FI-371: a store's pin can never be blanked from this form ───────────────
+//
+// THE BUG THIS CLOSES. nullifyEmptyNonTextFields above writes NULL for a
+// cleared number field, and lat/lng are not in STORE_FIELDS_NOT_EDITABLE, so
+// an admin could clear the coordinates of a live store. Since Stage 0 PR 2 the
+// pin decides the pickup point, the delivery fee and which drivers are
+// offered the job, so Order.create REFUSES every order from a store without
+// one (STORE_NO_LOCATION). For Flash Closet that is every order Flash takes.
+//
+// It has to run AFTER nullifyEmptyNonTextFields: the NULLs it guards against
+// are the ones that hook has just produced. Order IS load-bearing here, unlike
+// validateInventoryPrices, and adminStoreCoordinates.test.js asserts it.
+//
+// The five paths, deliberately all in one place:
+//   both blank      -> dropped from the payload; the stored pin is kept.
+//                      "Never NULL once set."
+//   one of the two  -> refused. A pin is a pair or it is nothing.
+//   both given, store already has a pin -> validated with geoBoundary's own
+//                      checks, the SAME ones the store portal's pin write
+//                      uses, so the two ways a pin can be set cannot disagree.
+//   both given, store has NO pin yet    -> a valid pair is accepted. This has
+//                      to stay open: typing coordinates here is still the only
+//                      way a store gets its first location.
+//   Flash Closet    -> same rules. The point is that a blank or untouched
+//                      form can never move or clear it; a deliberate, valid,
+//                      in-bounds pair still can.
+function guardStoreCoordinates(request, context) {
+  const payload = request?.payload;
+  if (!payload) return request;
+
+  const hasLat = Object.prototype.hasOwnProperty.call(payload, 'lat');
+  const hasLng = Object.prototype.hasOwnProperty.call(payload, 'lng');
+  if (!hasLat && !hasLng) return request;
+
+  const blank = (v) => v === null || v === undefined || v === '';
+  const latBlank = !hasLat || blank(payload.lat);
+  const lngBlank = !hasLng || blank(payload.lng);
+
+  // Both blank: keep whatever is stored. Dropping the keys means the UPDATE
+  // never mentions the columns at all.
+  if (latBlank && lngBlank) {
+    delete payload.lat;
+    delete payload.lng;
+    return request;
+  }
+
+  // Exactly one: refuse, naming the one that is missing.
+  if (latBlank || lngBlank) {
+    throw buildValidationError({
+      [latBlank ? 'lat' : 'lng']: {
+        message: 'A pin needs both a latitude and a longitude. Fill in both, or leave both empty to keep the current pin.',
+      },
+    });
+  }
+
+  const lat = Number(payload.lat);
+  const lng = Number(payload.lng);
+  if (!isValidCoordinate(lat, lng)) {
+    throw buildValidationError({
+      lat: { message: 'That is not a usable latitude and longitude.' },
+    });
+  }
+  if (!isWithinNelsonMandelaBay(lat, lng)) {
+    throw buildValidationError({
+      lat: { message: 'That pin is outside Nelson Mandela Bay, which is the only area Flash delivers in.' },
+    });
+  }
+
+  payload.lat = lat;
+  payload.lng = lng;
+  return request;
+}
+
+// What an admin types into a reject or suspend form, made safe to store and to
+// send (founder's condition 3, 2026-12-28). The rejection reason is shown to
+// the applicant VERBATIM, so it is the one piece of admin-typed text in this
+// panel that leaves the building.
+//
+//   - control characters are stripped (newlines and tabs kept): they do
+//     nothing useful in an email and can break a plain-text body
+//   - capped at 1000 characters, matching the admin_notes convention and the
+//     TextArea's own maxLength -- the form caps it client-side, this caps it
+//     for anything that posts straight to the action
+//   - HTML is NOT stripped here. It is escaped at the point of use
+//     (emailService's escapeHtmlLite) rather than mangled on the way in, so
+//     what the admin sees stored is what they typed.
+const ADMIN_REASON_MAX = 1000;
+
+function sanitiseAdminReason(value) {
+  if (value === null || value === undefined) return null;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, ADMIN_REASON_MAX);
+}
+
+// The store lifecycle's audit insert, awaited and non-swallowing (founder's
+// decision 4, 2026-12-28). See AdminAction.logStrict for why these four
+// actions differ from the rest of the panel.
+//
+// THE WORDING IS LOAD-BEARING. The lifecycle change has already committed when
+// this runs, so a notice saying "the store was not changed" would be false --
+// the founder corrected exactly that wording on 2026-12-28. What a failure
+// here means is: it happened, and nothing recorded that it happened.
+const AUDIT_FAILED_NOTICE = {
+  message: 'The change was saved, but its audit record could not be written. '
+    + 'Check this store\u2019s status before doing anything else.',
+  type: 'error',
+};
+
+async function auditLifecycle(adminId, actionType, storeId, metadata = null) {
+  try {
+    await AdminAction.logStrict(adminId, actionType, 'stores', storeId, metadata);
+    return null;
+  } catch (err) {
+    console.error(`[AdminPanel] ${actionType} audit failed for store ${storeId}: ${err.message}`);
+    return AUDIT_FAILED_NOTICE;
+  }
 }
 
 // ── #96: jsonb fields and hidden fields on admin edit/new forms ──────────────
@@ -2207,7 +2335,10 @@ function buildResources(db, components = {}) {
             // the actions below change them, FI-116), and
             // service_area_bounds is saved as one jsonb value (FI-115: its
             // flattened keys made every Flash Closet edit fail).
-            edit: { before: [dropFieldsHiddenFromEdit(STORE_FIELDS_NOT_EDITABLE), prepareJsonbFields(JSONB_FIELDS.stores), nullifyEmptyNonTextFields] },
+            // FI-371: guardStoreCoordinates runs LAST, after
+            // nullifyEmptyNonTextFields, because the NULL coordinates it
+            // refuses are the ones that hook produces from a cleared field.
+            edit: { before: [dropFieldsHiddenFromEdit(STORE_FIELDS_NOT_EDITABLE), prepareJsonbFields(JSONB_FIELDS.stores), nullifyEmptyNonTextFields, guardStoreCoordinates] },
 
             approveStore: {
               actionType: 'record',
@@ -2223,24 +2354,39 @@ function buildResources(db, components = {}) {
                     : 'This store is no longer awaiting review — someone may have just actioned it.';
                   return { record: record.toJSON(currentAdmin), notice: { message, type: 'error' } };
                 }
-                AdminAction.log(currentAdmin.id, 'store_approve', 'stores', record.id());
+                const auditNotice = await auditLifecycle(currentAdmin.id, 'store_approve', record.id());
                 record.set('status', 'approved');
                 record.set('is_active', true);
                 return {
                   record: record.toJSON(currentAdmin),
-                  notice: { message: 'Store approved — the owner has been emailed a link to set their password.', type: 'success' },
+                  notice: auditNotice || { message: 'Store approved — the owner has been emailed a link to set their password.', type: 'success' },
                 };
               },
             },
 
+            // Stage 0 PR 9: this now has a FORM. Until this PR it was
+            // `component: false`, which renders a confirm dialog with no form
+            // at all -- so `request.payload.reason` was always undefined and
+            // stores.rejection_reason was always written NULL. The reason the
+            // column exists was never once collected. Same bug class as the
+            // one PR 8 found in its own three actions.
             rejectStore: {
               actionType: 'record',
-              component: false,
-              guard: 'Reject this application? The applicant keeps their record but the store stays offline.',
+              component: components.StoreGateAction,
               isAccessible: ({ record }) => STORE_STATUS_TRANSITIONS.reject.includes(record.param('status')),
               handler: async (request, response, context) => {
                 const { record, currentAdmin } = context;
-                const reason = (request.payload || {}).reason || null;
+                // The GET that renders the form must not reject anything.
+                if (request.method !== 'post') {
+                  return { record: record.toJSON(currentAdmin) };
+                }
+                const reason = sanitiseAdminReason((request.payload || {}).reason);
+                if (!reason) {
+                  return {
+                    record: record.toJSON(currentAdmin),
+                    notice: { message: 'Type the reason first — the applicant is sent it.', type: 'error' },
+                  };
+                }
                 const result = await StoreOnboardingService.reject(record.id(), currentAdmin.id, reason);
                 if (!result.ok) {
                   return {
@@ -2248,12 +2394,20 @@ function buildResources(db, components = {}) {
                     notice: { message: 'This store is no longer awaiting review — someone may have just actioned it.', type: 'error' },
                   };
                 }
-                AdminAction.log(currentAdmin.id, 'store_reject', 'stores', record.id(), { reason });
+                const auditNotice = await auditLifecycle(currentAdmin.id, 'store_reject', record.id(), { reason });
                 record.set('status', 'rejected');
                 record.set('is_active', false);
+                // Say what actually happened to the email, rather than
+                // implying one went out. owner_email is NULL in production for
+                // Flash Closet, so "nobody to tell" is an ordinary outcome.
+                const emailed = {
+                  sent: 'Application rejected and the applicant has been emailed the reason.',
+                  no_address: 'Application rejected. No email was sent — there is no owner address on file.',
+                  failed: 'Application rejected, but the email to the applicant did not go out.',
+                }[result.emailed] || 'Application rejected.';
                 return {
                   record: record.toJSON(currentAdmin),
-                  notice: { message: 'Application rejected.', type: 'success' },
+                  notice: auditNotice || { message: emailed, type: 'success' },
                 };
               },
             },
@@ -2290,14 +2444,26 @@ function buildResources(db, components = {}) {
             // restating the states, because an isAccessible that disagreed
             // with the model's WHERE clause is exactly how the original gap
             // hid: the action was silently unreachable and nothing failed.
+            // Stage 0 PR 9: a form, for the same reason as rejectStore above
+            // -- `component: false` meant the suspension reason was never
+            // captured either. Unlike a rejection it is NOT emailed anywhere;
+            // it is the back-office record of why a live shop was cut off.
             suspendStore: {
               actionType: 'record',
-              component: false,
-              guard: 'Suspend this store? It disappears from the customer app immediately and its staff are signed out of the portal on their very next request. Orders already accepted are left alone and still get delivered.',
+              component: components.StoreGateAction,
               isAccessible: ({ record }) => STORE_STATUS_TRANSITIONS.suspend.includes(record.param('status')),
               handler: async (request, response, context) => {
                 const { record, currentAdmin } = context;
-                const reason = (request.payload || {}).reason || null;
+                if (request.method !== 'post') {
+                  return { record: record.toJSON(currentAdmin) };
+                }
+                const reason = sanitiseAdminReason((request.payload || {}).reason);
+                if (!reason) {
+                  return {
+                    record: record.toJSON(currentAdmin),
+                    notice: { message: 'Type why this shop is being suspended first.', type: 'error' },
+                  };
+                }
                 const result = await Store.suspend(record.id(), currentAdmin.id, reason);
                 if (!result) {
                   return {
@@ -2305,12 +2471,12 @@ function buildResources(db, components = {}) {
                     notice: { message: 'This store is not currently active, so it cannot be suspended — someone may have just actioned it.', type: 'error' },
                   };
                 }
-                AdminAction.log(currentAdmin.id, 'store_suspend', 'stores', record.id(), { reason });
+                const auditNotice = await auditLifecycle(currentAdmin.id, 'store_suspend', record.id(), { reason });
                 record.set('status', 'suspended');
                 record.set('is_active', false);
                 return {
                   record: record.toJSON(currentAdmin),
-                  notice: { message: 'Store suspended — it is off the customer app and its staff can no longer use the portal.', type: 'success' },
+                  notice: auditNotice || { message: 'Store suspended — it is off the customer app and its staff can no longer use the portal.', type: 'success' },
                 };
               },
             },
@@ -2334,12 +2500,12 @@ function buildResources(db, components = {}) {
                     notice: { message: 'This store is not suspended, so it cannot be reactivated — someone may have just actioned it.', type: 'error' },
                   };
                 }
-                AdminAction.log(currentAdmin.id, 'store_reactivate', 'stores', record.id());
+                const auditNotice = await auditLifecycle(currentAdmin.id, 'store_reactivate', record.id());
                 record.set('status', 'approved');
                 record.set('is_active', true);
                 return {
                   record: record.toJSON(currentAdmin),
-                  notice: { message: 'Store reactivated — it is live again and its staff can sign in with their existing passwords.', type: 'success' },
+                  notice: auditNotice || { message: 'Store reactivated — it is live again and its staff can sign in with their existing passwords.', type: 'success' },
                 };
               },
             },
@@ -2557,6 +2723,12 @@ async function mountAdminPanel(app) {
     path.join(__dirname, 'adminComponents', 'StoreGateAction.jsx'),
   );
 
+  // Stage 0 PR 9: the store review screen.
+  const storeReviewComponent = componentLoader.add(
+    'StoreReview',
+    path.join(__dirname, 'adminComponents', 'StoreReview.jsx'),
+  );
+
   const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '');
   // Explicit `schema: 'public'` (previously unset, silently falling back to
   // a runtime `current_schema()` query) — Supabase always ships several
@@ -2679,6 +2851,35 @@ async function mountAdminPanel(app) {
           return {};
         },
       },
+      // Stage 0 PR 9: the partner-store review screen. Two modes on one
+      // handler, exactly as userLookup does it -- no storeId means "the list",
+      // a storeId means "that shop in full". The reads live in
+      // services/storeReview.js; nothing about a gate is decided here.
+      storeReview: {
+        label: 'Store Review',
+        icon: 'ShoppingBag',
+        component: storeReviewComponent,
+        handler: async (request) => {
+          const { storeId } = request.query || {};
+          if (storeId) {
+            // A uuid or nothing: the query is parameterised, but refusing
+            // early turns a mistyped link into an empty screen rather than a
+            // 500 from Postgres on an invalid uuid cast.
+            if (!storeGates.safeUuid(storeId)) return { detail: null };
+            return {
+              detail: await storeReview.detailForStore(storeId),
+              gateLabels: storeGates.GATE_ADMIN_LABELS,
+              bucketLabels: storeReview.BUCKET_LABELS,
+            };
+          }
+          const { stores } = await storeReview.listForReview();
+          return {
+            stores,
+            gateLabels: storeGates.GATE_ADMIN_LABELS,
+            bucketLabels: storeReview.BUCKET_LABELS,
+          };
+        },
+      },
       fleetClusters: {
         label: 'Flash Fleet Demand',
         icon: 'TrendingUp',
@@ -2777,4 +2978,9 @@ module.exports = {
   prepareJsonbFields, dropFieldsHiddenFromEdit, JSONB_FIELDS,
   // Coming-soon D5, exported for unit tests.
   INVENTORY_FIELDS_NOT_EDITABLE, INVENTORY_FIELDS_NOT_SETTABLE_ON_CREATE,
+  // Stage 0 PR 9 (FI-371 and the reject/suspend reason), exported for unit
+  // tests. guardStoreCoordinates MUST run after nullifyEmptyNonTextFields --
+  // adminStoreCoordinates.test.js asserts both the order and all five paths.
+  guardStoreCoordinates, sanitiseAdminReason, ADMIN_REASON_MAX, auditLifecycle,
+  AUDIT_FAILED_NOTICE,
 };

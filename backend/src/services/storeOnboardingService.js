@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const pool = require('../config/database');
 const Store = require('../models/Store');
-const { sendStoreWelcomeEmail } = require('./emailService');
+const { sendStoreWelcomeEmail, sendStoreApplicationRejectedEmail } = require('./emailService');
 
 // How long an approved owner has to set their first password. Deliberately far
 // longer than the 1-hour password-RESET window: a reset is requested by someone
@@ -95,10 +95,38 @@ class StoreOnboardingService {
   // deleting them: the application is a record of a real decision, and
   // store_users.email is globally unique, so a delete would silently free an
   // address that a later duplicate application could then claim.
+  /**
+   * Reject an application, and TELL THE APPLICANT WHY.
+   *
+   * Stage 0 PR 9. Until now the reason was never captured at all -- the admin
+   * action had no form, so `reason` arrived undefined and rejection_reason was
+   * always written NULL -- and nothing was ever sent to the applicant. Both
+   * halves are fixed: the panel collects the reason, Store.reject stores it
+   * (it always could), and this sends it on.
+   *
+   * The email is sent AFTER the row is written and is never allowed to fail
+   * the rejection. The decision is made either way; a bounced or skipped email
+   * is reported back to the admin rather than pretended about.
+   */
   static async reject(storeId, adminId, reason) {
     const store = await Store.reject(storeId, adminId, reason);
     if (!store) return { ok: false, reason: 'not_pending' };
-    return { ok: true, store };
+
+    // stores.owner_email is NULLABLE and is NULL in production for Flash
+    // Closet, so "no address on file" is a real, ordinary outcome -- not an
+    // error, and not something to claim an email was sent about.
+    if (!store.owner_email) return { ok: true, store, emailed: 'no_address' };
+
+    try {
+      await sendStoreApplicationRejectedEmail(store.owner_email, {
+        ownerName: store.owner_name,
+        reason,
+      });
+      return { ok: true, store, emailed: 'sent' };
+    } catch (err) {
+      console.error(`[StoreOnboarding] rejection email failed for store ${storeId}: ${err.message}`);
+      return { ok: true, store, emailed: 'failed' };
+    }
   }
 }
 
