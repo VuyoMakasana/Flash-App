@@ -16,6 +16,8 @@ const Order             = require('../models/Order');
 const paystackService   = require('../services/paystackService');
 const db                = require('../config/database');
 const { updateOrderStatus, emitOrderUpdate, releaseOrderRooms, notifyOrderStatusChange, notifyReturnAwaitingReview, notifyAdminNewOrderPendingAcceptance, notifyStoreNewOrder } = require('../services/orderStateMachineService');
+const { splitForOrder, SplitRefusedError, CUSTOMER_REFUSAL_MESSAGE } = require('../services/storeSplitService');
+const alertService                 = require('../services/alertService');
 const cashOtpService               = require('../services/cashOtpService');
 const { pushInBackground } = require('../services/notificationService');
 const { isClosedNow, getNextOpenTime } = require('../services/operatingHoursService');
@@ -119,6 +121,47 @@ function alertUnansweredSavedCardCharge(orderNumber, reference) {
   }
 }
 
+// Partner stores Stage 0 PR 7 -- one answer for a refused split, shared by
+// both card paths.
+//
+// A refusal means NO money moved: the split could not be formed safely, so
+// nothing was sent to Paystack at all. The customer is told in plain words,
+// and the founder is alerted at once with the refusal code -- because until
+// it is fixed, that order cannot be paid by anyone.
+//
+// The alert body carries the order number and the code only. No name, no
+// address, no bank details: the refusal detail is logged server-side, not
+// emailed.
+async function refusedSplitResponse(res, err, order) {
+  console.error(
+    `[Split] Partner-store charge refused for order ${order && order.id}: ${err.code}`
+    + (err.detail ? ` (${err.detail})` : ''),
+  );
+  // Same link shape orderController already uses for store_location_missing:
+  // the real admin panel in production, no link anywhere else. No new env var.
+  const adminLink = process.env.NODE_ENV === 'production' && order && order.id
+    ? `https://api.flashdelivery.co.za/admin-panel/resources/orders/records/${order.id}/show`
+    : null;
+  try {
+    await alertService.raise({
+      event: 'split_refused',
+      title: 'A partner-store payment was refused before anything was charged',
+      lines: [
+        `Order: ${(order && order.order_number) || (order && order.id) || 'unknown'}`,
+        `Reason: ${err.code}`,
+        'Nothing was charged. The customer cannot pay this order until this is fixed.',
+      ],
+      link: adminLink,
+    });
+  } catch (alertErr) {
+    console.error('[Split] refusal alert failed:', alertErr.message);
+  }
+  return res.status(409).json({
+    error: CUSTOMER_REFUSAL_MESSAGE,
+    code: 'PAYMENT_UNAVAILABLE',
+  });
+}
+
 class PaymentController {
   static async initializePayment(req, res) {
     const { orderId } = req.body;
@@ -151,6 +194,12 @@ class PaymentController {
       const result = await paystackService.initializePayment(orderId, req.userId, { saveCard });
       res.json(result);
     } catch (err) {
+      // Partner stores Stage 0 PR 7: no safe split, so no charge. The
+      // reference initializePayment committed has already been reverted by
+      // its own cleanup, so the customer can retry once it is fixed.
+      if (err instanceof SplitRefusedError) {
+        return refusedSplitResponse(res, err, { id: orderId });
+      }
       // Paid in the moment after the check above: initializePayment refuses
       // under its row lock (only after confirming the order is this user's).
       if (err.message === 'Order already paid') {
@@ -374,11 +423,13 @@ class PaymentController {
 
       const client = await db.connect();
       let order;
+      let split = null;
       try {
         await client.query('BEGIN');
 
         const lockedResult = await client.query(
-          `SELECT id, order_number, total, status, payment_status, paystack_reference, user_id
+          `SELECT id, order_number, total, subtotal, delivery_fee, premium_discount_applied,
+                  store_id, status, payment_status, paystack_reference, user_id
            FROM orders WHERE id = $1 AND user_id = $2 FOR UPDATE`,
           [orderId, req.userId],
         );
@@ -420,6 +471,17 @@ class PaymentController {
           return res.status(409).json(comingSoonBody(comingSoon));
         }
 
+        // Partner stores Stage 0 PR 7 -- the split, computed under the SAME
+        // row lock that reserves the reference, so the amounts it is derived
+        // from cannot change underneath it. A refusal rolls the whole thing
+        // back: no reference, no pending state, nothing sent to Paystack.
+        //
+        // Recomputed on every attempt, never carried with the saved card: a
+        // charge_authorization WITHOUT these fields comes back with
+        // fees_split null and Flash keeping the store's share (measured
+        // against the real test API, 2026-12-27).
+        split = await splitForOrder(client, order);
+
         reference = `flash_sc_${orderId}_${crypto.randomBytes(8).toString('hex')}`;
         await client.query(
           `UPDATE orders
@@ -431,6 +493,15 @@ class PaymentController {
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK');
+        if (err instanceof SplitRefusedError) {
+          // Released by `finally` below and NOWHERE else. Releasing here as
+          // well (found in the founder's review of PR 7, 2026-12-28) made pg
+          // throw "Release called on client which has already been released"
+          // out of `finally`, which replaced this return: the customer got a
+          // 500 from the outer catch instead of the 409 and the plain-words
+          // message, and the 409 then tried to send after the headers.
+          return await refusedSplitResponse(res, err, order);
+        }
         throw err;
       } finally {
         client.release();
@@ -446,6 +517,7 @@ class PaymentController {
           amountInCents,
           { orderId, userId: req.userId, cardId: card.id, source: 'saved_card' },
           reference,
+          split ? split.params : null,
         );
       } catch (chargeErr) {
         // E6: no answer from Paystack (timeout, network, unreadable reply).

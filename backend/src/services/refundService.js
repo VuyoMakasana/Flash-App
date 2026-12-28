@@ -1,5 +1,6 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
+const StoreRefundRecovery = require("./storeRefundRecovery");
 const { sendPaymentAlertEmail } = require("./emailService");
 
 // Step 1 (#102), founder rule: a refund is tried automatically at most this
@@ -186,6 +187,32 @@ class RefundService {
   // the money is already on its way back, and a "failed" row would invite a
   // second refund. Instead admins are alerted with Paystack's refund id and
   // the error says not to refund again.
+  // A refund went through but its store-recovery row did not. The refund is
+  // safe (that is what the savepoint guarantees); what is lost is Flash's only
+  // record of money it may have to invoice back from a store. Raised AFTER the
+  // commit, never inside it -- an alert must not be able to undo a refund.
+  static async alertRecoveryRecordFailed({ orderId, refundId, error }) {
+    try {
+      // Required here, not at the top, which is the pattern Return.js and
+      // ChatReport.js already use: refundService is loaded by several modules
+      // during start-up and nothing should depend on their load order.
+      await require('./alertService').raise({
+        event: 'recovery_record_failed',
+        title: 'A refund went through, but its store-recovery record did not',
+        lines: [
+          `Order: ${orderId}`,
+          `Refund: ${refundId}`,
+          `Database said: ${error}`,
+          'The customer IS refunded. What is missing is the row saying how much'
+          + " of it was the store's share, so it has to be worked out by hand.",
+        ],
+        link: null,
+      });
+    } catch (alertErr) {
+      console.error('[Recovery] record-failed alert failed:', alertErr.message);
+    }
+  }
+
   static async submitToPaystack(refundRow, { transactionId, amountInCents, note, alert }) {
     let providerResult;
     try {
@@ -295,6 +322,7 @@ class RefundService {
     let refundRow;
     let order;
     let payment;
+    let recovery = null;
 
     try {
       await client.query("BEGIN");
@@ -392,12 +420,66 @@ class RefundService {
         refundAmount = parsedOverride;
       }
 
+      // ── THE REFUND CEILING IS OURS (Stage 0 PR 7) ────────────────────
+      //
+      // Paystack does not enforce one. Measured against the real test API on
+      // 2026-12-27: a SECOND partial refund on the same transaction was
+      // accepted, and a refund of R150.00 was accepted on a R190.00 charge
+      // where Flash had only kept R92.51 -- with no warning and no indication
+      // of whose money would cover it. So Flash must never send more back
+      // than the customer actually paid.
+      //
+      // Race-safe two ways over: the order row is already held FOR UPDATE
+      // above, and the payment row is locked here as well, so a second
+      // refund for the same payment -- even one that never touches the order
+      // -- waits, then sees this sum. The existing 'processing'/'completed'
+      // short-circuit higher up already blocks the common double-submit; this
+      // is the arithmetic underneath it, and it is what keeps multiple
+      // PARTIAL refunds (a return of one item, then another) honest.
+      await client.query('SELECT id FROM payments WHERE id = $1 FOR UPDATE', [payment.id]);
+      const refundedSoFar = await client.query(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+           FROM payment_refunds
+          WHERE payment_id = $1 AND status IN ('processing', 'completed')`,
+        [payment.id],
+      );
+      const paidCents = Math.round(parseFloat(payment.amount) * 100);
+      // A SUM always returns a row in Postgres; the fallback is for callers
+      // (and tests) that stub the query layer.
+      const alreadyCents = Math.round(parseFloat(refundedSoFar.rows[0]?.total ?? 0) * 100);
+      const wantedCents = Math.round(refundAmount * 100);
+      if (alreadyCents + wantedCents > paidCents) {
+        throw new Error(
+          `Refund would exceed what the customer paid (${alreadyCents}c already refunded `
+          + `+ ${wantedCents}c requested > ${paidCents}c paid)`,
+        );
+      }
+
       const createRefund = await client.query(
         `INSERT INTO payment_refunds (order_id, user_id, payment_id, amount, provider, status, reason)
          VALUES ($1, $2, $3, $4, $5, 'processing', $6)
          RETURNING *`,
         [orderId, userId, payment.id, refundAmount, payment.provider, userReason(reason)],
       );
+
+      // Partner stores Stage 0 PR 7: what Flash is out of pocket for, recorded
+      // in the SAME transaction as the refund it belongs to. A record only --
+      // nothing is deducted from any store, ever (founder decision 8). Writes
+      // nothing for a Flash-owned store or a payment with no split.
+      //
+      // INSIDE A SAVEPOINT, and this is load-bearing: a failed statement
+      // aborts the whole transaction in Postgres, so without one a failing
+      // bookkeeping INSERT would turn the COMMIT below into a silent ROLLBACK
+      // -- losing the payment_refunds row while the refund was still sent to
+      // Paystack. See the note on recordOwedSafely.
+      recovery = await StoreRefundRecovery.recordOwedSafely(client, {
+        orderId,
+        paymentId: payment.id,
+        refundAmount,
+        reason,
+        partial: overrideAmount != null,
+        storeKeeps: options.storeKeeps || 0,
+      });
 
       refundRow = createRefund.rows[0];
       await client.query("COMMIT");
@@ -406,6 +488,14 @@ class RefundService {
       throw err;
     } finally {
       client.release();
+    }
+
+    // After COMMIT, never before: the refund row is on disk, so telling
+    // somebody about a missing recovery row cannot cost the customer anything.
+    if (recovery && recovery.failed) {
+      await RefundService.alertRecoveryRecordFailed({
+        orderId, refundId: refundRow.id, error: recovery.error,
+      });
     }
 
     // Paystack's refund is asynchronous: accepting the request isn't the
@@ -431,6 +521,7 @@ class RefundService {
     const client = await db.connect();
     let refundRow;
     let payment;
+    let recovery = null;
     try {
       await client.query("BEGIN");
       const p = await client.query(
@@ -468,6 +559,22 @@ class RefundService {
          RETURNING *`,
         [payment.order_id, payment.user_id, payment.id, payment.amount, payment.provider, reason],
       );
+
+      // Partner stores, founder review of PR 7 (2026-12-28). A stray charge on
+      // a partner order IS split by Paystack like any other -- the store got
+      // its share -- so refunding it leaves Flash out of pocket for exactly the
+      // same money as a normal refund, and it has to be recorded here too.
+      // Nothing is deducted from any store; `recordOwed` writes nothing at all
+      // when the payment carries no split (Flash Closet, cash, pre-partner).
+      // Savepointed, so a bookkeeping failure can never undo the refund row.
+      recovery = await StoreRefundRecovery.recordOwedSafely(client, {
+        orderId: payment.order_id,
+        paymentId: payment.id,
+        refundAmount: payment.amount,
+        reason,
+        partial: false,   // a stray is always refunded in full
+      });
+
       refundRow = created.rows[0];
       await client.query("COMMIT");
     } catch (err) {
@@ -475,6 +582,12 @@ class RefundService {
       throw err;
     } finally {
       client.release();
+    }
+
+    if (recovery && recovery.failed) {
+      await RefundService.alertRecoveryRecordFailed({
+        orderId: payment.order_id, refundId: refundRow.id, error: recovery.error,
+      });
     }
 
     // No amount: Paystack refunds the whole transaction.
@@ -523,6 +636,7 @@ class RefundService {
     let payment;
     let isFull;
     let orderRow;
+    let recovery = null;
     try {
       await client.query("BEGIN");
       const o = await client.query(
@@ -605,6 +719,22 @@ class RefundService {
         [orderId, orderRow.user_id, payment.id, cents / 100, payment.provider,
           `${isFull ? "admin_full" : "admin_partial"}:${typedReason}`],
       );
+
+      // Partner stores, founder review of PR 7 (2026-12-28). An admin refund
+      // moves exactly the same money as an automatic one, so it leaves Flash
+      // out of pocket for the store's share in exactly the same way. Without
+      // this an admin refund on a partner order recorded nothing owed at all.
+      // The admin's typed reason is NOT passed as the cause -- `causeFor` would
+      // read words out of free text -- so the cause comes from whether this
+      // refund clears the balance, which is what `isFull` already decided.
+      recovery = await StoreRefundRecovery.recordOwedSafely(client, {
+        orderId,
+        paymentId: payment.id,
+        refundAmount: cents / 100,
+        reason: isFull ? 'admin_full' : 'admin_partial',
+        partial: !isFull,
+      });
+
       refundRow = created.rows[0];
       await client.query("COMMIT");
     } catch (err) {
@@ -612,6 +742,12 @@ class RefundService {
       throw err;
     } finally {
       client.release();
+    }
+
+    if (recovery && recovery.failed) {
+      await RefundService.alertRecoveryRecordFailed({
+        orderId, refundId: refundRow.id, error: recovery.error,
+      });
     }
 
     const { refundReference } = await RefundService.submitToPaystack(refundRow, {

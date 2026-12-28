@@ -59,6 +59,11 @@ async function reconcilePendingPayments(io) {
         transactionId: tx.transactionId,
         amount: tx.amount,
         currency: tx.currency,
+        // Stage 0 PR 7: the same split check the webhook does, so a missed
+        // webhook does not mean a missed check (fetchTransactionStatus lifts
+        // out only the code and the cents).
+        feesSplit: tx.feesSplit || null,
+        subaccountCode: tx.subaccountCode || null,
       }, { source: "reconciliation" });
 
       if (applied.outcome === "paid") {

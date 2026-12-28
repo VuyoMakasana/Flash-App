@@ -593,6 +593,12 @@ class OrderController {
             req.userId,
             req.body?.reason || 'customer_cancellation',
             split.totalCustomerRefund,
+            // Partner stores Stage 0 PR 7: on a pre-pickup cancellation the
+            // store KEEPS this much of the item value for work already done
+            // (computeCancellationSplit). On a partner order that money is
+            // already in the store's own bank account, so only the rest of
+            // its share is recorded as owed back to Flash.
+            { storeKeeps: split.storeAmount },
           );
         }
       } catch (err) {

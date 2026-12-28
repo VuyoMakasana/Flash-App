@@ -97,7 +97,10 @@ describe('ready, no driver yet (waiting_for_driver): 10% charge to the store', (
     await OrderController.cancelOrder(mockReq(), res);
 
     // 100 - 10 (store) + 30 delivery fee = 120
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 120);
+    // PR 7: the 5th argument tells RefundService how much of the store's
+    // share the store already keeps, so a partner order's recovery row
+    // records only the rest. Flash-owned orders are unaffected.
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 120, { storeKeeps: 10 });
     expect(DriverWallet.creditAvailable).not.toHaveBeenCalled();
     const share = calls.find(([s]) => /INSERT INTO order_cancellation_store_shares/.test(s));
     expect(share[1]).toEqual(['cancellation-1', 'store-1', 10]);
@@ -121,7 +124,10 @@ describe('ready, driver assigned or at the store: 15% charge (10% store, 5% driv
     await OrderController.cancelOrder(mockReq(), res);
 
     // 100 - 10 - 5 + 30 = 115
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115);
+    // PR 7: the 5th argument tells RefundService how much of the store's
+    // share the store already keeps, so a partner order's recovery row
+    // records only the rest. Flash-owned orders are unaffected.
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115, { storeKeeps: 10 });
     expect(DriverWallet.reversePending).toHaveBeenCalledWith(expect.anything(), 'driver-1', 25, 'order-1', 'customer_cancelled');
     expect(DriverWallet.creditAvailable).toHaveBeenCalledWith(
       expect.anything(), 'driver-1', 5, 'order-1', 'pre_pickup_cancellation_compensation',
@@ -207,7 +213,10 @@ describe('the charge the customer saw must still be the charge', () => {
     const res = mockRes();
     await OrderController.cancelOrder(reqWith({ expectedChargePct: 0.15 }), res);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, refundMode: 'pre_pickup_split' }));
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115);
+    // PR 7: the 5th argument tells RefundService how much of the store's
+    // share the store already keeps, so a partner order's recovery row
+    // records only the rest. Flash-owned orders are unaffected.
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-1', 'user-1', 'customer_cancellation', 115, { storeKeeps: 10 });
   });
 
   test('an older app that sends no expected charge is unaffected', async () => {

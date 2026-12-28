@@ -75,10 +75,16 @@ describe('the audit P0-3 case: an OLDER Paystack page is paid', () => {
     const result = await applyOrderCharge(charge());
     expect(result).toEqual({ outcome: 'paid', userId: 'user-1' });
     const [update] = sqlMatching(calls, /SET payment_status = 'paid'/);
-    expect(update[1]).toEqual(['order-1', OLD_REF]); // paystack_reference becomes the paid one
+    // The last three are the commission stamp partner stores Stage 0 PR 7
+    // freezes at payment time: all null here, because this order has no store
+    // attached, so no split applies and the completion path still owns the
+    // commission exactly as before.
+    expect(update[1]).toEqual(['order-1', OLD_REF, null, null, null]); // paystack_reference becomes the paid one
     const [paymentInsert] = sqlMatching(calls, /INSERT INTO payments/);
     expect(paymentInsert[0]).toMatch(/'paid'/);
-    expect(paymentInsert[1]).toEqual(['order-1', 'user-1', 180, '555']);
+    // The trailing null is payments.metadata: no split recorded on a
+    // storeless (or Flash-owned) order.
+    expect(paymentInsert[1]).toEqual(['order-1', 'user-1', 180, '555', null]);
     expect(RefundService.refundStrayPayment).not.toHaveBeenCalled();
   });
 

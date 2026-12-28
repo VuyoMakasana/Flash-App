@@ -53,6 +53,22 @@ class StoreSubaccount extends BaseModel {
     return result.rows[0] ? result.rows[0].subaccount_code : null;
   }
 
+  // Every subaccount code this store has ever had, active and superseded.
+  //
+  // Stage 0 PR 7 uses it for the after-payment check: the money must have gone
+  // to an account belonging to THIS store. The active code alone is not the
+  // right test, because a shop that changes its bank between the charge and
+  // the webhook legitimately has a different active code by the time the
+  // answer is read -- the charge went to what was then active, which is now
+  // the superseded row. Anything outside this list is not this store's.
+  static async allCodesForStore(storeId) {
+    const result = await this.query(
+      `SELECT subaccount_code FROM store_subaccounts WHERE store_id = $1`,
+      [storeId],
+    );
+    return result.rows.map((r) => r.subaccount_code);
+  }
+
   // Replaces whatever is on file, in ONE transaction.
   //
   // The deactivate-then-insert pair has to be atomic: committing the

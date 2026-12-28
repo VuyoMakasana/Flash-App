@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const pool = require("../config/database");
 const { getOptional, isProd } = require("../config/env");
 const { paymentReturnUrl } = require("../routes/paymentReturnRoutes");
+const { splitForOrder } = require("./storeSplitService");
 
 class PaystackService {
   constructor() {
@@ -125,7 +126,8 @@ class PaystackService {
       await client.query("BEGIN");
 
       const orderResult = await client.query(
-        "SELECT id, total, subtotal, user_id, payment_status, paystack_reference, updated_at FROM orders WHERE id=$1 FOR UPDATE",
+        "SELECT id, total, subtotal, delivery_fee, premium_discount_applied, store_id, user_id, "
+        + "payment_status, paystack_reference, updated_at FROM orders WHERE id=$1 FOR UPDATE",
         [orderId],
       );
 
@@ -189,7 +191,24 @@ class PaystackService {
     const email = userResult.rows[0]?.email;
     const amountInCents = Math.round(parseFloat(order.total) * 100);
 
+    // Partner stores Stage 0 PR 7 -- the split.
+    //
+    // A partner store's share settles straight into its own bank account, so
+    // the three split fields are attached HERE, to this one charge. They are
+    // deliberately not remembered by Paystack between charges: a charge sent
+    // without them comes back with fees_split null and Flash keeping
+    // everything (measured, 2026-12-27), which is why they are recomputed on
+    // every attempt rather than reused -- a retry after the 2-minute
+    // supersede above goes through this same line.
+    //
+    // splitForOrder returns null for a Flash-owned store, and the request
+    // body below is then byte-for-byte what it was before this feature: no
+    // subaccount, no transaction_charge, no bearer. It THROWS
+    // SplitRefusedError when a partner-store split cannot be formed safely,
+    // and that refusal happens before any money moves -- never a charge
+    // without a split, never a fallback to percentage_charge.
     try {
+      const split = await splitForOrder(pool, order);
       const paystackRes = await this.request("POST", "/transaction/initialize", {
         email,
         amount: amountInCents,
@@ -202,6 +221,7 @@ class PaystackService {
           platform: "flash",
           ...(saveCard === true ? { saveCard: true } : {}),
         },
+        ...(split ? split.params : {}),
       });
 
       if (!paystackRes.status) {
@@ -214,6 +234,10 @@ class PaystackService {
         amount: order.total,
       };
     } catch (err) {
+      // Also the path for a refused partner-store split (PR 7): the reference
+      // committed above is reverted, so the order is left exactly as it was
+      // and the customer can try again once the cause is fixed. Nothing was
+      // sent to Paystack and nothing was charged.
       await pool.query(
         "UPDATE orders SET payment_status='pending', paystack_reference=NULL, updated_at=NOW() WHERE id=$1 AND paystack_reference=$2",
         [orderId, reference],
@@ -354,6 +378,11 @@ class PaystackService {
       return { definite: false, status: null, error: err.message };
     }
     const status = res?.status === true ? res?.data?.status || null : null;
+    // PRIVACY (partner stores Stage 0 PR 7): verify's payload carries the
+    // store's FULL BANK ACCOUNT NUMBER and its business name inside
+    // `data.subaccount`, so only the two fields the split check needs are
+    // lifted out of it here -- the code and the cents. The payload itself is
+    // never returned, logged, stored or sent to Sentry.
     return {
       definite: ["success", "failed", "abandoned", "reversed"].includes(status),
       status,
@@ -361,6 +390,8 @@ class PaystackService {
       amount: res?.data?.amount ?? null,
       currency: res?.data?.currency ?? null,
       orderId: res?.data?.metadata?.orderId ?? null,
+      feesSplit: res?.data?.fees_split ?? null,
+      subaccountCode: res?.data?.subaccount?.subaccount_code ?? null,
     };
   }
 
@@ -375,13 +406,23 @@ class PaystackService {
       && amount === expectedCents && currency === "ZAR";
   }
 
-  async chargeAuthorization(authCode, email, amount, metadata, reference) {
+  // splitParams: partner stores Stage 0 PR 7. { subaccount, transaction_charge,
+  // bearer } for a partner-store order, or null/undefined for a Flash-owned
+  // one -- in which case the body is exactly what it was before the feature.
+  //
+  // PROVEN (2026-12-27): a saved-card charge splits identically to a fresh
+  // card charge when these are present, and NOT AT ALL when they are absent
+  // (fees_split null, no subaccount, Flash keeps the store's money). They are
+  // therefore passed on every single charge, never assumed to persist with
+  // the authorization.
+  async chargeAuthorization(authCode, email, amount, metadata, reference, splitParams = null) {
     const body = {
       authorization_code: authCode,
       email,
       amount,
       currency: "ZAR",
       metadata,
+      ...(splitParams || {}),
     };
     if (reference) body.reference = reference;
     return await this.request("POST", "/transaction/charge_authorization", body);
