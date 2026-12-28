@@ -494,8 +494,13 @@ class PaymentController {
       } catch (err) {
         await client.query('ROLLBACK');
         if (err instanceof SplitRefusedError) {
-          client.release();
-          return refusedSplitResponse(res, err, order);
+          // Released by `finally` below and NOWHERE else. Releasing here as
+          // well (found in the founder's review of PR 7, 2026-12-28) made pg
+          // throw "Release called on client which has already been released"
+          // out of `finally`, which replaced this return: the customer got a
+          // 500 from the outer catch instead of the 409 and the plain-words
+          // message, and the 409 then tried to send after the headers.
+          return await refusedSplitResponse(res, err, order);
         }
         throw err;
       } finally {

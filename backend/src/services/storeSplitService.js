@@ -293,7 +293,7 @@ function splitMetadata(expected) {
  * @param {string[]} storeCodes  every subaccount code this store has ever had
  * @returns {{ ok: boolean, reasons: string[], observed: object }}
  */
-function checkAppliedSplit({ feesSplit, appliedSubaccountCode, expected, storeCodes = [] }) {
+function checkAppliedSplit({ feesSplit, appliedSubaccountCode, expected, storeCodes = [], codesKnown = true }) {
   const reasons = [];
   const num = (v) => (v == null ? null : Number(v));
 
@@ -336,7 +336,15 @@ function checkAppliedSplit({ feesSplit, appliedSubaccountCode, expected, storeCo
   //    between the charge and the webhook is legitimate (the code we charged
   //    is then the superseded one), so every code this store has ever had is
   //    accepted -- but nothing else is.
-  if (!appliedSubaccountCode || !storeCodes.includes(appliedSubaccountCode)) {
+  //
+  //    `codesKnown: false` means the caller could not read the list at all.
+  //    Unknown is not the same as wrong: checking against an empty list would
+  //    report every healthy payment as paid to the wrong store, so the check
+  //    is skipped and the caller logs why. An absent code is still reported,
+  //    because that comes from the payload itself and needs no lookup.
+  if (!appliedSubaccountCode) {
+    reasons.push('subaccount_not_this_store');
+  } else if (codesKnown && !storeCodes.includes(appliedSubaccountCode)) {
     reasons.push('subaccount_not_this_store');
   }
 

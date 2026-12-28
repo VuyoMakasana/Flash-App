@@ -92,6 +92,16 @@ const ALERT_EVENTS = Object.freeze({
     tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
     subject: 'a payment split does not match what Flash sent',
   },
+  // recovery_record_failed: the customer's refund went through, but the row
+  // recording the store's part of it could not be written. The refund is
+  // safe -- that is the whole point of the savepoint it runs in -- but Flash
+  // now has no record of money it may need to invoice back, and nothing else
+  // will ever notice. Body: the order, the refund id and the database's own
+  // message; no names, no amounts a store could be identified by.
+  recovery_record_failed: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a refund went through but its store-recovery record did not',
+  },
 
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────

@@ -288,6 +288,26 @@ describe('the after-payment check', () => {
     expect(result.ok).toBe(true);
   });
 
+  // Founder review of PR 7 (2026-12-28). The caller reads the store's codes on
+  // its own pool connection; when that read fails it used to pass an empty
+  // list, which made check 5 report every healthy payment as paid to the wrong
+  // store -- a false money alarm on a perfectly good split.
+  test('UNKNOWN codes do not fake a wrong-store mismatch', () => {
+    const result = check({ appliedSubaccountCode: CODE, storeCodes: [], codesKnown: false });
+    expect(result.ok).toBe(true);
+    expect(result.reasons).not.toContain('subaccount_not_this_store');
+  });
+
+  test('but a MISSING code is still caught, because that needs no lookup', () => {
+    const result = check({ appliedSubaccountCode: null, storeCodes: [], codesKnown: false });
+    expect(result.reasons).toContain('subaccount_not_this_store');
+  });
+
+  test('and an empty list that really IS empty still catches a wrong store', () => {
+    const result = check({ appliedSubaccountCode: 'ACCT_someoneelse', storeCodes: [], codesKnown: true });
+    expect(result.reasons).toContain('subaccount_not_this_store');
+  });
+
   test('Flash keeping the wrong amount is caught', () => {
     const wrong = { ...feesSplit, integration: 9000 }; // should be 10000 - 749
     expect(check({ feesSplit: wrong }).reasons).toContain('flash_share_differs');

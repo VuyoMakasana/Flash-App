@@ -76,8 +76,9 @@ function classify(order, charge) {
  * Partner stores Stage 0 PR 7 -- what to record about this charge's split, and
  * whether Paystack applied the one Flash sent.
  *
- * Returns the payments.metadata JSON (or null), the commission to freeze onto
- * the order, and whether anything mismatched. It NEVER throws: the money is
+ * Returns the payments.metadata OBJECT (or null -- callers stringify, so that
+ * "no split" stays a SQL NULL and never the JSON literal null), the commission
+ * to freeze onto the order, and whether anything mismatched. It NEVER throws: the money is
  * already taken by the time this runs, so every problem here is something to
  * record and alert, not something to fail a payment over.
  *
@@ -107,31 +108,44 @@ async function describeSplit(client, order, charge) {
       mismatch: true,
       reasons: [`cannot_recompute:${err.code || err.name}`],
       observed: { subaccount_code: charge.subaccountCode || null },
-      metadata: JSON.stringify({
+      metadata: {
         split_mismatch: true,
         mismatch_reasons: [`cannot_recompute:${err.code || err.name}`],
         observed: { subaccount_code: charge.subaccountCode || null },
-      }),
+      },
     };
   }
 
   if (!split) return none; // Flash's own shop
 
-  const storeCodes = await StoreSubaccount.allCodesForStore(order.store_id).catch(() => []);
+  // Reading the store's codes can fail on its own connection (this does NOT
+  // run on the transaction's client, so it cannot abort anything). When it
+  // does, the codes are unknown rather than wrong -- so the subaccount check
+  // is skipped instead of reporting a perfectly good payment as paid to the
+  // wrong store, which is what an empty list used to do.
+  let storeCodes = [];
+  let codesKnown = true;
+  try {
+    storeCodes = await StoreSubaccount.allCodesForStore(order.store_id);
+  } catch (err) {
+    codesKnown = false;
+    console.error(`[Split] could not read subaccount codes for store ${order.store_id}: ${err.message}`);
+  }
   const applied = checkAppliedSplit({
     feesSplit: charge.feesSplit || null,
     appliedSubaccountCode: charge.subaccountCode || null,
     expected: split.expected,
     storeCodes,
+    codesKnown,
   });
 
   return {
-    metadata: JSON.stringify({
+    metadata: {
       split: splitMetadata(split.expected),
       observed: applied.observed,
       split_mismatch: !applied.ok,
       ...(applied.ok ? {} : { mismatch_reasons: applied.reasons }),
-    }),
+    },
     // Rands, to match the NUMERIC(10,2) column and commissionService's own
     // rounding -- derived from the same cents the split was built from.
     commissionRand: split.expected.commissionC / 100,
@@ -297,7 +311,8 @@ async function applyOrderCharge(charge, context = {}) {
              (order_id, user_id, amount, method, provider, provider_transaction_id, status, type, metadata)
            VALUES ($1, $2, $3, 'card', 'paystack', $4, 'paid', 'store', $5::jsonb)
            ON CONFLICT (provider_transaction_id) DO NOTHING`,
-          [order.id, order.user_id, amountRand, transactionId, splitCheck.metadata],
+          [order.id, order.user_id, amountRand, transactionId,
+            splitCheck.metadata ? JSON.stringify(splitCheck.metadata) : null],
         );
         await client.query('COMMIT');
         // After COMMIT, never before: an alert must not be able to roll the
@@ -312,6 +327,16 @@ async function applyOrderCharge(charge, context = {}) {
         return { outcome: 'paid', userId: order.user_id };
       }
 
+      // Partner stores, founder review of PR 7 (2026-12-28). A stray charge on
+      // a partner order was still SPLIT by Paystack -- the store really did get
+      // its share -- so this row needs the same split record the paid branch
+      // writes. Without it, refundStrayPayment finds no split and records
+      // nothing owed, and Flash silently eats the store's share.
+      //
+      // Same contract as the paid branch: describeSplit never throws, and it
+      // returns nothing at all for a Flash-owned store or an order with no
+      // store, so a Flash Closet stray keeps exactly its old metadata.
+      const strayCheck = await describeSplit(client, order, charge);
       const inserted = await client.query(
         `INSERT INTO payments
            (order_id, user_id, amount, method, provider, provider_transaction_id, status, type, metadata)
@@ -323,6 +348,7 @@ async function applyOrderCharge(charge, context = {}) {
             strayReason, reference, source,
             orderStatus: order.status, orderPaymentStatus: order.payment_status, orderTotal: order.total,
             currency: charge.currency || null,
+            ...(strayCheck.metadata || {}),
           })],
       );
       await client.query('COMMIT');

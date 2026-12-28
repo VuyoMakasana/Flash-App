@@ -66,6 +66,52 @@ And because Paystack enforces no ceiling of its own — it accepted a second par
 
 Real numbers, run locally, in the PR body. Four new test files; the integration suite runs against the local Docker Postgres, never production.
 
+### Second round — the founder's review (2026-12-28)
+
+Four findings, all real, all now fixed and each proved against the **real local
+Postgres** rather than a mock, because the first one is entirely about what
+Postgres does to a transaction after a failed statement — something a stubbed
+query layer has no opinion about. The test forces a genuine failure with a
+`BEFORE INSERT` trigger that raises.
+
+- **FI-384 (High).** `recordOwed` ran inside the refund transaction with a
+  swallowed `.catch`. Postgres aborts the whole transaction on any failed
+  statement, and the `.catch` hid only the JavaScript error — so COMMIT became a
+  **silent ROLLBACK**, losing the `payment_refunds` row while the refund was
+  still sent to Paystack. Money out, no record, the refund ceiling blind to it,
+  a second refund possible. Now in a `SAVEPOINT`, with an instant
+  `recovery_record_failed` alert after the commit.
+- **FI-385 (High).** `chargeSavedCard` released the pg client in both `catch`
+  and `finally`. pg throws out of `finally`, which replaced the return: the
+  customer got a **500** instead of the 409 and the plain-words message PR 7
+  exists to give them. Released once now, by `finally`.
+- **FI-386 (Medium).** `adminRefund` recorded nothing owed — the one refund path
+  a human starts deliberately. Added, savepointed. The cause comes from
+  `isFull`, never from the admin's typed reason.
+- **FI-387 (Medium).** A stray charge on a partner order **is** split by
+  Paystack, but the stray payment row carried no split and `refundStrayPayment`
+  recorded nothing. Both fixed.
+- **FI-388 (Low), found while fixing the above.** A failed subaccount-code
+  lookup made `checkAppliedSplit` report a healthy payment as paid to the wrong
+  store. `codesKnown` now distinguishes unknown from wrong.
+
+**The sweep the founder asked for.** Every `.catch()` in `src/` was checked for
+optional work swallowing a query error inside a money transaction. **FI-384 is
+the only instance.** Every other swallowed catch either runs after its own
+COMMIT (`submitToPaystack`, the post-commit alerts, the notification and payout
+paths) or does not use the transaction's client at all (emails, alerts and
+`allCodesForStore` all run on separate pool connections), so none of them can
+abort a money transaction. No `.catch` is chained onto a `client.query` anywhere
+except on `ROLLBACK`, where it is correct.
+
+**One judgment call beyond the four**, stated because it was not asked for:
+`recordOwed` now takes the store's share from what Paystack **observed** rather
+than from what Flash expected. The two agree on every healthy payment; when they
+disagree only the observed figure is real, so a charge Paystack did **not**
+split now records nothing owed. Inventing a debt for a store that was never paid
+is the one error that harms the store, and that direction is the one worth
+being careful about.
+
 ### Still open
 
 PR 7 does **not** switch anything on. `partner_stores` stays off, and turning it on is still gated on **FI-326** — the store agreement's recovery clause — because a store cannot be asked to repay a refund it never agreed to repay.

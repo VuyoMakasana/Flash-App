@@ -100,6 +100,21 @@ async function recordOwed(client, {
     return { recorded: false, amountC: 0 };
   }
 
+  // WHAT THE STORE ACTUALLY GOT, not what Flash meant it to get. `split` is
+  // the expectation; `observed` is Paystack's own account of the money. They
+  // agree on every healthy payment, and when they do not, only the observed
+  // figure is real -- so a debt is never invented for a store that was never
+  // paid. In particular `no_split_applied` records an observed object with no
+  // `subaccount_c` at all, which means Flash kept everything and the store is
+  // owed nothing, even though the expectation says otherwise. A payment row
+  // written before this field existed has no `observed` key and falls back to
+  // the expectation, which is all there was.
+  const observed = metadata && metadata.observed ? metadata.observed : null;
+  const settledC = observed
+    ? (Number.isFinite(Number(observed.subaccount_c)) ? Number(observed.subaccount_c) : 0)
+    : Number(split.store_share_c);
+  if (settledC <= 0) return { recorded: false, amountC: 0 };
+
   const alreadyOwed = await client.query(
     `SELECT COALESCE(SUM(amount), 0) AS total
        FROM store_refund_recoveries
@@ -109,7 +124,7 @@ async function recordOwed(client, {
 
   const amountC = storePartOfRefundCents({
     refundC: toCents(refundAmount),
-    storeShareC: Number(split.store_share_c),
+    storeShareC: settledC,
     storeKeepsC: toCents(storeKeeps),
     alreadyOwedC: toCents(alreadyOwed.rows[0]?.total ?? 0),
   });
@@ -129,4 +144,52 @@ async function recordOwed(client, {
   return { recorded: true, amountC, cause };
 }
 
-module.exports = { recordOwed, storePartOfRefundCents, causeFor };
+/**
+ * recordOwed, wrapped so that a failure here can NEVER undo the refund it
+ * belongs to.
+ *
+ * THE BUG THIS EXISTS TO PREVENT (founder review of PR 7, 2026-12-28). The
+ * first version called `recordOwed(client, ...).catch(log)` straight inside
+ * the refund's transaction. Postgres aborts a whole transaction on any failed
+ * statement, so a failing INSERT here left the transaction in state 25P02 --
+ * and a `.catch` hides only the JavaScript error, not the database's state.
+ * The COMMIT that followed then silently behaved as a ROLLBACK, throwing
+ * nothing, so the `payment_refunds` row vanished while the code carried on and
+ * submitted the refund to Paystack anyway. The customer's money went out with
+ * no record of it, the new refund ceiling could not see it, and a second
+ * refund of the same money became possible.
+ *
+ * A SAVEPOINT is the fix, because it is the only thing that makes a failed
+ * statement recoverable: ROLLBACK TO SAVEPOINT returns the transaction to the
+ * point before this bookkeeping ran, leaving the refund row intact and
+ * committable.
+ *
+ * Returns `{ recorded, amountC, failed, error }` and throws only if the
+ * savepoint machinery itself fails -- which means the connection or the
+ * transaction is already unusable, so the caller SHOULD roll back rather than
+ * commit a half-written refund.
+ */
+async function recordOwedSafely(client, args) {
+  // A fixed identifier: it is nested inside one transaction at a time, and
+  // interpolating anything caller-supplied into SQL is not worth it.
+  const NAME = 'store_recovery';
+  await client.query(`SAVEPOINT ${NAME}`);
+  try {
+    const out = await recordOwed(client, args);
+    await client.query(`RELEASE SAVEPOINT ${NAME}`);
+    return { ...out, failed: false };
+  } catch (err) {
+    // If THIS fails the transaction cannot be saved, and throwing is right:
+    // the caller's catch rolls back, so no refund row is committed either.
+    await client.query(`ROLLBACK TO SAVEPOINT ${NAME}`);
+    await client.query(`RELEASE SAVEPOINT ${NAME}`);
+    // Ids and the database's own message only -- no store name, no customer,
+    // no bank details.
+    console.error(
+      `[Recovery] could not record order ${args && args.orderId}: ${err.message}`,
+    );
+    return { recorded: false, amountC: 0, failed: true, error: err.message };
+  }
+}
+
+module.exports = { recordOwed, recordOwedSafely, storePartOfRefundCents, causeFor };
