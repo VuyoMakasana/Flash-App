@@ -53,6 +53,25 @@ function publicStock(row) {
   return { stock, sold_out: stock.every((s) => !s.in_stock) };
 }
 
+// WHICH SHOP SELLS THIS (Stage 0 PR 12). Inventory.js builds this as one
+// jsonb object per row; here it is rebuilt field by field, for the same reason
+// everything else on this shape is: a column added to that subquery later
+// cannot reach a customer by accident. Three fields, and never the address or
+// the owner's details -- a small shop may be trading from someone's home.
+//
+// Null when the row has no shop. The app reads this defensively and shows the
+// card exactly as it does today when it is missing, which is what makes the
+// OTA safe to publish before or after this backend ships.
+function publicStore(value) {
+  const store = jsonField(value, null);
+  if (!store || typeof store !== 'object' || !store.id) return null;
+  return {
+    id: store.id,
+    name: typeof store.name === 'string' ? store.name : null,
+    logo_url: typeof store.logo_url === 'string' ? store.logo_url : null,
+  };
+}
+
 // Built from an explicit list of fields, so a column added to the query later
 // can never leak to customers by accident.
 function toPublicProduct(row) {
@@ -75,6 +94,7 @@ function toPublicProduct(row) {
     is_active: row.is_active,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    store: publicStore(row.store),
   };
 }
 
@@ -84,5 +104,6 @@ module.exports = {
   jsonField,
   productPhotos,
   publicStock,
+  publicStore,
   toPublicProduct,
 };

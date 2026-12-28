@@ -4,6 +4,180 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-28 — Stage 0 PR 12: the shop page in the customer app (`feat/shop-page`)
+
+**Closes FI-321's customer half. Opens nothing new. No migration, no dependency, no env var, no driver-app change, `partner_stores` stays off, nothing on production. The OTA targets runtime 1.1.0 — no native change.**
+
+### What this is
+
+A customer can now see *who they are buying from*, and go to that shop:
+
+- the product card's pill is the **shop's name** (founder's decision, 2026-12-28) and tapping it opens the shop;
+- the product page gains **"Sold by <shop>"**, which opens the same page, and keeps the **brand** pill that used to be on the card;
+- the shop page shows the cover, logo, name, description and everything that shop has on sale.
+
+### The endpoint that already existed
+
+The shop itself needs **no new backend endpoint**. `GET /api/stores/:id`
+(`storefrontRoutes.js` → `Store.findPublicById`) is already public, already
+cached for 60 s, already returns exactly `id, name, logo_url, banner_url,
+description, address` and nothing of the owner's, and already 404s for a shop a
+customer may not see — under the *same* `customerStoreFilterSql` the catalog
+uses. (`services/api.js`'s own header says a `/stores` endpoint "has never
+existed"; that was true when it was written, and the note is now corrected
+beside the new wrapper.)
+
+### The two backend additions, and why they are in this PR
+
+Founder's decision, 2026-12-28: both stay inside PR 12, and the backend
+deploys before the OTA.
+
+**1. `store` on every product.** A correlated `jsonb_build_object` subquery,
+deliberately not a `LEFT JOIN`: `stores` and `flash_inventory` share five
+column names (`id`, `description`, `is_active`, `created_at`, `updated_at`), so
+joining would make every unqualified name in `PUBLIC_COLUMNS` ambiguous and
+force the whole list to be rewritten. It selects **three fields only** — id,
+name, logo — and `address`, `banner_url` and the owner's name, email and phone
+are all on the same row, which is why the integration test writes real owner
+details into every fixture shop and then asserts none of them appear in the
+serialised payload.
+
+**2. `?storeId=` on `/api/inventory`.** The shop page's product list is *the
+catalog's own endpoint*, with one more parameter. That is the whole safety
+argument: the same visibility rule runs, so this page cannot show a product
+Home would hide. The clause is **ANDed onto** `STORE_IS_LIVE`, never ORed, and
+a test reads the generated WHERE and asserts there is no `OR` in it — because
+an OR there would turn the shop page into a way to read a suspended shop's
+catalog by guessing its id. Two more tests ask for a hidden shop **by id**,
+with its product provably present in the table, and assert an empty list.
+
+A malformed `storeId` is a **400, not an ignored filter**. Ignoring it would
+answer a shop page with the whole catalog, presenting other shops' goods as if
+they were this shop's — a wrong answer is worse than a refusal. (It is also a
+bound parameter against a `uuid` column, so an unchecked value would otherwise
+surface as a 500 from Postgres.)
+
+No cache change was needed: `cacheKeyFor` already keys on the full
+`originalUrl`, so `?storeId=` is part of the key.
+
+### The compatibility promise
+
+The build in TestFlight (1.1.0) reads the top-level `storeId: "flash_closet"`
+and sends it back when it places an order. It is **unchanged**, and the new
+per-product `store` object sits alongside it. A test asserts both the literal
+and the comment that explains why it cannot be removed, so the reason cannot be
+lost. FI-396 retires it deliberately, once every installed build reads the new
+field.
+
+### Degrading silently, so the OTA is safe in either order
+
+`normaliseStore` answers `null` for anything that is not a complete shop, and
+every screen treats `null` as "no shop to show":
+
+| | with `store` | without it (older backend, or cached products) |
+|---|---|---|
+| Card pill | the shop's name, tappable | the brand, exactly as today |
+| Product page | "Sold by <shop>" | the line is absent |
+
+So the OTA is correct against the backend before *and* after it deploys, and
+against products cached from before the update.
+
+### The shop-filter row: removed, not fixed
+
+Founder's decision 5 allowed either. **Removed**, because the shop page
+replaces it: the card's pill is the shop's name and tapping it opens that shop,
+so a filter row would be a second, parallel way to do the same thing. It was
+also dormant and would have been wrong if it had ever woken up — it built its
+chips from `product.storeId`, which `/api/inventory` never sent, so it never
+rendered; had it rendered, the chips would have read as raw store **ids**.
+
+Its test, `HomeScreen.test.js`'s *"the store filter row uses the same
+fixed-height chip style"*, is **deleted and replaced** by three tests: that no
+such row exists, that the pill navigates, and that a product with no shop keeps
+a plain brand pill that does not navigate.
+
+One other thing changed in that file while doing it: its navigation mock was
+`useNavigation: () => ({ navigate: jest.fn() })` — a fresh spy on every call,
+which no test could see into. It is now one stable `mockNavigate`.
+
+### 404 against a lost connection
+
+The shop page tells them apart on purpose. A **404** is the server's final
+answer — suspended, gate lost, or never existed — and offering "Try again"
+there would be a lie; it shows *"This shop isn't available right now"* with
+"Back to shopping" and no retry. **Anything else** gets the same calm
+`LoadErrorState` with "Try again" that every other screen uses. A 404 from
+either read (the shop or its products) gives the unavailable answer, because a
+shop whose products are refused is a shop the customer may not see.
+
+A shop that exists with nothing on sale is a **third** state: the shop is still
+shown, with *"Nothing on sale here yet"*.
+
+### Files changed
+
+**Backend.** `src/models/Inventory.js` (the `store` subquery, the `storeId`
+clause, the two query strings collapsed into one so the placeholder numbering
+cannot drift), `src/controllers/inventoryController.js` (the `storeId`
+parameter, its 400, and the literal's comment), `src/utils/productCatalog.js`
+(`publicStore`, and `store` on the public shape).
+
+**App.** New `screens/StoreScreen.js`; `services/products.js`
+(`normaliseStore`, `store` replacing the always-null `storeId`,
+`fetchStoreProducts`), `services/productCard.js` (`cardPill`),
+`services/api.js` (`stores.getById`), `components/HomeProductCard.js` (the pill
+is the shop, and tappable), `screens/HomeScreen.js` (the filter row removed,
+`openStore` added), `screens/ProductScreen.js` ("Sold by"), `App.js` (the
+`Store` route in `ShopStack`).
+
+**Tests.** New `backend/tests/integration/shopPage.test.js`,
+`backend/tests/unit/shopPageApi.test.js`,
+`flash-user-app/__tests__/StoreScreen.test.js`,
+`flash-user-app/__tests__/ProductSoldBy.test.js`. Modified
+`backend/tests/unit/storeComingSoon.test.js` (its exact-equality options
+assertion gained `storeId: null` — that assertion exists precisely to catch a
+new option reaching the model unnoticed, and it did),
+`flash-user-app/__tests__/HomeScreen.test.js`, `products.test.js`,
+`productCard.test.js`, `ComingSoonScreens.test.js` (the dead `storeId` fixture
+key).
+
+### Verification
+
+- **Backend, before (`origin/main` 7b24c84):** 192 suites / 3180 tests, 1 suite
+  / 28 tests failed (`unpaidStockHold`, a `beforeAll` DB connection timeout;
+  **passes 28/28 alone**).
+- **Backend, after:** **194 suites / 3220 tests, all passed**, 561 s (147 unit + 47 integration suites; 2 new suites, +40 tests over the baseline's 3180). The baseline's `unpaidStockHold` timeout did **not** recur.
+- **App, before (`origin/main` 7b24c84):** 50 suites / 461 tests, 1 test failed
+  (`FeedScreen`, "feed_enabled false", a 30 s timeout; **passes 22/22 alone**).
+- **App, after:** **52 suites / 508 tests, all passed**, 198 s (2 new suites, +47 tests over the baseline's 461). The baseline's `FeedScreen` timeout did **not** recur, which supports the reading that it was load, not logic.
+- **Portal:** not touched by PR 12.
+- **Schema fact checked rather than assumed:** `flash_inventory.store_id` is
+  **NOT NULL**, defaulted to Flash Closet's id. So every product row has a shop
+  and the pill is never blank for a real product. A test asserts the constraint
+  is real, not just declared. (`store` is still defensively nullable because
+  `models/Feed.js` embeds products through the same `toPublicProduct` from its
+  own query, which does not select the subquery — correct and harmless, since
+  the Feed post itself already names the shop. Reaching the shop from the Feed
+  stays FI-398.)
+- **Not verified, and cannot be here:** how the page looks on a device. Every
+  state is asserted in a test (cover, cover fallback, logo, logo fallback,
+  description present and absent, empty, unavailable, error, loading), but
+  nothing here renders on a phone, so **I could not verify the visual design.**
+
+### Risks
+
+- **The card looks different to every customer after the OTA.** The pill reads
+  "Flash Closet" instead of the garment's brand. That is the intended change;
+  the brand is on the product page.
+- **A new public query parameter.** It only narrows, which is asserted four
+  ways, but it is new customer-facing surface.
+- **One more correlated subquery per catalog row.** `/api/inventory` is the
+  highest-traffic read in the app; the subquery is a primary-key lookup on
+  `stores` and the route is cached for 60 s, but it is not free. FI-393 is
+  unchanged.
+- **Deploy order:** the backend first, then the OTA. The app degrades silently
+  either way, so the order is a preference, not a requirement.
+---
+
 ## 2026-12-28 — Stage 0 PR 9: the admin store review screen, FI-371 and FI-374 (`feat/store-review-screen`)
 
 **Closes FI-371 and FI-374. Opens FI-396, FI-397, FI-398, FI-399. No migration, no dependency, no env var, no app or portal change, `partner_stores` stays off, nothing on production.**

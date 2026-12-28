@@ -80,9 +80,30 @@ export default function ProductScreen() {
         </View>
 
         <View style={styles.content}>
+          {/* Stage 0 PR 12: the brand keeps the pill HERE -- it moved off the
+              card, where the shop's name took its place, and was not
+              deleted (founder's decision, 2026-12-28). */}
           {product.badge && <View style={styles.tag}><Text style={styles.tagText}>{product.badge}</Text></View>}
           <Text style={styles.name}>{product.name}</Text>
           <Text style={styles.category}>{product.category}</Text>
+
+          {/* Who the customer is buying from. Absent on products from an
+              older backend, or cached before this update, and the page then
+              reads exactly as it does today. */}
+          {product.store?.id ? (
+            <Pressable
+              style={styles.soldBy}
+              onPress={() => navigation.navigate('Store', { storeId: product.store.id, storeName: product.store.name })}
+              accessibilityRole="button"
+              accessibilityLabel={`Sold by ${product.store.name}. Visit this shop.`}
+              hitSlop={6}
+              testID="product-sold-by"
+            >
+              <Text style={styles.soldByLabel}>Sold by</Text>
+              <Text style={styles.soldByName} numberOfLines={1}>{product.store.name}</Text>
+              <Ionicons name="chevron-forward" size={14} color="#6b7280" />
+            </Pressable>
+          ) : null}
           <Text style={styles.price}>R{product.price}</Text>
           <Text style={styles.desc}>{product.description}</Text>
 
@@ -197,6 +218,9 @@ const styles = StyleSheet.create({
   content: { padding: 20, gap: 10 },
   tag: { alignSelf: 'flex-start', backgroundColor: '#0a0a0a', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
   tagText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  soldBy: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingVertical: 2 },
+  soldByLabel: { fontSize: 13, color: '#9ca3af', fontWeight: '600' },
+  soldByName: { fontSize: 13, color: '#0a0a0a', fontWeight: '800', flexShrink: 1 },
   name: { fontSize: 24, fontWeight: '900', color: '#0a0a0a' },
   category: { color: '#9ca3af', fontWeight: '600' },
   price: { fontSize: 22, fontWeight: '900', color: '#0a0a0a' },

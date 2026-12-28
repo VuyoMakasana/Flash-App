@@ -45,11 +45,11 @@ export default function HomeScreen() {
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [activeCategory, setActiveCategory] = useState('All');
-  // Store filter for future multi-shop support — the row below only renders once
-  // `stores` (below) has more than one real entry. flash_inventory has no store_id
-  // column today, so every product's storeId is null and this stays hidden until
-  // the backend actually supports multiple stores.
-  const [activeStore, setActiveStore] = useState('all');
+  // Stage 0 PR 12: THE SHOP FILTER ROW IS GONE, deliberately. It was dormant
+  // (every product's storeId was always null, so it never rendered), and had
+  // it ever rendered it would have shown raw store ids as chip labels. The
+  // shop page replaces it: the card's pill is the shop's name and tapping it
+  // opens that shop. One way to see one shop's goods, not two.
 
   // Card photos only slide while Home is on screen and the card is visible.
   const [focused, setFocused] = useState(false);
@@ -74,10 +74,14 @@ export default function HomeScreen() {
     [navigation],
   );
 
-  const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
+  // The shop's name is passed through so its page has a title to show while
+  // the shop itself is still loading.
+  const openStore = useCallback(
+    (storeId, storeName) => navigation.navigate('Store', { storeId, storeName }),
+    [navigation],
+  );
 
-  // Build unique store list from products — 'all' is always first
-  const stores = ['all', ...Array.from(new Set(products.map(p => p.storeId).filter(Boolean)))];
+  const cartCount = cart.reduce((sum, i) => sum + i.quantity, 0);
 
   // The "Coming soon" chip appears only while there is something coming soon.
   // If it was chosen and the last one became available, show everything.
@@ -88,9 +92,7 @@ export default function HomeScreen() {
   const filtered = comingSoonLast(products.filter(p => {
     const matchCat = matchesChip(p, chip);
     const matchSearch = p.name.toLowerCase().includes(search.toLowerCase());
-    // Filter by selected store — 'all' shows every product
-    const matchStore = activeStore === 'all' || p.storeId === activeStore;
-    return matchCat && matchSearch && matchStore;
+    return matchCat && matchSearch;
   }));
 
   // Skeleton/error only replace the grid when there is nothing real to show;
@@ -110,6 +112,7 @@ export default function HomeScreen() {
       width={cardWidth}
       active={focused && visibleIds.has(item.id)}
       onOpen={openProduct}
+      onOpenStore={openStore}
     />
   );
 
@@ -182,23 +185,6 @@ export default function HomeScreen() {
           </Pressable>
         )}
       </View>
-
-      {/* Store filter — only shows when there are multiple shops */}
-      {stores.length > 1 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cats} contentContainerStyle={styles.catsContent} testID="store-chips">
-          {stores.map(store => (
-            <Pressable
-              key={store}
-              style={[styles.cat, activeStore === store && styles.catActive]}
-              onPress={() => setActiveStore(store)}
-            >
-              <Text style={[styles.catText, activeStore === store && styles.catTextActive]}>
-                {store === 'all' ? 'All Shops' : store}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
 
       {/* Categories */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cats} contentContainerStyle={styles.catsContent} testID="category-chips">

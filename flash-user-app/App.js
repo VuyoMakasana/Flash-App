@@ -73,6 +73,7 @@ reportApiAddressProblem(API_ADDRESS_PROBLEM, Sentry);
 import HomeScreen              from './screens/HomeScreen';
 import ProfileScreen            from './screens/ProfileScreen';
 import ProductScreen            from './screens/ProductScreen';
+import StoreScreen              from './screens/StoreScreen';
 import CartScreen               from './screens/CartScreen';
 import CheckoutScreen           from './screens/CheckoutScreen';
 import PaymentScreen            from './screens/PaymentScreen';
@@ -122,6 +123,10 @@ function ShopStack() {
     <Stack.Navigator screenOptions={headerStyles}>
       <Stack.Screen name="Home"        component={HomeScreen}        options={{ title: 'FLASH' }} />
       <Stack.Screen name="Product"     component={ProductScreen}     options={{ title: 'Product' }} />
+      {/* Stage 0 PR 12: one shop's page. Registered in ShopStack only --
+          both ways in (a product card's pill, the product page's "Sold by")
+          are inside this stack, so no cross-tab navigation is needed. */}
+      <Stack.Screen name="Store"       component={StoreScreen}       options={{ title: 'Shop' }} />
       <Stack.Screen name="Cart"        component={CartScreen}        options={{ title: 'Cart' }} />
       <Stack.Screen name="Checkout"    component={CheckoutScreen}    options={{ title: 'Checkout' }} />
       <Stack.Screen name="Payment"     component={PaymentScreen}     options={{ title: 'Payment' }} />

@@ -59,6 +59,22 @@ export function sizeStock(product, size) {
   return { inStock: entry.inStock, left: entry.left };
 }
 
+// WHICH SHOP SELLS THIS (Stage 0 PR 12). The backend sends
+// `store: { id, name, logo_url }` on every product. A build of this app may
+// run against a backend that does not send it yet, and cached products from
+// before the OTA have no `store` either -- so this answers null, and every
+// screen treats null as "no shop to show" rather than an error. That is what
+// makes the OTA safe to publish before or after the backend deploys.
+export function normaliseStore(store) {
+  if (!store || typeof store !== 'object') return null;
+  const id = typeof store.id === 'string' && store.id ? store.id : null;
+  if (!id) return null;
+  const name = typeof store.name === 'string' && store.name.trim() ? store.name.trim() : null;
+  // A shop with no name is not worth a pill: there would be nothing to read.
+  if (!name) return null;
+  return { id, name, logo: typeof store.logo_url === 'string' && store.logo_url ? store.logo_url : null };
+}
+
 export function normaliseProduct(p) {
   const images = parsePhotos(p);
   return {
@@ -75,14 +91,17 @@ export function normaliseProduct(p) {
     // anyway). Such a product is never "sold out": it isn't on sale yet.
     comingSoon:  p.coming_soon === true,
     soldOut:     p.coming_soon !== true && p.sold_out === true,
+    // `badge` is the BRAND, and keeps its name so nothing that reads it has to
+    // change. Since PR 12 the card's pill shows the SHOP instead (founder's
+    // decision, 2026-12-28) and the brand moved to the product page -- it is
+    // not deleted, and it is still the pill when no shop is known.
     badge:       p.brand       || null,
     description: p.description || '',
-    // No default here: flash_inventory has no store_id column today (it's a
-    // single-store table), so the backend never actually returns one. A
-    // 'flash_closet' fallback previously masqueraded as a real per-product
-    // store id, which defeated HomeScreen's own `stores.length > 1` check
-    // meant to hide the shop-filter row until real multi-store data exists.
-    storeId:     p.store_id    || null,
+    // The shop, as an object. Replaces the old `storeId`, which was always
+    // null: /api/inventory never sent a per-product store_id, only the
+    // top-level "flash_closet" literal, so nothing ever read a real value
+    // out of it.
+    store:       normaliseStore(p.store),
   };
 }
 
@@ -108,6 +127,18 @@ export const PRODUCT_LIST_QUERY = '?include_coming_soon=1&limit=100';
 
 export async function fetchProducts() {
   const data = await api.products.getAll(PRODUCT_LIST_QUERY);
+  if (!Array.isArray(data?.products)) {
+    throw new Error('Unexpected product list');
+  }
+  return data.products.map(normaliseProduct);
+}
+
+// One shop's products, for the shop page. Deliberately the SAME endpoint and
+// the same query as the catalog, with one more parameter: the server applies
+// exactly the same visibility rule, so a shop page can never show a product
+// the Home list would hide. A shop with nothing on sale resolves with [].
+export async function fetchStoreProducts(storeId) {
+  const data = await api.products.getAll(`${PRODUCT_LIST_QUERY}&storeId=${encodeURIComponent(storeId)}`);
   if (!Array.isArray(data?.products)) {
     throw new Error('Unexpected product list');
   }
