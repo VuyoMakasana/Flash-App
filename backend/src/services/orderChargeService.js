@@ -88,10 +88,18 @@ function classify(order, charge) {
  * client -- `storeOwnership` and `resolveCommissionRate` both take the runner
  * it is given. A statement timeout or a connection blip on either one aborts
  * the whole transaction in Postgres, and catching the JavaScript error does
- * nothing about that: the COMMIT that follows would silently ROLLBACK the paid
- * UPDATE and the payments INSERT, while applyOrderCharge still answered
- * `outcome: 'paid'`. Money taken, order unpaid. (The reconciliation job might
- * heal it later. That is not a reason to let it happen.)
+ * nothing about that.
+ *
+ * What that cost, measured against the real database rather than assumed (the
+ * first write-up of FI-389 got this wrong and said the COMMIT would silently
+ * roll back): because a query FOLLOWS the recompute here -- the paid UPDATE,
+ * then the payments INSERT -- that query is the one that fails, with
+ * `25P02 current transaction is aborted`. So applyOrderCharge THREW rather than
+ * reporting a false `outcome: 'paid'`, and the caller rolled back. The money
+ * was taken and the charge was left to a webhook retry or the reconciliation
+ * job. A silent ROLLBACK is what happens only when COMMIT is the very next
+ * statement, which is what FI-384 did in refundService. Both are wrong; only
+ * that one loses the row. A successful charge should not depend on a retry.
  *
  * So the recompute runs inside a SAVEPOINT. A SplitRefusedError is a verdict,
  * not a database failure, and is recorded as `cannot_recompute:<code>` exactly

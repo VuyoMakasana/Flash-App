@@ -2,6 +2,9 @@ const db = require("../config/database");
 const paystackService = require("./paystackService");
 const StoreRefundRecovery = require("./storeRefundRecovery");
 const { sendPaymentAlertEmail } = require("./emailService");
+// FI-382: Paystack's refund payloads carry the customer's name, email and
+// phone. Only a whitelist of them is ever stored.
+const { safeRefundResponse } = require("../utils/providerResponse");
 
 // Step 1 (#102), founder rule: a refund is tried automatically at most this
 // many times. After the last failure an admin is alerted, and only a manual
@@ -244,7 +247,8 @@ class RefundService {
              provider_response = CASE WHEN status = 'processing' THEN $3::jsonb ELSE provider_response END,
              updated_at = NOW()
          WHERE id = $1`,
-        [refundRow.id, refundReference, JSON.stringify(providerResult)],
+        // FI-382: a whitelist, never the raw payload.
+        [refundRow.id, refundReference, JSON.stringify(safeRefundResponse(providerResult))],
       );
     } catch (saveErr) {
       // Best effort, a second, smaller write: a durable "Paystack accepted
@@ -860,7 +864,11 @@ class RefundService {
              updated_at = NOW(),
              completed_at = CASE WHEN $2::text = 'completed' THEN NOW() ELSE completed_at END
          WHERE id = $1`,
-        [refundId, outcome, JSON.stringify(providerResponsePayload)],
+        // FI-382: `providerResponsePayload` is a whole webhook body (from
+        // webhookController) or a whole GET /refund/:id envelope (from the
+        // reconciliation job). Both carry the customer's name, email and
+        // phone, so only a whitelist of either is stored.
+        [refundId, outcome, JSON.stringify(safeRefundResponse(providerResponsePayload))],
       );
 
       if (stray) {

@@ -108,7 +108,13 @@ function stripFields(fieldNames) {
 // resource "owns" the field itself — a shared list applied everywhere is
 // the only way to be sure none of the four resources can leak one of these
 // by way of a reference someone adds later.
-const SENSITIVE_FIELDS = ['password_hash', 'cash_otp_hash', 'cash_otp_plain'];
+// FI-382: `provider_response` is added here as well as whitelisted at the
+// write sites (src/utils/providerResponse.js). The code fix only governs rows
+// written from now on; this is what stops the panel rendering a customer's
+// name, email and phone out of a row that already exists. The AdminJS `show`
+// view has no showProperties restriction on payment_refunds, so without this
+// it renders every column.
+const SENSITIVE_FIELDS = ['password_hash', 'cash_otp_hash', 'cash_otp_plain', 'provider_response'];
 const stripSensitive = stripFields(SENSITIVE_FIELDS);
 
 // @adminjs/sql's own introspection never returns a "users" table at all

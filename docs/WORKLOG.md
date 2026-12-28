@@ -4,6 +4,122 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-28 — FI-382: only a whitelist of a provider payload is stored (`fix/fi382-provider-response`)
+
+**Closes FI-382. Opens FI-391. Corrects the FI-389 comment in `orderChargeService`. No migration, no dependency, no env var, no app or portal change, nothing on production.**
+
+### The problem
+
+`payment_refunds.provider_response` stored Paystack's **whole** refund response.
+Probed against the real test API on 2026-12-28, that payload carries a full
+`customer` object — `first_name`, `last_name`, `email`, `phone`,
+`international_format_phone`, `metadata`, `customer_code`, `risk_action` — a
+nested `transaction` with its own customer and card `authorization`, and the
+Paystack dashboard user's email in `refunded_by` / `merchant_note` /
+`initiated_by`. FI-382's first write-up named only the dashboard user's email;
+**the customer's own details are the bigger part of it**, and the FI has been
+corrected. `payout_transactions.provider_response` is the same problem with the
+driver's bank account in `recipient.details`.
+
+Nothing was exposed by an API — only the admin panel reads these tables — so this
+is stored data that should never have been there, not a leak.
+
+### What changed
+
+`src/utils/providerResponse.js` (new) exports `safeRefundResponse` and
+`safeTransferResponse`. They are **whitelists, never blacklists**: a blacklist
+would carry the next field Paystack adds, and the `refund.processed` webhook body
+has never been verified against the real provider, so nothing may assume a shape.
+The envelope is preserved and `data` whitelisted inside it, so an old row and a
+new row read the same way — and so the cleanup of existing rows produces exactly
+what the code produces. `transaction` is reduced to its id, a transfer's
+`recipient` to its `recipient_code`.
+
+`bank_reference` is **kept**, by founder decision: it is the *bank's* reference
+for the refund, what a customer quotes to their bank when chasing one.
+
+Four write sites were rewritten — `refundService.submitToPaystack` and
+`finalizeRefund`, and both `payout_transactions` writes in `payoutService`. The
+other three writes to these columns store only values Flash generates itself
+(`{error: message}` and the `acceptedByPaystack`/`refundId` marker) and are
+unchanged.
+
+`provider_response` was added to the admin panel's `SENSITIVE_FIELDS`. The code
+fix only governs rows written from now on; **this is what stops the panel
+rendering a customer's details out of a row that already exists**, and the
+AdminJS `show` view for `payment_refunds` has no `showProperties` restriction.
+
+### Every reader was found first, so nothing could break silently
+
+| Reader | What it reads |
+|---|---|
+| `paymentReconciliationJob.js:296-302` (orphan adopt) | `acceptedByPaystack`, `refundId` |
+| `paymentReconciliationJob.js:310-316` (orphan fail) | `acceptedByPaystack`; writes `orphaned` |
+| `Return.js:729-731` | `acceptedByPaystack` |
+| the AdminJS `show` view | every column — now stripped |
+
+**Every key any code reads is one Flash writes itself, never one of Paystack's**,
+so a whitelist of Paystack's keys cannot break them. `readAttempt` does `SELECT
+*`, so the row does flow out of the service, but every consumer
+(`orderController.js:613`, `adminRefundAction.js:49-52`, `Return.js:369,652`)
+reads only `status`/`id`/`amount`/`reason`. Nothing logs, alerts or Sentry-ships
+the payload. Nothing reads `payout_transactions.provider_response` at all (only a
+`SUM(amount)` in `Admin.js:182`).
+
+### Also in this PR
+
+- **The FI-389 comment in `orderChargeService.describeSplit` corrected.** It said
+  a swallowed abort makes "the COMMIT that follows silently ROLLBACK". Measured
+  against the real database, that is not what happened there: a query *follows*
+  the recompute, so that query throws `25P02 current transaction is aborted`,
+  `applyOrderCharge` threw, and the charge was left to a retry. A silent ROLLBACK
+  happens only when COMMIT is the very next statement — which is what FI-384 did
+  in `refundService`. Both are wrong; only that one loses the row.
+- **FI-391 recorded, not fixed:** `email_events.payload` stores Resend's whole
+  webhook event. It is the same shape of problem, but there some of the personal
+  data is deliberate (`recipient` has its own column on purpose), so it needs a
+  founder decision on retention before a shape is chosen.
+
+### Existing rows
+
+**Deliberately untouched by this PR.** The founder counted production read-only
+on 2026-12-28: `payment_refunds` has **1 row in total**, and it holds a
+`customer` object with an email (the refund of 23 Dec); `with_refunded_by = 0`;
+`payout_transactions` has **0 rows**. The cleanup is
+[`PROD_MIGRATIONS.md` §10.1](PROD_MIGRATIONS.md) — a read-only dry run,
+then the UPDATE — to be applied by the founder after step B's backup.
+
+### Verification (real numbers)
+
+- **Full backend suite, before:** 182 suites / 3044 tests passed on `e3dfc53`
+  (the founder's stated baseline, and PR 7's final number).
+- **Full backend suite, after: 183 suites / 3054 tests passed, 0 failed**
+  (449.1 s) — exactly the one new suite and its ten tests.
+- `tests/unit/providerResponseNoLeak.test.js` (10 tests) uses the real payload
+  shape with an `account_number` **injected on purpose**, to prove the whitelist
+  drops a key it has never heard of rather than only what it was told to remove.
+  It searches the whitelisted object, the SQL parameters actually passed to
+  `payment_refunds`, and captured `console.*` output for every sensitive string,
+  and pins the three readers.
+- **The cleanup SQL was checked against the code, not trusted.** Its first
+  version diverged on a `{data: null}` row — it kept `message` where
+  `safeRefundResponse` would not. Rewritten so the envelope keys survive only
+  when there is a real envelope, then both statements were run on **ten**
+  synthetic rows covering every shape, in the **local** Docker database, inside a
+  transaction that was rolled back, and each result compared against what
+  `safeRefundResponse` returns for the same input: **all ten match**. 5 rows
+  changed, each matching its own dry run; no marker row and no NULL row touched;
+  no sensitive string survived; **a second run changed 0 rows**.
+- **Not re-run, and why:** the store-portal suite. No portal, app or shared file
+  is in this diff (`git diff --stat` is four backend files, one new backend
+  module, one new backend test and three docs).
+- **Could not be verified:** the `refund.processed` webhook body's real shape. It
+  needs a public tunnel and a Paystack dashboard change. The whitelist is written
+  so that an unverified shape cannot leak — anything unrecognised is dropped —
+  rather than assuming one.
+
+---
+
 ## 2026-12-27 — partner stores, Stage 0: the split at payment time (`feat/store-split-payment`, PR 7 of 14)
 
 **Closes the payment half of FI-093, and closes FI-378 and FI-379. Opens FI-381, FI-382 and FI-383. No migration (`payments.metadata` is already JSONB and `store_refund_recoveries` came with v54), no new dependency, no env var change, no app change, nothing touched on production. `partner_stores` stays off, and because a split is reachable only through a partner-store order, no order on production today can carry one.**
