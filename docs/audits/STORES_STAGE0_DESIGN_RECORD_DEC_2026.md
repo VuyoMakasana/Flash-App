@@ -393,11 +393,16 @@ the store the moment a foreign card paid -- for that order only. So the guard is
 `charge.success` webhook body -- carries `subaccount.account_number`: the
 store's **full bank account number**, plus its `business_name` and
 `settlement_bank`. The refund object carries the **Paystack dashboard user's
-email address** in `merchant_note` and `refunded_by`. Neither payload may be
-logged, stored, sent to Sentry or put in an alert; PR 7 lifts out only the code
-and the cents, and proves it with a test. (One pre-existing exception is
-recorded, not hidden: `payment_refunds.provider_response` already stores the
-whole refund response -- FI-382, deferred to its own PR.)
+email address** in `merchant_note` and `refunded_by`, **and the customer's own
+name, email address and phone number** in a full `customer` object (measured
+2026-12-28, after this was first written). Neither payload may be logged,
+stored, sent to Sentry or put in an alert; PR 7 lifts out only the code and the
+cents, and proves it with a test. (The one pre-existing exception was recorded
+rather than hidden: `payment_refunds.provider_response` stored the whole refund
+response -- FI-382. **That is now fixed**, in its own PR straight after PR 7:
+`src/utils/providerResponse.js` whitelists both the refund and the transfer
+payloads at every write site. Existing rows are untouched by the code change;
+the cleanup SQL for them is `PROD_MIGRATIONS.md` section 10.1.)
 
 **16 test-domain probe subaccounts** exist from this work. The founder's
 instruction is to leave them alone.

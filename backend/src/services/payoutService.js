@@ -1,6 +1,9 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
 const crypto = require("crypto");
+// FI-382: a Paystack transfer payload carries the driver's bank account in
+// its `recipient` object. Only a whitelist of it is ever stored.
+const { safeTransferResponse } = require("../utils/providerResponse");
 
 class PayoutService {
   // Main entry-point called by DriverController.requestPayout.
@@ -133,7 +136,9 @@ class PayoutService {
           `UPDATE payout_transactions
            SET status = 'failed', provider_response = $2, updated_at = NOW()
            WHERE id = $1`,
-          [txId, JSON.stringify(transferResult)],
+          // FI-382: a transfer payload carries a `recipient` object with the
+          // driver's bank account. Only a whitelist is stored.
+          [txId, JSON.stringify(safeTransferResponse(transferResult))],
         );
         throw new Error(errMsg);
       }
@@ -147,7 +152,9 @@ class PayoutService {
         `UPDATE payout_transactions
          SET status = $2, transfer_code = $3, provider_response = $4, updated_at = NOW()
          WHERE id = $1`,
-        [txId, transferStatus, transferCode, JSON.stringify(transferData)],
+        // FI-382: as above. `transferData` is the bare `data` object, which
+        // safeTransferResponse handles as well as a full envelope.
+        [txId, transferStatus, transferCode, JSON.stringify(safeTransferResponse(transferData))],
       );
 
       // If Paystack reports instant success, deduct wallet balance now.

@@ -388,3 +388,198 @@ Then revert the migration PR, so the committed baseline matches production again
 - **v51:** applied 21:14 SAST, verified 21:16. Backup `flash_public_20261224_210531_pre-v51.dump`, sha256 `b36d006e4efb6934f6e54f3a5833f1afdfc475332b4e1461d254bd864768de27`, restored and verified in step C (71 tables). Security advisor: 0 ERROR, 0 WARN; INFO `rls_enabled_no_policy` went 71 → 72, the +1 being `public.alert_email_budget` (RLS on, no policies, nothing granted to `anon`/`authenticated` — rule 9, as intended).
 - **v52:** applied 21:31 SAST, verified 21:34, as a second separate A–E run. Backup `flash_public_20261224_212304_pre-v52.dump`, sha256 `e8cce2c82204b01043b95f9b32814807241ca6afba87a65630435972bd1fb4d4`, restored and verified in step C (72 tables; `driver_wallet_ledger` 13 rows and `driver_commission_debts` 2 rows before). Step D reported `wallet 147.45/202.50/47.50/2 -> 135.00/0/0/0, 11 ledger rows and 2 debt rows removed, the real order FLASH-MXUQK7V8-7B59 untouched`. An independent read-only check after the apply confirmed the wallet is 135.00 / 0.00 / 0.00 / 0 with exactly 2 ledger rows left, both the real order's, 0 commission-debt rows, and wallet == ledger. **The fingerprint did not move**, which is exactly what a data-only migration must prove: 0 ERROR, 0 WARN, INFO `rls_enabled_no_policy` ×72 unchanged.
 - **Applied by the founder through the A–E scripts.** No Claude Code session touched production.
+
+## 10. One-off data cleanups (not migrations)
+
+A cleanup that changes **rows and not the schema** is not a migration: it has no
+version, no fingerprint and no ledger row. It is still applied the same way --
+**by the founder, after step B's backup, never by a Claude Code session** -- and
+the dry run is read first.
+
+### 10.1 FI-382: trimming the refund payloads already stored (2026-12-28)
+
+**Why.** Until the FI-382 PR, `payment_refunds.provider_response` stored
+Paystack's whole refund response, which carries the customer's name, email
+address and phone number, a nested `transaction` with its own customer and card
+`authorization`, and the Paystack dashboard user's email in `refunded_by` /
+`merchant_note` / `initiated_by`. The code no longer writes any of that
+(`src/utils/providerResponse.js`). These statements apply the same whitelist to
+the rows that already exist.
+
+**What the founder counted, production read-only, 2026-12-28:**
+
+| Table | Rows | With a payload to trim |
+|---|---|---|
+| `payment_refunds` | 1 | 1 -- a refund of 23 Dec, holding a `customer` object with an email. `with_refunded_by = 0` |
+| `payout_transactions` | 0 | 0 -- **nothing to clean**, so no statement is given for it. If rows appear before the same trimming is wanted there, the shape is identical with the transfer whitelist from `providerResponse.js` |
+
+**What it keeps.** Exactly `safeRefundResponse`'s whitelist, so a cleaned old row
+and a new row read alike: `id`, `status`, `amount`, `currency`, `domain`,
+`deducted_amount`, `fully_deducted`, `refunded_at`, `expected_at`, `createdAt`,
+`transaction_reference`, `bank_reference` (kept by founder decision -- it is the
+**bank's** reference for the refund, what a customer quotes to their bank when
+chasing it), `refund_type`, `refund_channel`, `retriable`, with `transaction`
+reduced to its id; the envelope keys `status`, `message`, `event` where there is
+an envelope; and **Flash's own markers**, which the refund-recovery paths read
+and which must survive untouched: `acceptedByPaystack`, `refundId`, `orphaned`,
+plus `error` (the failure path's own message -- Flash's text, no personal data,
+and still written by the current code).
+
+**Both statements handle every shape a row can hold**, because none is assumed: a
+whole `{status, message, data}` envelope, a webhook body (`{event, data}`), a
+bare data object with no envelope, a `data` that is null, only the markers, an
+empty object, or SQL NULL.
+
+**Step 1 -- dry run. Read-only. Run this first and read the output.**
+
+```sql
+-- FI-382 cleanup, DRY RUN (read-only).
+WITH cleaned AS (
+  SELECT
+    r.id,
+    r.provider_response AS before_value,
+    (
+      -- Flash's own markers always survive; the envelope keys survive only when
+      -- there really is an envelope, which is what safeRefundResponse does.
+      COALESCE((
+        SELECT jsonb_object_agg(e.k, e.v)
+          FROM jsonb_each(r.provider_response) AS e(k, v)
+         WHERE e.k IN ('acceptedByPaystack', 'refundId', 'orphaned', 'error')
+            OR (e.k IN ('status', 'message', 'event')
+                AND jsonb_typeof(r.provider_response -> 'data') = 'object')
+      ), '{}'::jsonb)
+      ||
+      CASE WHEN jsonb_typeof(r.provider_response -> 'data') = 'object' THEN
+        -- the usual shape: {status, message, data: {...}} or {event, data: {...}}
+        jsonb_build_object('data',
+          COALESCE((
+            SELECT jsonb_object_agg(d.k, d.v)
+              FROM jsonb_each(r.provider_response -> 'data') AS d(k, v)
+             WHERE d.k IN ('id', 'status', 'amount', 'currency', 'domain',
+                           'deducted_amount', 'fully_deducted', 'refunded_at',
+                           'expected_at', 'createdAt', 'transaction_reference',
+                           'bank_reference', 'refund_type', 'refund_channel',
+                           'retriable')
+          ), '{}'::jsonb)
+          || CASE WHEN (r.provider_response -> 'data') ? 'transaction' THEN
+               jsonb_build_object('transaction',
+                 CASE WHEN jsonb_typeof(r.provider_response -> 'data' -> 'transaction') = 'object'
+                      THEN COALESCE(r.provider_response -> 'data' -> 'transaction' -> 'id', 'null'::jsonb)
+                      ELSE r.provider_response -> 'data' -> 'transaction' END)
+             ELSE '{}'::jsonb END
+        )
+      ELSE
+        -- a bare data object, with no envelope around it
+        COALESCE((
+          SELECT jsonb_object_agg(d.k, d.v)
+            FROM jsonb_each(r.provider_response) AS d(k, v)
+           WHERE d.k IN ('id', 'status', 'amount', 'currency', 'domain',
+                         'deducted_amount', 'fully_deducted', 'refunded_at',
+                         'expected_at', 'createdAt', 'transaction_reference',
+                         'bank_reference', 'refund_type', 'refund_channel',
+                         'retriable')
+        ), '{}'::jsonb)
+        || CASE WHEN r.provider_response ? 'transaction' THEN
+             jsonb_build_object('transaction',
+               CASE WHEN jsonb_typeof(r.provider_response -> 'transaction') = 'object'
+                    THEN COALESCE(r.provider_response -> 'transaction' -> 'id', 'null'::jsonb)
+                    ELSE r.provider_response -> 'transaction' END)
+           ELSE '{}'::jsonb END
+      END
+    ) AS after_value
+  FROM payment_refunds r
+  WHERE r.provider_response IS NOT NULL
+    AND jsonb_typeof(r.provider_response) = 'object'
+)
+SELECT id,
+       jsonb_pretty(before_value) AS stored_now,
+       jsonb_pretty(after_value)  AS what_will_remain,
+       before_value = after_value AS unchanged
+  FROM cleaned
+ ORDER BY id;
+```
+
+`what_will_remain` is exactly what step 2 will store; `unchanged = true` marks a
+row step 2 will skip.
+
+**Step 2 -- the UPDATE. Only after step B's backup.**
+
+```sql
+WITH cleaned AS (
+  SELECT
+    r.id,
+    r.provider_response AS before_value,
+    (
+      -- Flash's own markers always survive; the envelope keys survive only when
+      -- there really is an envelope, which is what safeRefundResponse does.
+      COALESCE((
+        SELECT jsonb_object_agg(e.k, e.v)
+          FROM jsonb_each(r.provider_response) AS e(k, v)
+         WHERE e.k IN ('acceptedByPaystack', 'refundId', 'orphaned', 'error')
+            OR (e.k IN ('status', 'message', 'event')
+                AND jsonb_typeof(r.provider_response -> 'data') = 'object')
+      ), '{}'::jsonb)
+      ||
+      CASE WHEN jsonb_typeof(r.provider_response -> 'data') = 'object' THEN
+        -- the usual shape: {status, message, data: {...}} or {event, data: {...}}
+        jsonb_build_object('data',
+          COALESCE((
+            SELECT jsonb_object_agg(d.k, d.v)
+              FROM jsonb_each(r.provider_response -> 'data') AS d(k, v)
+             WHERE d.k IN ('id', 'status', 'amount', 'currency', 'domain',
+                           'deducted_amount', 'fully_deducted', 'refunded_at',
+                           'expected_at', 'createdAt', 'transaction_reference',
+                           'bank_reference', 'refund_type', 'refund_channel',
+                           'retriable')
+          ), '{}'::jsonb)
+          || CASE WHEN (r.provider_response -> 'data') ? 'transaction' THEN
+               jsonb_build_object('transaction',
+                 CASE WHEN jsonb_typeof(r.provider_response -> 'data' -> 'transaction') = 'object'
+                      THEN COALESCE(r.provider_response -> 'data' -> 'transaction' -> 'id', 'null'::jsonb)
+                      ELSE r.provider_response -> 'data' -> 'transaction' END)
+             ELSE '{}'::jsonb END
+        )
+      ELSE
+        -- a bare data object, with no envelope around it
+        COALESCE((
+          SELECT jsonb_object_agg(d.k, d.v)
+            FROM jsonb_each(r.provider_response) AS d(k, v)
+           WHERE d.k IN ('id', 'status', 'amount', 'currency', 'domain',
+                         'deducted_amount', 'fully_deducted', 'refunded_at',
+                         'expected_at', 'createdAt', 'transaction_reference',
+                         'bank_reference', 'refund_type', 'refund_channel',
+                         'retriable')
+        ), '{}'::jsonb)
+        || CASE WHEN r.provider_response ? 'transaction' THEN
+             jsonb_build_object('transaction',
+               CASE WHEN jsonb_typeof(r.provider_response -> 'transaction') = 'object'
+                    THEN COALESCE(r.provider_response -> 'transaction' -> 'id', 'null'::jsonb)
+                    ELSE r.provider_response -> 'transaction' END)
+           ELSE '{}'::jsonb END
+      END
+    ) AS after_value
+  FROM payment_refunds r
+  WHERE r.provider_response IS NOT NULL
+    AND jsonb_typeof(r.provider_response) = 'object'
+)
+UPDATE payment_refunds r
+   SET provider_response = c.after_value
+  FROM cleaned c
+ WHERE r.id = c.id
+   AND r.provider_response IS DISTINCT FROM c.after_value;
+```
+
+**What was proven, and what was not.** The CTE in step 2 is taken verbatim from
+step 1's, so the two cannot drift. Both were run against the **local** Docker
+database (`flash_test`) on ten synthetic rows covering every shape listed above,
+inside a transaction that was **rolled back**. For each row the result was
+compared against what `safeRefundResponse` returns for the same input in
+JavaScript: **all ten matched** (`jsonb` normalises key order; the comparison was
+order-insensitive), after removing Flash's markers, which the SQL keeps and the
+JavaScript never sees. 5 rows changed, every result matched its own dry run, no
+marker row and no NULL row was touched, no sensitive string survived, and **a
+second run changed 0 rows** -- it is idempotent and safe to re-run.
+
+It has **never been run against production**, and no Claude Code session has read
+the one production row's contents -- the founder counted it read-only. The same
+rule as a migration applies: the founder runs it, after the backup.
