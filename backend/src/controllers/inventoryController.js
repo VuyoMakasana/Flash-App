@@ -3,6 +3,14 @@ const AdminAction = require("../models/AdminAction");
 const { clearCache } = require("../middleware/cache");
 const { validateProductPrice, validateProductCostPrice } = require("../utils/helpers");
 const { toPublicProduct } = require("../utils/productCatalog");
+const { UUID_RE } = require("../middleware/validation");
+
+// THIS LITERAL IS A WIRE-COMPATIBILITY PROMISE, NOT A FACT ABOUT THE DATA.
+// The installed TestFlight build (1.1.0) reads this top-level `storeId` and
+// sends it back when it places an order, so it cannot change or disappear
+// while that build is in anyone's hands -- which is why Stage 0 PR 12 adds the
+// real per-product `store` object ALONGSIDE it rather than in its place.
+// FI-396 retires the literal once every installed build reads the new field.
 const FLASH_STORE_ID = "flash_closet";
 
 // D4 (coming-soon products, founder 2026-12-17): at most 100 products per
@@ -32,12 +40,25 @@ class InventoryController {
   static async getProducts(req, res) {
     const { category } = req.query;
     const { page, limit } = listPaging(req.query);
+    // Stage 0 PR 12: the shop page asks for one shop's products.
+    //
+    // A malformed id is a 400, not an ignored filter. Ignoring it would answer
+    // a shop page with the WHOLE catalog, presenting other shops' products as
+    // if they were this shop's -- a wrong answer is worse than a refusal here.
+    // It is also a bound parameter against a uuid column, so an unchecked
+    // value would otherwise surface as a 500 from Postgres (22P02).
+    const storeId = req.query.storeId;
+    if (storeId !== undefined && !UUID_RE.test(String(storeId))) {
+      return res.status(400).json({ error: "Invalid storeId format" });
+    }
     try {
       const products = await Inventory.getProducts(category, page, limit, {
         comingSoon: comingSoonMode(req.query),
         // Stage 0 PR 8: set only for a customer with an open test window
         // (middleware/storeTestWindow.js), and null for everyone else.
         viewerId: req.testWindowUserId || null,
+        // Narrows only -- never widens. See Inventory.getProducts.
+        storeId: storeId || null,
       });
       // Cap drop: photos in order, and per size "in stock" plus a count only
       // when 3 or fewer are left. Exact stock counts are never returned.

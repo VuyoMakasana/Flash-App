@@ -9,24 +9,81 @@ jest.mock('../services/api', () => ({
 }));
 
 import api from '../services/api';
-import { fetchProducts } from '../services/products';
+import { fetchProducts, fetchStoreProducts, normaliseStore } from '../services/products';
 
 beforeEach(() => jest.clearAllMocks());
 
 test('maps backend rows to the shape the screens use', async () => {
   api.products.getAll.mockResolvedValueOnce({
     products: [
-      { id: 'uuid-1', product_name: 'Tee', category: 'Men', price: '199.00', sizes: '["S","M"]', image_url: 'https://x/y.jpg', brand: 'Flash', description: 'Cotton', store_id: null },
+      { id: 'uuid-1', product_name: 'Tee', category: 'Men', price: '199.00', sizes: '["S","M"]', image_url: 'https://x/y.jpg', brand: 'Flash', description: 'Cotton', store: { id: 'shop-1', name: 'Flash Closet', logo_url: 'https://x/l.png' } },
       { id: 'uuid-2', product_name: 'Cap', price: '99.5', sizes: ['One'] },
     ],
   });
 
   const list = await fetchProducts();
 
+  // Stage 0 PR 12: `storeId` (which the backend never sent, so it was always
+  // null) is replaced by `store`. The second row has none, which is what a
+  // product from an older backend or a stale cache looks like.
   expect(list).toEqual([
-    { id: 'uuid-1', name: 'Tee', category: 'Men', price: 199, sizes: ['S', 'M'], image: 'https://x/y.jpg', images: ['https://x/y.jpg'], stock: null, comingSoon: false, soldOut: false, badge: 'Flash', description: 'Cotton', storeId: null },
-    expect.objectContaining({ id: 'uuid-2', name: 'Cap', category: 'All', price: 99.5, sizes: ['One'], badge: null, description: '', storeId: null }),
+    { id: 'uuid-1', name: 'Tee', category: 'Men', price: 199, sizes: ['S', 'M'], image: 'https://x/y.jpg', images: ['https://x/y.jpg'], stock: null, comingSoon: false, soldOut: false, badge: 'Flash', description: 'Cotton', store: { id: 'shop-1', name: 'Flash Closet', logo: 'https://x/l.png' } },
+    expect.objectContaining({ id: 'uuid-2', name: 'Cap', category: 'All', price: 99.5, sizes: ['One'], badge: null, description: '', store: null }),
   ]);
+});
+
+// ── the shop (Stage 0 PR 12) ──────────────────────────────────────────────
+
+describe('normaliseStore', () => {
+  test('keeps id, name and logo, and drops everything else', () => {
+    expect(normaliseStore({ id: 's1', name: 'Shop', logo_url: 'https://x/l.png', address: '12 Home St' }))
+      .toEqual({ id: 's1', name: 'Shop', logo: 'https://x/l.png' });
+  });
+
+  test('a name with spaces around it is trimmed', () => {
+    expect(normaliseStore({ id: 's1', name: '  Shop  ' }).name).toBe('Shop');
+  });
+
+  test.each([
+    ['nothing at all', undefined],
+    ['null', null],
+    ['not an object', 'Shop'],
+    ['no id', { name: 'Shop' }],
+    ['an empty id', { id: '', name: 'Shop' }],
+    ['no name', { id: 's1' }],
+    ['a blank name', { id: 's1', name: '   ' }],
+  ])('%s becomes null, so a screen has one thing to check', (_label, value) => {
+    expect(normaliseStore(value)).toBeNull();
+  });
+
+  test('a missing logo is null rather than undefined', () => {
+    expect(normaliseStore({ id: 's1', name: 'Shop' }).logo).toBeNull();
+  });
+});
+
+describe('fetchStoreProducts', () => {
+  test('asks the catalog endpoint for one shop, with the same query as Home', async () => {
+    api.products.getAll.mockResolvedValueOnce({ products: [] });
+    await fetchStoreProducts('shop-1');
+    // The same endpoint and the same visibility rule as Home, plus the shop.
+    expect(api.products.getAll).toHaveBeenCalledWith('?include_coming_soon=1&limit=100&storeId=shop-1');
+  });
+
+  test('the shop id is URL-encoded, never pasted into the query raw', async () => {
+    api.products.getAll.mockResolvedValueOnce({ products: [] });
+    await fetchStoreProducts('a b&c=d');
+    expect(api.products.getAll).toHaveBeenCalledWith('?include_coming_soon=1&limit=100&storeId=a%20b%26c%3Dd');
+  });
+
+  test('a shop with nothing on sale is an empty list, not an error', async () => {
+    api.products.getAll.mockResolvedValueOnce({ products: [] });
+    await expect(fetchStoreProducts('shop-1')).resolves.toEqual([]);
+  });
+
+  test('an unexpected answer rejects, the same way the catalog does', async () => {
+    api.products.getAll.mockResolvedValueOnce({ nope: true });
+    await expect(fetchStoreProducts('shop-1')).rejects.toThrow('Unexpected product list');
+  });
 });
 
 test('an empty store is an empty list, not demo products', async () => {

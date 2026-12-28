@@ -331,6 +331,18 @@ const products = {
   getById: (id)          => request(`/inventory/${id}`),
 };
 
+// Stage 0 PR 12: the shop page. GET /api/stores/:id is public, unauthenticated
+// and already live (backend/src/routes/storefrontRoutes.js) -- it answers the
+// shop's name, description, logo, banner and address, and 404s for a shop a
+// customer may not see, under the SAME visibility rule as the catalog. No
+// backend endpoint had to be added for this.
+//
+// (The header above says a /stores endpoint "has never existed". That was
+// true when it was written; storefrontRoutes.js has since been built.)
+const stores = {
+  getById: (id) => request(`/stores/${id}`),
+};
+
 // ── Orders ────────────────────────────────────────────────────────────────
 const orders = {
   create:      (body)         => request('/orders', { method: 'POST', body: JSON.stringify(body) }),
@@ -477,6 +489,7 @@ export { BASE_URL, API_ADDRESS_PROBLEM, getToken, saveTokens, clearTokens };
 export default {
   auth,
   products,
+  stores,
   orders,
   payments,
   drivers,

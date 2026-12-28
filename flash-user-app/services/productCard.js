@@ -39,3 +39,17 @@ export function cardPhotos(product) {
   if (list.length) return list;
   return product?.image ? [product.image] : [];
 }
+
+// THE CARD'S PILL. The shop's name when the product carries a shop, and the
+// brand when it does not -- so a card looks exactly as it does today against a
+// backend that has not shipped the `store` object yet, and against products
+// cached before the OTA.
+//
+// `storeId` is set only for a shop, and it is what makes the pill tappable:
+// a brand has nowhere to go.
+export function cardPill(product) {
+  const store = product?.store;
+  if (store && store.id && store.name) return { label: store.name, storeId: store.id };
+  if (product?.badge) return { label: product.badge, storeId: null };
+  return null;
+}

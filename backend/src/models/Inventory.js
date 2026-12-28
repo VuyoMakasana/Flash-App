@@ -14,9 +14,32 @@ const { customerStoreFilterSql } = require("../services/partnerStores");
 // coming_soon (v49) is read through comingSoonSql, which works whether or not
 // the column exists (false without it).
 const IS_COMING_SOON = comingSoonSql("flash_inventory");
+
+// Stage 0 PR 12 -- WHICH SHOP SELLS THIS. A correlated subquery, deliberately,
+// rather than a LEFT JOIN: `stores` and `flash_inventory` share five column
+// names (id, description, is_active, created_at, updated_at), so joining would
+// make every unqualified name in PUBLIC_COLUMNS ambiguous and force a rewrite
+// of the whole list. This way the existing list is untouched and one object
+// comes back per row.
+//
+// Only the three fields a customer needs to recognise a shop. `address` and
+// `banner_url` are deliberately left out: the card shows a name, and a small
+// shop's address may be someone's home -- the shop page reads those from
+// GET /api/stores/:id, which already applies the same visibility filter.
+//
+// NULL when the product has no store row, which the app treats as "no shop
+// to show" rather than an error. In practice STORE_IS_LIVE below already
+// requires one, so a visible product always has a store; this stays truthful
+// if that ever changes.
+const PRODUCT_STORE = `(
+    SELECT jsonb_build_object('id', ps.id, 'name', ps.name, 'logo_url', ps.logo_url)
+      FROM stores ps WHERE ps.id = flash_inventory.store_id
+  ) AS store`;
+
 const PUBLIC_COLUMNS = `id, product_name, category, brand, price, sizes,
   stock_by_size, image_url, description, is_active, created_at, updated_at,
-  ${IS_COMING_SOON} AS coming_soon`;
+  ${IS_COMING_SOON} AS coming_soon,
+  ${PRODUCT_STORE}`;
 
 async function publicColumns() {
   return (await hasProductPhotosColumn()) ? `${PUBLIC_COLUMNS}, image_urls` : PUBLIC_COLUMNS;
@@ -61,7 +84,12 @@ const storeIsLiveSql = (partnerFilter) => `EXISTS (
 const COMING_SOON_MODES = ["exclude", "include", "only"];
 
 class Inventory extends BaseModel {
-  static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude", viewerId = null } = {}) {
+  // `storeId` (Stage 0 PR 12) narrows the list to one shop, for the shop page.
+  // It NARROWS ONLY: it is ANDed on top of STORE_IS_LIVE, so asking for a
+  // suspended, unapproved, partner-while-the-switch-is-off or gate-failing
+  // shop by id returns an empty list, exactly as that shop's products are
+  // absent from the unfiltered list. It can never widen what is visible.
+  static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude", viewerId = null, storeId = null } = {}) {
     const mode = COMING_SOON_MODES.includes(comingSoon) ? comingSoon : "exclude";
     const offset = (page - 1) * limit;
     const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s", { viewerId }));
@@ -74,7 +102,12 @@ class Inventory extends BaseModel {
       SELECT 1 FROM store_boosts sb
       WHERE sb.product_id = flash_inventory.id AND sb.status = 'active' AND sb.expires_at > NOW()
     ) DESC`;
-    const params = category ? [limit, offset, category] : [limit, offset];
+    // Params are built in step with the clauses so the placeholder numbers
+    // cannot drift: $1 and $2 stay limit/offset, and each optional filter
+    // takes the next number as it is added.
+    const params = [limit, offset];
+    const categoryFilter = category ? ` AND category=$${params.push(category)}` : "";
+    const storeFilter = storeId ? ` AND flash_inventory.store_id=$${params.push(storeId)}` : "";
     const comingSoonFilter = {
       exclude: ` AND NOT ${IS_COMING_SOON}`,
       include: "",
@@ -82,9 +115,11 @@ class Inventory extends BaseModel {
     }[mode];
     // Available first, then coming soon (only matters for "include").
     const comingSoonLast = mode === "include" ? `${IS_COMING_SOON} ASC, ` : "";
-    const result = await publicQuery(this, (columns) => (category
-      ? `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter} AND category=$3 ORDER BY ${comingSoonLast}${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`
-      : `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter} ORDER BY ${comingSoonLast}${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`), params);
+    const result = await publicQuery(
+      this,
+      (columns) => `SELECT ${columns} FROM flash_inventory WHERE is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter}${categoryFilter}${storeFilter} ORDER BY ${comingSoonLast}${boostedFirst}, created_at DESC LIMIT $1 OFFSET $2`,
+      params,
+    );
     return result.rows;
   }
 

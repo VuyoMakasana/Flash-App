@@ -44,7 +44,7 @@ describe('Home', () => {
 
   const product = (id, extra = {}) => ({
     id, name: `Item ${id}`, category: 'Men', price: 100, sizes: ['M'], image: `https://x/${id}.jpg`,
-    images: [`https://x/${id}.jpg`], badge: null, storeId: null, comingSoon: false, soldOut: false, ...extra,
+    images: [`https://x/${id}.jpg`], badge: null, store: null, comingSoon: false, soldOut: false, ...extra,
   });
   const flash = (products) => ({
     products, productsStatus: 'loaded', reloadProducts: jest.fn().mockResolvedValue(true), cart: [], user: { name: 'Thandi M' },

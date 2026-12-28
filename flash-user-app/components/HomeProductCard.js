@@ -2,10 +2,16 @@
  * The product card on Home (`launch/home-card`, founder's card spec).
  *
  * Single column, full width, rounded white card. A large 4:3 white photo
- * area shows each photo WHOLE ("contain", never cropped), with the brand pill
+ * area shows each photo WHOLE ("contain", never cropped), with the shop pill
  * and the "Sold out" label (#117) on top and page dots when there is more
  * than one photo. Below: name, "CATEGORY • SIZE", price, and a round black
  * bag button.
+ *
+ * THE PILL IS THE SHOP (Stage 0 PR 12, founder's decision 2026-12-28), and
+ * tapping it opens that shop's page. When the product carries no shop -- an
+ * older backend, or products cached before this update -- it falls back to
+ * the brand and is not tappable, which is exactly how the card behaves today.
+ * See services/productCard.js's cardPill.
  *
  * The card only OPENS the product screen: tapping the card, a photo or the
  * bag button all call `onOpen(product)`. Nothing here adds to the bag; the
@@ -20,13 +26,14 @@ import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, Image, FlatList, Pressable, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import useAutoCarousel from '../hooks/useAutoCarousel';
-import { cardDetailLine, cardPhotos, cardPrice } from '../services/productCard';
+import { cardDetailLine, cardPhotos, cardPill, cardPrice } from '../services/productCard';
 
 export const CARD_RADIUS = 20;
 export const PHOTO_ASPECT = 3 / 4; // height / width (4:3)
 
-function HomeProductCard({ product, width, active, onOpen }) {
+function HomeProductCard({ product, width, active, onOpen, onOpenStore }) {
   const photos = cardPhotos(product);
+  const pill = cardPill(product);
   const photoHeight = Math.round(width * PHOTO_ASPECT);
   const { index, onInteractionStart, onInteractionEnd, onSwipedTo } = useAutoCarousel({ images: photos, active });
 
@@ -36,6 +43,13 @@ function HomeProductCard({ product, width, active, onOpen }) {
   const shownIndex = useRef(0);
 
   const open = useCallback(() => onOpen(product), [onOpen, product]);
+
+  // Only a shop pill goes anywhere, and only when Home passed a handler --
+  // so a screen that reuses this card without one simply gets a plain pill.
+  const openStore = useCallback(() => {
+    if (pill?.storeId && onOpenStore) onOpenStore(pill.storeId, pill.label);
+  }, [pill, onOpenStore]);
+  const pillTappable = Boolean(pill?.storeId && onOpenStore);
 
   // Remember every photo shown, so going back never reloads from scratch.
   useEffect(() => {
@@ -116,10 +130,19 @@ function HomeProductCard({ product, width, active, onOpen }) {
           </View>
         )}
 
-        {product.badge ? (
-          <View style={styles.badgeTag}>
-            <Text style={styles.badgeTagText}>{product.badge}</Text>
-          </View>
+        {pill ? (
+          <Pressable
+            style={styles.badgeTag}
+            onPress={pillTappable ? openStore : undefined}
+            disabled={!pillTappable}
+            // A plain brand pill must not read as a button to a screen reader.
+            accessibilityRole={pillTappable ? 'button' : undefined}
+            accessibilityLabel={pillTappable ? `Visit ${pill.label}` : pill.label}
+            hitSlop={8}
+            testID={pillTappable ? `home-card-shop-${product.id}` : `home-card-brand-${product.id}`}
+          >
+            <Text style={styles.badgeTagText} numberOfLines={1}>{pill.label}</Text>
+          </Pressable>
         ) : null}
         {/* Coming soon: visible, not buyable yet. It takes the sold-out slot
             (a coming-soon product is never sold out). */}

@@ -357,7 +357,10 @@ describe('public catalog (GET /api/inventory)', () => {
     const [, , , opts] = await list(query);
     // Stage 0 PR 8: an ordinary request carries no viewer, which is also
     // what keeps the shared catalog cache entry shared.
-    expect(opts).toEqual({ comingSoon: mode, viewerId: null });
+    // Stage 0 PR 12: and no storeId, so the unfiltered catalog stays the
+    // unfiltered catalog. This is an exact-equality assertion on purpose --
+    // it is what catches a new option reaching the model unnoticed.
+    expect(opts).toEqual({ comingSoon: mode, viewerId: null, storeId: null });
   });
 
   test('GET /:id includes coming soon only when asked', async () => {
