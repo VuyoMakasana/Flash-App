@@ -34,7 +34,7 @@ const pool = require('../config/database');
 const paystackService = require('./paystackService');
 const RefundService = require('./refundService');
 const StoreSubaccount = require('../models/StoreSubaccount');
-const { splitForOrder, splitMetadata, checkAppliedSplit } = require('./storeSplitService');
+const { splitForOrder, splitMetadata, checkAppliedSplit, SplitRefusedError } = require('./storeSplitService');
 const alertService = require('./alertService');
 
 const STRAY_REASONS = {
@@ -78,9 +78,31 @@ function classify(order, charge) {
  *
  * Returns the payments.metadata OBJECT (or null -- callers stringify, so that
  * "no split" stays a SQL NULL and never the JSON literal null), the commission
- * to freeze onto the order, and whether anything mismatched. It NEVER throws: the money is
- * already taken by the time this runs, so every problem here is something to
- * record and alert, not something to fail a payment over.
+ * to freeze onto the order, and whether anything mismatched. It NEVER throws for
+ * anything recoverable: the money is already taken by the time this runs, so
+ * every problem here is something to record and alert, not something to fail a
+ * payment over.
+ *
+ * AND "NEVER THROWS" IS NOT ENOUGH ON ITS OWN (founder review of PR 7, round 3,
+ * 2026-12-28). `splitForOrder` runs real queries on the CHARGE TRANSACTION's
+ * client -- `storeOwnership` and `resolveCommissionRate` both take the runner
+ * it is given. A statement timeout or a connection blip on either one aborts
+ * the whole transaction in Postgres, and catching the JavaScript error does
+ * nothing about that: the COMMIT that follows would silently ROLLBACK the paid
+ * UPDATE and the payments INSERT, while applyOrderCharge still answered
+ * `outcome: 'paid'`. Money taken, order unpaid. (The reconciliation job might
+ * heal it later. That is not a reason to let it happen.)
+ *
+ * So the recompute runs inside a SAVEPOINT. A SplitRefusedError is a verdict,
+ * not a database failure, and is recorded as `cannot_recompute:<code>` exactly
+ * as before; anything else rolls back to the savepoint and is recorded as
+ * `cannot_recompute:db_error`, leaving the transaction committable. Either way
+ * THE PAYMENT IS ALWAYS COMMITTED and the mismatch alert follows after it.
+ *
+ * The one thing that still propagates is a failure of the savepoint machinery
+ * itself, which means the connection or transaction is already beyond saving --
+ * and then the payment genuinely cannot be recorded, so the caller must roll
+ * back and must NOT report success. The webhook retries.
  *
  * Flash-owned stores (Flash Closet) return nothing at all -- no metadata, no
  * commission stamp, no check -- so their orders keep exactly the behaviour they
@@ -96,21 +118,38 @@ async function describeSplit(client, order, charge) {
   if (!order.store_id) return none;
 
   let split;
+  const SP = 'split_recompute';
+  await client.query(`SAVEPOINT ${SP}`);
   try {
     split = await splitForOrder(client, order);
+    await client.query(`RELEASE SAVEPOINT ${SP}`);
   } catch (err) {
-    // The charge succeeded, so a split WAS formed when it was sent -- if one
-    // can no longer be formed, something changed in between (the subaccount
-    // was deactivated, the rate was withdrawn). Record it and alert; never
-    // throw, and never stamp a commission that cannot be derived.
+    // Rolls the transaction back to just before the recompute, so a database
+    // failure inside it cannot take the payment down with it. If THIS throws,
+    // the transaction is unrecoverable and the error propagates on purpose --
+    // see the note above.
+    await client.query(`ROLLBACK TO SAVEPOINT ${SP}`);
+    await client.query(`RELEASE SAVEPOINT ${SP}`);
+
+    // A refusal is a verdict about this order: the charge succeeded, so a
+    // split WAS formed when it was sent, and if one can no longer be formed
+    // then something changed in between (the subaccount was deactivated, the
+    // rate was withdrawn). Anything else is the database failing, which says
+    // nothing about the split and must not be reported as if it did.
+    const why = err instanceof SplitRefusedError
+      ? (err.code || err.name)
+      : 'db_error';
+    if (why === 'db_error') {
+      console.error(`[Split] could not recompute order ${order.id}: ${err.message}`);
+    }
     return {
       ...none,
       mismatch: true,
-      reasons: [`cannot_recompute:${err.code || err.name}`],
+      reasons: [`cannot_recompute:${why}`],
       observed: { subaccount_code: charge.subaccountCode || null },
       metadata: {
         split_mismatch: true,
-        mismatch_reasons: [`cannot_recompute:${err.code || err.name}`],
+        mismatch_reasons: [`cannot_recompute:${why}`],
         observed: { subaccount_code: charge.subaccountCode || null },
       },
     };

@@ -249,6 +249,20 @@ alert **after** the commit. The same savepoint protects all four refund paths:
 the automatic one, a pre-pickup cancellation, an **admin** refund (FI-386) and
 a **stray** charge's refund (FI-387).
 
+**AND THE SAME RULE FOR THE SPLIT RECOMPUTE** (founder review, round 3 --
+FI-389). `describeSplit` calls `splitForOrder` on the **charge transaction's
+own client**, so the same reasoning applies there: it too runs in a `SAVEPOINT`,
+and a database failure is recorded as `cannot_recompute:db_error` so that **the
+payment always commits**. A probe against the real database established that
+the two shapes differ -- a swallowed abort followed immediately by `COMMIT`
+returns the tag `ROLLBACK` and throws nothing (FI-384, a silent loss), whereas
+one followed by another query throws `25P02` (FI-389, a loud failure and a
+retry). Both are wrong; only the first loses money. **The standing rule for
+this codebase: optional work on a transaction's client belongs in a savepoint,
+because a `catch` hides the JavaScript error and never Postgres's aborted
+state.** One instance of the pattern remains open in pre-existing code outside
+Stage 0, recorded as **FI-390**.
+
 **Flash enforces its own refund ceiling, because Paystack enforces none.** §7.2 measured a second
 partial refund accepted on the same transaction, and R150.00 accepted against a R190.00 charge where
 Flash's entire share was R92.51. So before any refund is recorded, the payment row is locked with
@@ -402,7 +416,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | 4 | **Built.** Partner stores card-only, both paths; `partner_stores` filtering of the catalog, storefront, checkout **and the Feed** (the founder's review found the fourth). Closes FI-312 and FI-372 | 0.2 / FI-312 | backend deploy |
 | 5 | **Built.** The shop: the location pin (the browser's own position, no map library — FI-373), logo, cover photo, description and address, Owner-only, with a live preview. Flash's own shop's pin is locked server-side. Closes FI-321 | 0.4 / FI-321 | backend + portal |
 | 6 | **Built.** Subaccount registration + "Get paid", Owner-only and behind `partner_stores` as a **route guard** (the one exception in `KILL_SWITCHES.md`); retires the recipient page (§6); fixes `getBankList` and gates the two driver bank routes on `driver_payouts`. Records FI-375…FI-380 | 0.5a | backend + portal |
-| 7 | **Built, then hardened by the founder's review** (FI-384..FI-388). The split at payment time (`transaction_charge` + `bearer: 'account'` on every card path), the commission frozen at payment, the after-payment check, Flash's own refund ceiling, and the recovery record. Closes FI-378 and FI-379; records FI-381, FI-382, FI-383 | 0.5b / FI-093 | backend deploy. **Still gated on FI-326** before the switch goes on |
+| 7 | **Built, then hardened by the founder's review** (FI-384..FI-389). The split at payment time (`transaction_charge` + `bearer: 'account'` on every card path), the commission frozen at payment, the after-payment check, Flash's own refund ceiling, and the recovery record. Closes FI-378 and FI-379; records FI-381, FI-382, FI-383 | 0.5b / FI-093 | backend deploy. **Still gated on FI-326** before the switch goes on |
 | 8 | Agreement acceptance + the five approval gates | 0.5c | backend + portal |
 | 9 | The admin review screen; reasons saved and emailed; FI-316 | 0.8 / FI-315 | backend deploy |
 | 10 | Portal sign-up alert + digest count; category dropdown; sign-up wording | 0.8 / FI-354, FI-320 | backend + portal |

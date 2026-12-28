@@ -112,9 +112,56 @@ split now records nothing owed. Inventing a debt for a store that was never paid
 is the one error that harms the store, and that direction is the one worth
 being careful about.
 
+### Third round — the sweep looked for `.catch()` only (2026-12-28)
+
+The founder found a sixth instance of the same bug class in the `try/catch`
+form, which round 2's sweep had not looked for.
+
+**FI-389.** `describeSplit` wrapped `splitForOrder(client, order)` in a
+`try/catch`, and that call runs real queries on the **charge transaction's own
+client** -- `storeOwnership` and `resolveCommissionRate` both use the runner
+they are given. A statement timeout or a connection blip aborts the whole
+transaction, and catching the JavaScript error does nothing about that. The
+recompute now runs inside a `SAVEPOINT`: a refusal is still recorded as
+`cannot_recompute:<code>`, any other error becomes `cannot_recompute:db_error`,
+and **the payment always commits**, with the alert after it.
+
+**What was actually wrong, measured rather than reasoned about.** A probe
+against the real database settled the mechanism, because the two shapes behave
+differently and only one of them loses money:
+
+| Shape | What Postgres does |
+|---|---|
+| A swallowed abort with **COMMIT as the very next statement** (FI-384) | `COMMIT` returns the command tag **`ROLLBACK`** and **throws nothing**. The rows are gone and the code carries on. This is why FI-384 lost the refund row. |
+| A swallowed abort with **another query before the COMMIT** (FI-389) | that query throws **`25P02` "current transaction is aborted"**. |
+| Either shape inside a **`SAVEPOINT`** | `ROLLBACK TO SAVEPOINT` restores the transaction and the `COMMIT` really commits. |
+
+So FI-389 did **not** silently lose a payment the way FI-384 did: the paid
+`UPDATE` threw, `applyOrderCharge` threw, and the money was taken with the
+charge left to a webhook retry or the reconciliation job. Real and worth
+fixing -- a successful charge should not depend on a retry -- but a retry
+rather than a silent loss, and the earlier claim that it would commit silently
+does not hold. The savepoint makes the payment commit on the first attempt.
+
+**The sweep, redone for `try/catch`.** Every catch in `src/` that neither rolls
+back nor rethrows was checked, in every file that opens a transaction: 166 of
+them, of which 8 had a query on a client somewhere in the try block. Six turned
+out to be **outer handler catches** -- the transaction inside them has its own
+`try/catch/finally` with a `ROLLBACK`, so by the time the outer catch runs the
+transaction is already closed. That leaves two:
+
+- **FI-389**, PR 7's own, fixed here.
+- **FI-390**, pre-existing and **left open**: `orderStateMachineService` wraps
+  `computeStoreCommission(client, …)` the same way, with a comment saying
+  *"Never block a completion on this"* -- which is exactly what it fails to do
+  when the failure is a database failure, because the `UPDATE orders` after it
+  throws `25P02`. Not a silent loss (the caller rolls back), but the intent is
+  defeated. It is the order state machine, not PR 7's code, so it is recorded
+  rather than fixed on the spot. Same one-line fix: a savepoint.
+
 ### Still open
 
-PR 7 does **not** switch anything on. `partner_stores` stays off, and turning it on is still gated on **FI-326** — the store agreement's recovery clause — because a store cannot be asked to repay a refund it never agreed to repay.
+PR 7 does **not** switch anything on. `partner_stores` stays off, and **turning it on** is still gated on **FI-326** — the store agreement's recovery clause — because a store cannot be asked to repay a refund it never agreed to repay. **Merging is not gated on it** (founder, 2026-12-28): with the switch off, no partner-store order can exist, so none of this code can run on production.
 
 ---
 
