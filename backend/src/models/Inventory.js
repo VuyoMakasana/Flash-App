@@ -61,10 +61,10 @@ const storeIsLiveSql = (partnerFilter) => `EXISTS (
 const COMING_SOON_MODES = ["exclude", "include", "only"];
 
 class Inventory extends BaseModel {
-  static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude" } = {}) {
+  static async getProducts(category, page = 1, limit = 20, { comingSoon = "exclude", viewerId = null } = {}) {
     const mode = COMING_SOON_MODES.includes(comingSoon) ? comingSoon : "exclude";
     const offset = (page - 1) * limit;
-    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s"));
+    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s", { viewerId }));
     // Final admin-panel completion pass, §4 — a real, active boost
     // (Boost.activateBoost, product_id-targeted) now actually ranks its
     // product first, instead of store_boosts existing with no observable
@@ -90,9 +90,9 @@ class Inventory extends BaseModel {
 
   // A coming-soon product is "not found" unless the caller asks for it, for
   // the same reason as the list above.
-  static async getProduct(productId, { includeComingSoon = false } = {}) {
+  static async getProduct(productId, { includeComingSoon = false, viewerId = null } = {}) {
     const comingSoonFilter = includeComingSoon ? "" : ` AND NOT ${IS_COMING_SOON}`;
-    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s"));
+    const STORE_IS_LIVE = storeIsLiveSql(await customerStoreFilterSql("s", { viewerId }));
     const result = await publicQuery(
       this,
       (columns) => `SELECT ${columns} FROM flash_inventory WHERE id=$1 AND is_active=true AND ${STORE_IS_LIVE}${comingSoonFilter}`,

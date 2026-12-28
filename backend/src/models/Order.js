@@ -194,7 +194,13 @@ class Order extends BaseModel {
     // one call in 15 s that does reach the database would need a second pool
     // connection, and asking for one while this transaction holds one can
     // exhaust the pool under load. See services/partnerStores.js.
-    const partnerFilter = await customerStoreFilterSql('s');
+    //
+    // Stage 0 PR 8: the customer placing the order is the viewer. That matters
+    // for exactly one case -- a store at gates 1-4 with an open test window
+    // naming this customer, which is the only way Flash's own test order can
+    // be placed at all (services/storeTestWindow.js). For every other customer
+    // it changes nothing: the window clause matches on the (store, user) pair.
+    const partnerFilter = await customerStoreFilterSql('s', { viewerId: userId });
 
     return await this.transaction(async (client) => {
 

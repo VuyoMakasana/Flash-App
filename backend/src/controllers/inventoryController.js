@@ -33,7 +33,12 @@ class InventoryController {
     const { category } = req.query;
     const { page, limit } = listPaging(req.query);
     try {
-      const products = await Inventory.getProducts(category, page, limit, { comingSoon: comingSoonMode(req.query) });
+      const products = await Inventory.getProducts(category, page, limit, {
+        comingSoon: comingSoonMode(req.query),
+        // Stage 0 PR 8: set only for a customer with an open test window
+        // (middleware/storeTestWindow.js), and null for everyone else.
+        viewerId: req.testWindowUserId || null,
+      });
       // Cap drop: photos in order, and per size "in stock" plus a count only
       // when 3 or fewer are left. Exact stock counts are never returned.
       res.json({ products: products.map(toPublicProduct), storeId: FLASH_STORE_ID });
@@ -46,7 +51,10 @@ class InventoryController {
   static async getProduct(req, res) {
     const { productId } = req.params;
     try {
-      const product = await Inventory.getProduct(productId, { includeComingSoon: asksForComingSoon(req.query || {}) });
+      const product = await Inventory.getProduct(productId, {
+        includeComingSoon: asksForComingSoon(req.query || {}),
+        viewerId: req.testWindowUserId || null,
+      });
       if (!product) {
         return res.status(404).json({ error: "Product not found" });
       }

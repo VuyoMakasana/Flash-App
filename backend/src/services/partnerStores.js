@@ -9,6 +9,23 @@
 //      rule this follows). The switch FAILS CLOSED, so no row, a cold start
 //      or a failed check all mean "off" -- and "off" is today's behaviour.
 //
+//      STAGE 0 PR 8 ADDS THE FIVE GATES HERE, and nowhere else. When the
+//      switch is ON, a partner store must ALSO have a pin, an active
+//      subaccount, an accepted agreement of a version that still counts,
+//      three things for sale, and Flash's own test-order mark
+//      (services/storeGates.js). This is the single enforcement point for
+//      "visible and orderable": the catalog, the storefront, checkout and
+//      the Feed all call this function already, so none of them can be
+//      forgotten and none of them had to change to gain the gates.
+//
+//      A STORE THAT LOSES A GATE THEREFORE HIDES ITSELF (founder decision,
+//      2026-12-28, option (a)) -- the same mechanism, in the same clause, as
+//      a suspended store. Orders ALREADY PLACED are untouched: this filter is
+//      only ever consulted when a customer is READING a catalog or when
+//      Order.create is validating a new basket. Nothing in assignment,
+//      tracking, completion or refunds consults store visibility at all.
+//      jobs/storeGateWatchJob.js exists so that hiding is never silent.
+//
 //   2. "Must this order be paid by card?"  -> orderIsCardOnly()
 //      A partner store's goods are card-only, ALWAYS, whatever the switch
 //      says (docs/audits/STORES_STAGE0_DESIGN_RECORD_DEC_2026.md §5.1).
@@ -38,6 +55,7 @@
 // facts to be true. Recorded in the design record §3 and KILL_SWITCHES.md.
 
 const { featureSwitches } = require('./featureSwitches');
+const storeGates = require('./storeGates');
 const { featureIsOn } = require('../middleware/requireFeature');
 
 const PARTNER_STORES = 'partner_stores';
@@ -72,16 +90,38 @@ async function partnerStoresLive(switches = featureSwitches) {
 }
 
 // The fragment to AND into a customer-facing "which stores may be seen"
-// condition: '' when partner stores are live, otherwise " AND <is Flash's own>".
+// condition.
 //
-// ALWAYS resolve this BEFORE opening a transaction and pass it in. The switch
-// read is cached for 15 s (services/featureSwitches.js: ensureFresh), so it
-// costs no query on the overwhelming majority of calls -- but the one call in
-// 15 s that does read would need a second pool connection, and asking for one
-// while a transaction already holds one can exhaust the pool under load.
-async function customerStoreFilterSql(rowRef, { switches = featureSwitches } = {}) {
-  if (await partnerStoresLive(switches)) return '';
-  return ` AND ${isFlashOwnedSql(rowRef)}`;
+//   switch OFF -> " AND <is Flash's own>"             (exactly as before PR 8)
+//   switch ON  -> " AND (<is Flash's own> OR <all five gates hold>)"
+//
+// Flash Closet is exempt by CONSTRUCTION rather than by a special case: it is
+// the left side of the OR, so Postgres never evaluates a single gate subquery
+// for it. That is also why the gates cost nothing on production today -- with
+// the switch off they are not even emitted.
+//
+// `viewerId` is the signed-in customer, when the caller has one. It only ever
+// WIDENS what that one person can see, and only to a store with an open test
+// window naming them (services/storeTestWindow.js). Anonymous readers, and
+// every other signed-in customer, pass null and see nothing extra.
+//
+// ALWAYS resolve this BEFORE opening a transaction and pass it in. Both reads
+// it makes -- the switch and "is any test window open anywhere" -- are cached
+// for 15 s, so they cost no query on the overwhelming majority of calls; but
+// the one call in 15 s that does read would need a second pool connection,
+// and asking for one while a transaction already holds one can exhaust the
+// pool under load.
+async function customerStoreFilterSql(rowRef, { switches = featureSwitches, viewerId = null } = {}) {
+  if (!(await partnerStoresLive(switches))) return ` AND ${isFlashOwnedSql(rowRef)}`;
+
+  // The cached boolean may only ever SHORT-CIRCUIT the window clause away
+  // (founder's condition 3, 2026-12-28); whether a window is actually open is
+  // judged in SQL against now(), per store and per user. A stale cache can
+  // cost a 15-second wait on a just-opened window. It can never keep an
+  // expired one alive.
+  const testWindows = viewerId ? await storeGates.anyTestWindowOpen() : false;
+  const sellable = storeGates.partnerStoreSellableSql(rowRef, { viewerId, testWindows });
+  return ` AND (${isFlashOwnedSql(rowRef)} OR ${sellable})`;
 }
 
 // Must this order be paid by card? True when ANY store in it is a partner

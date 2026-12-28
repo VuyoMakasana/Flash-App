@@ -30,6 +30,9 @@
  * is not a local database).
  */
 const crypto = require('crypto');
+const {
+  publishTestAgreement, satisfyStoreGates, cleanupStoreGates,
+} = require('../helpers/storeGates');
 const jwt = require('jsonwebtoken');
 const request = require('supertest');
 
@@ -183,6 +186,7 @@ d('Stage 0 PR 5: the shop profile (FI-321)', () => {
     await pool.query('DELETE FROM orders WHERE user_id = $1', [ids.customer]).catch(() => {});
     await pool.query('DELETE FROM flash_inventory WHERE category = $1', [tag]);
     await pool.query('DELETE FROM store_actions WHERE store_id = ANY($1::uuid[])', [storeIds]);
+    await cleanupStoreGates(pool, storeIds);
     await pool.query('DELETE FROM store_users WHERE store_id = ANY($1::uuid[])', [storeIds]);
     await pool.query('DELETE FROM stores WHERE id = ANY($1::uuid[])', [storeIds]);
     await pool.query('DELETE FROM users WHERE id = $1', [ids.customer]).catch(() => {});
@@ -409,8 +413,14 @@ d('Stage 0 PR 5: the shop profile (FI-321)', () => {
 
   describe('FI-094: the pin an owner sets is where the driver is sent', () => {
     test("the next order's pickup point is the shop's new pin", async () => {
-      // A partner store's products are only orderable once the switch is on;
-      // the pin rule itself is what this test is about.
+      // A partner store's products are only orderable once the switch is on
+      // AND all five gates hold (Stage 0 PR 8); the pin rule itself is what
+      // this test is about, so the gates are satisfied with real rows by the
+      // shared helper rather than restated here.
+      const agreement = publishTestAgreement();
+      await satisfyStoreGates(pool, ids.partner, {
+        adminId: ids.admin, ownerUserId: ids.user_owner, tag, category: tag,
+      });
       await featureSwitches.setSwitch('partner_stores', true, ids.admin, `${tag} FI-094 proof`);
       try {
         expect((await putLocation('owner', IN_AREA)).status).toBe(200);
@@ -426,6 +436,7 @@ d('Stage 0 PR 5: the shop profile (FI-321)', () => {
         expect(Number(order.pickup_lng)).toBeCloseTo(IN_AREA.lng, 6);
       } finally {
         await featureSwitches.setSwitch('partner_stores', false, ids.admin, `${tag} FI-094 proof done`);
+        agreement.mockRestore();
       }
     });
   });

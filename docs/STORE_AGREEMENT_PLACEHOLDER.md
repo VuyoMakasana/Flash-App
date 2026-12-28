@@ -118,4 +118,17 @@ What the clause must therefore establish:
 - A **full Part B** to show below it, scrollable.
 - One tick box, and nothing accepted on the store's behalf.
 
-The screens in PR 8 are built against this placeholder so the flow, the versioning and the acceptance record can be tested. **PR 8 does not make any store's acceptance of `draft-0` meaningful, and the approval gate it adds is satisfied by an acceptance of whatever version is current — so publishing `v1` correctly invalidates every `draft-0` acceptance and asks again.**
+The screens in PR 8 are built against this placeholder so the flow, the versioning and the acceptance record can be tested. **PR 8 does not make any store's acceptance of `draft-0` meaningful, and the gate it adds is satisfied only by an acceptance of a NON-DRAFT version — so publishing `v1` correctly invalidates every `draft-0` acceptance and asks again.**
+
+### Where the text lives now, and how to publish it (PR 8, built)
+
+This document stays the source of truth for the WORDS. The backend serves them from **`backend/src/services/storeAgreementText.js`**, which carries this document's Part A and all twelve Part B clauses, because the backend deploys from `backend/` alone — `docs/` is not reliably on the server, and a missing file would mean showing an owner an empty agreement to accept.
+
+**Publishing the real agreement is two edits:**
+
+1. replace `backend/src/services/storeAgreementText.js` with the drafted text (and update this document);
+2. in `backend/src/services/storeAgreement.js`, set `CURRENT` to `{ version: 'v1', draft: false, publishedAt: '<the date>' }` and move the old entry into `PREVIOUS`.
+
+Nothing else anywhere changes. v54's `UNIQUE (store_id, version)` then makes the new version a new row, so no store inherits its old acceptance. A **30-day grace window** (one constant beside the version) keeps a store that accepted the previous **non-draft** version visible while owners catch up, and the portal shows a reminder throughout; `draft-0 → v1` gives no grace at all, because nobody was ever bound by a draft.
+
+**Until step 2 happens, no partner store can be visible to customers and no test window can be opened (FI-326).** That is the intended behaviour, not a side effect.

@@ -48,6 +48,16 @@ export const ROLE_NAV = {
     { path: '/shop', label: 'My shop' },
     // Stage 0 PR 6: hidden until partner_stores is on (see the note above).
     { path: '/payout', label: 'Get paid', feature: 'partner_stores' },
+    // Stage 0 PR 8: the partner-store agreement. Owner only, like Settings and
+    // /shop, and for the same reason -- /api/store-agreement refuses every
+    // other role with 403, so this list and that router agree by construction.
+    //
+    // NOT behind `partner_stores`, deliberately, unlike 'Get paid' above.
+    // Accepting the agreement creates nothing at a payment provider; it writes
+    // one row saying a person read something. It is also one of the five gates
+    // the switch's own customer filter asks for, so hiding it behind the switch
+    // would mean a store could never satisfy that gate.
+    { path: '/agreement', label: 'Agreement' },
     { path: '/settings', label: 'Settings' },
   ],
   store_manager: [

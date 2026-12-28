@@ -44,16 +44,17 @@ describe('cron registration (FI-014)', () => {
     const once = cron.schedule.mock.calls.length;
     // 17 since #118 added the cancelled-order payment safety net as its own
     // job; 18 since G-C added push-receipts; 19 since Stage A PR 3 added the
-    // 19:30 evening digest.
-    expect(once).toBe(19);
+    // 19:30 evening digest; 20 since partner stores Stage 0 PR 8 added the
+    // hourly store-gate-watch.
+    expect(once).toBe(20);
     server.createApp({ withCronJobs: true });
     expect(cron.schedule).toHaveBeenCalledTimes(once);
   });
 
   test('every job has a unique name, and every daily job is inside the awake window in SAST', () => {
     const jobs = server.cronJobs();
-    expect(jobs).toHaveLength(19);
-    expect(new Set(jobs.map((j) => j.name)).size).toBe(19);
+    expect(jobs).toHaveLength(20);
+    expect(new Set(jobs.map((j) => j.name)).size).toBe(20);
     const daily = jobs.filter((j) => j.dailyAtSast);
     expect(daily.map((j) => j.name).sort()).toEqual([
       'evening-digest',
@@ -69,8 +70,13 @@ describe('cron registration (FI-014)', () => {
       expect(m).toBeGreaterThanOrEqual(toMinutes(AWAKE_WINDOW.start));
       expect(m).toBeLessThanOrEqual(toMinutes(AWAKE_WINDOW.end));
     }
-    // Every other job is an interval job, which runs whenever the process is awake.
-    for (const j of jobs.filter((x) => !x.dailyAtSast)) expect(j.expr).toMatch(/^\*\/\d+ \* \* \* \*$/);
+    // Every other job is an interval job, which runs whenever the process is
+    // awake and needs no catch-up. `*/N * * * *` every N minutes, or
+    // `0 * * * *` on the hour (store-gate-watch, Stage 0 PR 8) -- what matters
+    // is that it has no fixed daily slot that could fall outside the window.
+    for (const j of jobs.filter((x) => !x.dailyAtSast)) {
+      expect(j.expr).toMatch(/^(\*\/\d+ \* \* \* \*|0 \* \* \* \*)$/);
+    }
     expect(typeof sastMinutes).toBe('function');
   });
 

@@ -40,7 +40,10 @@ const path = require('path');
 
 const SRC = path.join(__dirname, '..', '..', 'src');
 
-// Files that raise alerts, with the call sites this PR added or routed.
+// Files that raise alerts: the call sites the alert-centre PR added or
+// routed, plus every alert site added since. A new file that raises alerts
+// belongs here, so the no-personal-data sweep below covers it from the day it
+// is written rather than the day somebody remembers.
 const FILES = [
   'server.js',
   'controllers/sosController.js',
@@ -50,6 +53,10 @@ const FILES = [
   'services/orderStateMachineService.js',
   'models/ChatReport.js',
   'models/Return.js',
+  // Partner stores Stage 0 PR 8.
+  'services/storeTestWindow.js',
+  'jobs/storeGateWatchJob.js',
+  'adminStoreGateActions.js',
 ];
 
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');

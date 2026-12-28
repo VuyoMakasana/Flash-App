@@ -29,7 +29,7 @@ describe('StorefrontController.listStores', () => {
 
     await StorefrontController.listStores(req, res);
 
-    expect(Store.listActive).toHaveBeenCalledWith(1, 20);
+    expect(Store.listActive).toHaveBeenCalledWith(1, 20, { viewerId: null });
     expect(res.json).toHaveBeenCalledWith({ stores });
   });
 
@@ -40,7 +40,7 @@ describe('StorefrontController.listStores', () => {
 
     await StorefrontController.listStores(req, res);
 
-    expect(Store.listActive).toHaveBeenCalledWith('2', '5');
+    expect(Store.listActive).toHaveBeenCalledWith('2', '5', { viewerId: null });
   });
 
   test('returns 500 when the model throws', async () => {
@@ -64,7 +64,7 @@ describe('StorefrontController.getStore', () => {
 
     await StorefrontController.getStore(req, res);
 
-    expect(Store.findPublicById).toHaveBeenCalledWith('s1');
+    expect(Store.findPublicById).toHaveBeenCalledWith('s1', { viewerId: null });
     expect(res.json).toHaveBeenCalledWith({ store });
   });
 

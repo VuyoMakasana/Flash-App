@@ -4,6 +4,266 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-28 — Stage 0 PR 8: the store agreement and the five gates (`feat/store-agreement-gates`)
+
+**Closes nothing outright; enforces FI-326 in code. Opens FI-393, FI-394, FI-395. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays off, nothing on production.**
+
+### The two deadlocks this PR had to solve
+
+**1. The owner cannot act before approval.** `authenticateStore` refuses any store whose
+`status` is not `approved`, and `storeOnboardingController` leaves the owner's account
+inactive with no password until approval mints the invite token. Four of the five gates
+are owner actions — so gating **approval** on them would have deadlocked every
+application: no login before approval, no approval before four logged-in actions.
+
+Founder decision (2026-12-28, option A): `approveStore` keeps its meaning — *your
+application is accepted, come and set your shop up* — and gains no gate. The five gates
+decide **customer visibility** instead, and gate 5 (Flash's own mark) is the go-live
+decision.
+
+**2. Gate 5 could never be satisfied.** The test order proves real split money reaches
+the store's bank, but a store is invisible and unorderable until all five gates hold,
+gate 5 included. Solved with a named, 60-minute **test window** in `admin_actions`
+(`metadata` is jsonb, so no schema change): one admin-named customer account can see and
+order from one store that passes gates 1–4. Nobody else can. Neither mechanism first
+suggested existed — `users` has no staff or test flag and `feature_switches` is
+`(key, enabled)` with a CHECK on the key — so both would have been migrations.
+
+### What was built
+
+**The gates, one definition, two consumers.** `services/storeGates.js` holds the five as
+SQL fragments: a pin, an **active** subaccount, an acceptance of a **non-draft**
+agreement version, **3** active non-coming-soon products, and the
+`store_test_order_verified` mark. `partnerStoreSellableSql` answers "may a customer see
+this?" and `gateStatusForStore` answers "which gates does this shop still fail?", from
+the same constants, so the filter and the checklist cannot disagree.
+
+**Enforced in exactly one place.** `services/partnerStores.js`'s `customerStoreFilterSql`
+is the single enforcement point, and the catalog, the storefront, the Feed and checkout
+already call it — so none could be forgotten and none had to change to gain the gates.
+With the switch **off** it emits exactly what it did before this PR, so the cost on
+production today is zero.
+
+**A store that loses a gate hides itself**, with no admin action — the same mechanism, in
+the same clause, as a suspended store. `jobs/storeGateWatchJob.js` (hourly) exists so
+that hiding is never silent: `store_gate_lost`, once per shop per set of missing gates
+per 24 hours. **Orders already placed are untouched** — the filter is only consulted
+when a customer reads a catalog or `Order.create` validates a new basket; nothing in
+assignment, tracking, completion, cancellation or refunds consults store visibility at
+all. Proven end to end in `tests/integration/storeGates.test.js`.
+
+**The agreement.** `services/storeAgreementText.js` carries the placeholder's Part A and
+all twelve Part B clauses; `services/storeAgreement.js` holds the version rules — a
+**draft never counts**, a **30-day grace window** after a real version is published, and
+**a grace window cannot rescue a draft**. Publishing the real text is two edits, written
+down in `docs/STORE_AGREEMENT_PLACEHOLDER.md`. The portal's `/agreement` page is
+owner-only, shows the draft banner **from the backend** (so the warning travels with the
+text it warns about), and says plainly that ticking a draft does not make the shop live.
+
+**The test window.** One open window per store; **a second is refused, not swapped**
+(swapping would hand visibility to another account mid-test and leave two "opened" rows
+whose order decides who could see what). Expiry is judged **in SQL against `now()`**; the
+cached "any window open anywhere" boolean may only ever short-circuit the clause away,
+never grant, and it fails to `false`. **The shared cache cannot be poisoned:**
+`middleware/cache.js` now keys on `req.userId || req.testWindowUserId`, so the test
+account's answer is stored under its own key and the public key never holds a
+not-yet-live store. `middleware/storeTestWindow.js` supplies that field on the two public
+reads — only when a window is open somewhere, only for a valid, unrevoked **customer**
+token, and it never sets `req.userId`.
+
+**"Test order verified" verifies.** It refuses unless all five of: the order's store is
+this store, its user is the window's user, it was created inside the window, it is paid,
+and its payment shows PR 7's split with `split_mismatch = false` and observed subaccount
+cents equal to the expected store share. The checks, the order id, the payment id and the
+cents go into the mark's metadata. The insert deliberately does **not** go through
+`AdminAction.log`, which swallows its errors — right for an audit trail, wrong for a
+load-bearing gate.
+
+### Two bugs found while building, and fixed here
+
+1. **A timezone trap that passes in production and fails locally.** `orders.created_at`
+   is `timestamp WITHOUT time zone` while `admin_actions.created_at` is `timestamptz`;
+   comparing them as JavaScript Dates shifts the naive one by the Node process's own UTC
+   offset — zero on Render, two hours on a South African laptop. The window-membership
+   check now happens in SQL, where Postgres converts the naive value with the same
+   session TimeZone that wrote it. **Caught by the integration test, not by reasoning.**
+   The wider trap is FI-395.
+2. **The three admin actions could never have worked.** An AdminJS record action with
+   `component: false` renders a confirm dialog with **no form**, so
+   `request.payload.customer_email` / `order_number` would always have been empty. They
+   now use the proven component pattern — `adminStoreGateActions.js` plus
+   `adminComponents/StoreGateAction.jsx`, like the refund and return actions — and each
+   handler returns early on the GET that renders the form.
+
+### How the founder uses it
+
+1. Admin panel → the store → **Open test window**, with the test account's email. Refused
+   unless gates 1–4 already hold, and refused if a window is already open. Alert:
+   `store_test_window_opened`.
+2. Place a **real** order from that account in the customer app. It uses the normal
+   checkout and PR 7's real split; `orders` carries no test flag, so this alert and the
+   `admin_actions` rows are the audit trail. Alert: `store_test_order_placed`.
+3. Check the money reached the shop's own bank account.
+4. Admin panel → **Test order verified**, with the order number. The five checks run; if
+   they all pass the mark is written, the window is closed, and — if the other four gates
+   hold — the shop is live to customers.
+
+**On production none of this can run yet**, because the agreement is a draft and a draft
+satisfies no gate: no partner store can be visible and no window can be opened (FI-326).
+That is intended.
+
+### Files changed
+
+**The gates and the agreement (new)**
+
+- `backend/src/services/storeGates.js` — the five gates, once: the constants
+  (`MIN_ACTIVE_PRODUCTS = 3`, `TEST_WINDOW_MINUTES = 60`), the five SQL
+  fragments, `partnerStoreSellableSql` (what a customer may see),
+  `gateStatusForStore` + `describeMissing` (what the owner is told), the test
+  window's SQL, and the 15-second "any window open" cache.
+- `backend/src/services/storeAgreementText.js` — the agreement's words only,
+  Part A's summary and all twelve Part B clauses. Separate from the rules
+  because the text is the part a lawyer rewrites.
+- `backend/src/services/storeAgreement.js` — the version rules: `CURRENT`
+  (`draft-0`, `draft: true`), `PREVIOUS`, `GRACE_DAYS = 30`, and
+  `acceptableVersions()`, which returns nothing at all while the current
+  version is a draft.
+- `backend/src/services/storeTestWindow.js` — opening, closing, finding and
+  **verifying**; every refusal is a `TestWindowError` with a sentence the admin
+  can act on.
+- `backend/src/middleware/storeTestWindow.js` — sets `req.testWindowUserId` on
+  the two public reads, for a valid unrevoked customer token that holds an open
+  window. Never sets `req.userId`, never blocks a read, fails closed.
+- `backend/src/controllers/storeAgreementController.js` — GET the agreement,
+  GET the five-step checklist, POST accept (the version comes from the server,
+  never the request).
+- `backend/src/routes/storeAgreementRoutes.js` — owner-only, behind
+  `store_portal_writes` and the write limiter.
+- `backend/src/jobs/storeGateWatchJob.js` — the hourly watch, with 24-hour
+  de-duplication per shop per set of missing gates.
+- `backend/src/adminStoreGateActions.js` + `backend/src/adminComponents/StoreGateAction.jsx`
+  — the three admin actions (open, close, verify) and the one form they share.
+
+**Wired in (modified)**
+
+- `backend/src/services/partnerStores.js` — `customerStoreFilterSql` now adds
+  the gate clause when the switch is on, and takes a `viewerId` for the window.
+  **The one enforcement point.**
+- `backend/src/middleware/cache.js` — new `cacheKeyFor(req)`, keyed on
+  `req.userId || req.testWindowUserId`, so a test window cannot poison the
+  public catalog's shared cache.
+- `backend/src/models/Inventory.js`, `Store.js`, `Feed.js`, `Order.js` — pass a
+  viewer through to the filter. `Feed.js` had six bare calls; all six now pass
+  one, checked by grep (6 → 0).
+- `backend/src/controllers/inventoryController.js`,
+  `storefrontController.js` — pass `req.testWindowUserId || null`.
+- `backend/src/routes/inventoryRoutes.js`, `storefrontRoutes.js` — mount
+  `storeTestWindowContext` **before** `cache(60)`, so the key is right before
+  the cache is consulted.
+- `backend/src/controllers/orderController.js` — after a successful create,
+  note a test order if one was placed in a window (fire-and-forget, `.catch`).
+- `backend/src/services/alertService.js` — three new INSTANT+EMAIL events:
+  `store_gate_lost`, `store_test_window_opened`, `store_test_order_placed`.
+- `backend/src/server.js` — mounts `/api/store-agreement`, registers
+  `store-gate-watch` (hourly).
+- `backend/src/adminPanel.js` — the three store-gate actions, now from the
+  module, with the shared component registered.
+
+**Portal**
+
+- `flash-store-portal/src/pages/AgreementPage.jsx` (new) — the agreement, the
+  draft banner and the five-step checklist.
+- `flash-store-portal/src/App.jsx`, `src/utils/roleNav.js`,
+  `src/services/api.js` — the owner-only `/agreement` route, its nav entry and
+  the three calls.
+
+**Tests (new)**
+
+- Unit: `storeGates`, `storeAgreement`, `storeAgreementController`,
+  `storeGateWatchJob`, `adminStoreGateActions`, `storeTestWindowMiddleware`,
+  `storeTestWindowCache` (the cache-leak proof, driving the real middleware
+  against a fake redis).
+- Integration: `storeGates` (the gates, the draft rule, losing a gate, and
+  orders already placed carrying on), `storeTestWindow` (the refusals, the
+  pairing, the five verify checks, expiry, idempotent close).
+- `backend/tests/helpers/storeGates.js` — the shared "make this store
+  sellable" helper, so older suites keep testing their own subject.
+- Portal: `AgreementPage.test.jsx`.
+
+**Tests updated, with the reason written in each**
+
+- `alertStageA2` (the three new files added to its FILES list),
+  `cronRegistration` (19 → 20 jobs), `storefrontController` and
+  `storeComingSoon` (the new `viewerId` argument), `partnerStoresCardOnly` (the
+  filter's output with the switch on), `partnerStoreVisibility` and
+  `storeProfile` (they order from a partner store, so they now satisfy the
+  gates), and the portal's `PayoutPage` (its exact owner-nav list gained
+  'Agreement').
+
+**Docs**
+
+- `docs/FOUND_ISSUES.md` — FI-393, FI-394, FI-395 recorded; FI-326 now notes
+  that it is enforced in code.
+- `docs/audits/STORES_STAGE0_DESIGN_RECORD_DEC_2026.md` — §5.5 corrected, new
+  §5.6 on the two deadlocks, PR 8 marked Built.
+- `docs/KILL_SWITCHES.md` — `partner_stores` is necessary but not sufficient.
+- `docs/CRON_JOBS.md` — 18 → 20 (added `store-gate-watch` and the
+  previously undocumented `evening-digest`).
+- `docs/STORE_AGREEMENT_PLACEHOLDER.md` — where the text lives, and the two
+  edits that publish it.
+
+### Risks
+
+- **The filter is one clause heavier.** With `partner_stores` **off** the SQL is
+  byte-for-byte what it was, so production is unaffected today. With it on,
+  every customer-facing store query carries five correlated subqueries per row
+  — fine at tens of stores, and FI-393 records the index/materialisation work
+  before thousands.
+- **A gate can hide a live shop without anyone pressing anything.** That is the
+  decision, and the alert plus the portal's reason message are what keep it from
+  being silent — but a store that deactivates its third product disappears from
+  the catalog within the hour, and only the alert says why.
+- **The test window is a real hole in the gate, by design.** It is narrow (one
+  store, one named account, 60 minutes, closed by verification) and it cannot
+  reach the shared cache — but while one is open, an unfinished shop is
+  orderable by that account for real money.
+
+### Verification
+
+- **Backend, before (origin/main `b4e1b75`):** 183 suites / 3054 tests, **1 failed** —
+  the pre-existing `storePayout` audit race, now FI-394 (that file passes 20/20 alone).
+- **Backend, after:** **192 suites / 3180 tests, all passed** (352 s), against the local
+  Docker Postgres. The `storePayout` race did not reproduce in this run; it is
+  order- and timing-dependent, so this is not evidence it is gone — FI-394 stays open.
+- **Portal, before:** 14 files / 194 tests passed. **After:** **15 files / 203 tests, all
+  passed** (189 s). The extra file is `AgreementPage.test.jsx`.
+- **The first full run failed 9 suites / 30 tests, and all of it was dealt with:** three
+  migration-rollback suites failed on rows left behind in the local test database by an
+  earlier aborted cleanup of my own (cleaned; they pass); four suites pinned the
+  pre-PR-8 rule (`customerStoreFilterSql` returning `''` with the switch on, the two
+  public controllers called without a viewer, 19 cron jobs) and were updated with the
+  reason written in; two integration suites order from a partner store with the switch
+  on and now need the gates, so `tests/helpers/storeGates.js` was added — real rows for
+  all five, plus the stand-in for publishing the agreement — rather than restating the
+  gates in each file.
+- **The portal's first full run failed one test** for the same kind of reason:
+  `PayoutPage.test.jsx` asserts the owner's nav list exactly ("Nothing else
+  moved"), and PR 8 adds `Agreement` to it. Updated with the reason written in;
+  the re-run above is clean.
+- **Not verified, and cannot be here:** the admin panel's own UI. `StoreGateAction.jsx`
+  is a real AdminJS component built on the same pattern as `RefundOrder.jsx` and
+  `RejectReturn.jsx` and registered the same way, and its handlers are unit-tested
+  without AdminJS — but no test in this repo renders the panel, so the form itself is
+  proven only by that precedent. **I could not verify it renders.**
+
+### Open
+
+- FI-393 (the per-row gate subquery cost at thousands of stores), FI-394 (the audit
+  race), FI-395 (the naive/`timestamptz` comparison trap) — all recorded, none fixed.
+- Turning `partner_stores` on is still gated on FI-326, and now provably so.
+
+---
+
 ## 2026-12-28 — FI-382: only a whitelist of a provider payload is stored (`fix/fi382-provider-response`)
 
 **Closes FI-382. Opens FI-391. Corrects the FI-389 comment in `orderChargeService`. No migration, no dependency, no env var, no app or portal change, nothing on production.**

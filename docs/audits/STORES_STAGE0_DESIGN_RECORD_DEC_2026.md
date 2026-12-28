@@ -300,9 +300,29 @@ Two things worth seeing, because they are not obvious:
 
 ### 5.5 Gates, enforced in code
 
-- **A store cannot be approved** until **all five** hold: a location (`lat`/`lng`), an **active** subaccount, at least **3** active products, an agreement acceptance for the current version, and `status` in `pending`/`under_review`. The admin screen names whichever is missing rather than silently disabling the button (PR 8).
+- **CORRECTED BY PR 8 (founder decision, 2026-12-28, option A).** The five gates decide **customer visibility**, not approval. The original wording above said a store "cannot be approved" until all five hold; building it that way would have **deadlocked every application** — see §5.6. What PR 8 actually built:
+  - `approveStore` keeps its present meaning: *your application is accepted, come and set your shop up*. It gains no new gate, so the owner can log into the portal and do the four owner tasks.
+  - **All five gates** — a location (`lat`/`lng`), an **active** subaccount, an acceptance of a **non-draft** agreement version, at least **3** active non-coming-soon products, and Flash's **test-order mark** — are enforced in `services/storeGates.js` and evaluated on **every customer read** (catalog, storefront, store page, Feed) and at checkout.
+  - **Gate 5 is the go-live decision.** It is the admin's own `store_test_order_verified` mark in `admin_actions`, written only after a real split order has been verified against five named checks.
+  - **A live store that loses a gate is hidden automatically**, with no admin action, and `store_gate_lost` says so once a day (the hourly `store-gate-watch` job). **Orders already placed are unaffected** — driver, tracking, completion, cancellation and refunds all carry on; only NEW orders and visibility change. Proven in `tests/integration/storeGates.test.js`.
+  - **Flash Closet (`is_flash_owned`) is exempt** from all five, and is reported as *exempt* rather than as *passing*.
+  - **No migration, no new column, no new switch key, no env var.** The agreement version lives in `src/services/storeAgreement.js` (two lines to publish the real text) and the test-order mark and test window live in `admin_actions.metadata` (jsonb).
 - **`partner_stores`** — a global feature switch, **default OFF and fail-closed**, so no row, a cold start or a failed check all mean off. It is **not a route guard**: a 503 would break the whole catalog. It filters partner-store products out of the customer catalog and storefront, the same way a suspended store's products already drop out. Same pattern as `feed` and `driver_free_month` (`docs/KILL_SWITCHES.md` §"For developers").
 - **A new switch key needs a migration** — `feature_switches.key` carries a CHECK of the allowed keys. v54 widens it and seeds `partner_stores = false`.
+
+### 5.6 The two deadlocks PR 8 had to resolve
+
+Both were found while planning PR 8; the second was the founder's catch.
+
+**1. The owner cannot act before approval.** `authenticateStore` (`middleware/auth.js`) refuses any store whose `status` is not `approved`, and `storeOnboardingController` leaves the owner's account inactive with no password until `StoreOnboardingService.approve` mints the invite token. Four of the five gates are owner actions. So gating **approval** on them would have meant: the owner cannot log in until approved, and cannot be approved until they have logged in and done four things. Resolved by separating *application accepted* (unchanged) from *visible to customers* (all five gates), as §5.5 now describes.
+
+**2. Gate 5 can never be satisfied.** Gate 5 is a real test order proving the split reaches the store's bank — but a store is invisible and unorderable until **all five** gates hold, gate 5 included. So the test order could never be placed. Resolved with a **test window**: an admin opens a named, 60-minute window for **one store and one customer account**, recorded in `admin_actions.metadata`. While it is open that one account — and nobody else, signed in or not — can see and order from a store that passes gates 1–4. The order is a **real order** through the normal app, the normal checkout and PR 7's real split; `orders` carries no test flag (that would have been a migration) and the audit trail is the two `admin_actions` rows plus the `store_test_window_opened` and `store_test_order_placed` alerts. Rules, all founder conditions of 2026-12-28:
+
+- **One open window per store. A second is refused, not swapped** — swapping would hand visibility to a different account mid-test and leave two "opened" rows whose order decides who could see what.
+- **Expiry is judged in SQL against `now()`.** The cached "is any window open anywhere" boolean (15 s) may only ever **short-circuit** the clause away; it can never grant visibility, and it fails to `false`.
+- **The response cannot poison the shared cache.** `/api/inventory` and `/api/stores` are public and `cache(60)`; `middleware/cache.js` now keys on `req.userId || req.testWindowUserId`, so the test account's answer is stored under its own key and the public key never holds a not-yet-live store. Proven in `tests/unit/storeTestWindowCache.test.js`.
+- **"Test order verified" verifies.** It refuses unless all five of: the order's store is this store, its user is the window's user, it was created inside the window, it is paid, and its payment shows `split_mismatch = false` with observed subaccount cents equal to the expected store share. The checks, the order id, the payment id and the cents are stored in the mark's metadata. The founder confirms the bank receipt by hand.
+- **No window can open on production until the real agreement is published (FI-326)**, because a draft satisfies no gate. That is intended, not a side effect.
 
 ---
 
@@ -422,7 +442,7 @@ Each is independently reviewable, shippable and testable. `partner_stores` stays
 | 5 | **Built.** The shop: the location pin (the browser's own position, no map library — FI-373), logo, cover photo, description and address, Owner-only, with a live preview. Flash's own shop's pin is locked server-side. Closes FI-321 | 0.4 / FI-321 | backend + portal |
 | 6 | **Built.** Subaccount registration + "Get paid", Owner-only and behind `partner_stores` as a **route guard** (the one exception in `KILL_SWITCHES.md`); retires the recipient page (§6); fixes `getBankList` and gates the two driver bank routes on `driver_payouts`. Records FI-375…FI-380 | 0.5a | backend + portal |
 | 7 | **Built, then hardened by the founder's review** (FI-384..FI-389). The split at payment time (`transaction_charge` + `bearer: 'account'` on every card path), the commission frozen at payment, the after-payment check, Flash's own refund ceiling, and the recovery record. Closes FI-378 and FI-379; records FI-381, FI-382, FI-383 | 0.5b / FI-093 | backend deploy. **Still gated on FI-326** before the switch goes on |
-| 8 | Agreement acceptance + the five approval gates | 0.5c | backend + portal |
+| 8 | **Built.** Agreement acceptance (owner-only, versioned, 30-day grace, a draft never counts) + the five gates as **customer visibility**, the test window that makes gate 5 reachable, the hourly `store-gate-watch` job and three new alerts. Resolves both deadlocks (§5.6). Records FI-393, FI-394, FI-395 | 0.5c | backend + portal |
 | 9 | The admin review screen; reasons saved and emailed; FI-316 | 0.8 / FI-315 | backend deploy |
 | 10 | Portal sign-up alert + digest count; category dropdown; sign-up wording | 0.8 / FI-354, FI-320 | backend + portal |
 | 11 | The 6-step checklist and the store's live status | journey 3–4 | backend + portal |

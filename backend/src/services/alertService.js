@@ -103,6 +103,39 @@ const ALERT_EVENTS = Object.freeze({
     subject: 'a refund went through but its store-recovery record did not',
   },
 
+  // ── Partner stores Stage 0 PR 8: the five approval gates. ────────────────
+  //
+  // store_gate_lost: a shop Flash had signed off has stopped meeting a gate
+  // and is now HIDDEN from customers (founder decision, 2026-12-28, option
+  // (a)). Hiding is the safe failure, but it is an invisible one: the owner
+  // sees no orders and nobody knows why. Raised by jobs/storeGateWatchJob.js,
+  // once a day per store per set of reasons. Body: the store id, which gates
+  // it now fails, and an admin link -- never the shop's name or the owner's.
+  store_gate_lost: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a live shop has been hidden from customers',
+  },
+  // store_test_window_opened: an admin has given ONE customer account a
+  // private view of ONE store that passes gates 1-4, for 60 minutes, so the
+  // test order can be placed at all. Worth an instant alert precisely because
+  // it is the one mechanism that makes a not-yet-live store orderable, even
+  // if only by one named account. Body: the store id, how long the window
+  // lasts and when it expires -- never the account's email address. Who
+  // opened it is in the admin_actions row, not in the alert.
+  store_test_window_opened: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a store test window was opened',
+  },
+  // store_test_order_placed: the test order itself. It is a REAL order with
+  // real money, deliberately -- there is no special payment path and no test
+  // flag on the order row (that would be a migration), so this alert and the
+  // admin_actions rows ARE the audit trail. Body: the order number and the
+  // store id.
+  store_test_order_placed: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a test order was placed in a store test window',
+  },
+
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────
   order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },

@@ -34,6 +34,9 @@
  * (tests/setup/testEnv.js refuses anything that is not a local database).
  */
 const crypto = require('crypto');
+const {
+  publishTestAgreement, satisfyStoreGates, cleanupStoreGates,
+} = require('../helpers/storeGates');
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 const d = hasDb ? describe : describe.skip;
@@ -151,10 +154,20 @@ d('partner stores: hidden while the switch is off, card-only always (real databa
       [tag, `${tag}@flash.invalid`],
     );
     userId = u.rows[0].id;
+
+    // STAGE 0 PR 8: the switch is no longer the only question. A partner store
+    // must also pass all five gates before a customer may see it, so the
+    // partner store here is given them -- with real rows -- and this file goes
+    // on testing what it was written to test: that the SWITCH is what hides it.
+    // The gates have their own file: tests/integration/storeGates.test.js.
+    publishTestAgreement();
+    await satisfyStoreGates(pool, ids.stores.partner, { adminId, tag, category: tag });
   });
 
   afterAll(async () => {
+    jest.restoreAllMocks();
     const storeIds = Object.values(ids.stores);
+    await cleanupStoreGates(pool, storeIds);
     if (orderIds.length) {
       await pool.query('DELETE FROM payments WHERE order_id = ANY($1)', [orderIds]);
       await pool.query('DELETE FROM order_items WHERE order_id = ANY($1)', [orderIds]);
@@ -281,7 +294,12 @@ d('partner stores: hidden while the switch is off, card-only always (real databa
         `SELECT product_name FROM flash_inventory WHERE store_id = $1 ORDER BY created_at DESC`,
         [ids.stores.partner],
       );
-      expect(r.rows.map((x) => x.product_name)).toEqual([`${tag}-partner-tee`]);
+      // arrayContaining, not an exact list: the PR 8 gate helper adds filler
+      // products to this store to satisfy gate 4 (three items for sale). What
+      // this test is about is that the portal's own query is NOT filtered.
+      expect(r.rows.map((x) => x.product_name)).toEqual(
+        expect.arrayContaining([`${tag}-partner-tee`]),
+      );
     });
 
     test('an admin still sees the partner store row and its product', async () => {

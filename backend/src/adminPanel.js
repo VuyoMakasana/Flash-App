@@ -21,6 +21,11 @@ const express = require('express');
 const Admin = require('./models/Admin');
 const AdminAction = require('./models/AdminAction');
 const StoreOnboardingService = require('./services/storeOnboardingService');
+// Partner stores Stage 0 PR 8: gate 5 and the test window that makes it
+// reachable. Kept in their own module so they can be tested without AdminJS.
+const {
+  openTestWindowAction, closeTestWindowAction, markTestOrderVerifiedAction,
+} = require('./adminStoreGateActions');
 const Store = require('./models/Store');
 // One object drives BOTH these actions' isAccessible and the model's WHERE
 // clauses — see the comment on STORE_STATUS_TRANSITIONS in models/Store.js
@@ -2253,6 +2258,29 @@ function buildResources(db, components = {}) {
               },
             },
 
+            // ── PARTNER STORES STAGE 0 PR 8: THE FIVE APPROVAL GATES ──────
+            //
+            // approveStore above keeps its own meaning -- "your application is
+            // accepted, come and set your shop up" -- and gains NO new gate.
+            // It has to: authenticateStore refuses any store that is not
+            // 'approved', so gating approval on four owner actions the owner
+            // cannot perform until they can log in would deadlock every
+            // application (founder decision, 2026-12-28, option A).
+            //
+            // The five gates decide CUSTOMER VISIBILITY instead, enforced in
+            // services/partnerStores.js. Gate 5 is the mark below, so marking
+            // it IS the go-live decision -- no new status, no new column.
+
+            // GATE 5 and the test window that makes it reachable. The
+            // handlers live in adminStoreGateActions.js: two of the three need
+            // a typed value (an email address, an order number), and an
+            // AdminJS action with no component shows a confirm dialog with no
+            // form -- so they post from adminComponents/StoreGateAction.jsx,
+            // the same pattern as the refund and return actions.
+            openTestWindow: openTestWindowAction(components.StoreGateAction),
+            closeTestWindow: closeTestWindowAction(),
+            markTestOrderVerified: markTestOrderVerifiedAction(components.StoreGateAction),
+
             // THE KILL SWITCH. Before this, nothing anywhere could move a
             // store out of 'approved' — a live store could not be cut off for
             // fraud, a chargeback dispute or a closure without hand-written
@@ -2522,6 +2550,12 @@ async function mountAdminPanel(app) {
     'FeedModeration',
     path.join(__dirname, 'adminComponents', 'FeedModeration.jsx'),
   );
+  // Partner stores Stage 0 PR 8: the typed email / order number for the two
+  // store gate actions.
+  const storeGateActionComponent = componentLoader.add(
+    'StoreGateAction',
+    path.join(__dirname, 'adminComponents', 'StoreGateAction.jsx'),
+  );
 
   const dbName = new URL(process.env.DATABASE_URL).pathname.replace(/^\//, '');
   // Explicit `schema: 'public'` (previously unset, silently falling back to
@@ -2543,7 +2577,7 @@ async function mountAdminPanel(app) {
   // the marketing_* resources even before this section's own five
   // additions) — full visibility should extend to what the logs
   // themselves say is actually mounted, not just the panel's own UI.
-  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent, RejectReturn: rejectReturnComponent, FeedModeration: feedModerationComponent }));
+  const resources = suppressReferencesToUnregisteredTables(buildResources(db, { FeatureSwitchToggle: featureSwitchToggleComponent, RefundOrder: refundOrderComponent, ReturnDecision: returnDecisionComponent, RejectReturn: rejectReturnComponent, FeedModeration: feedModerationComponent, StoreGateAction: storeGateActionComponent }));
 
   const admin = new AdminJS({
     rootPath: ADMIN_PANEL_PATH,

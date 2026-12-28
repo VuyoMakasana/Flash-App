@@ -190,6 +190,16 @@ export const storeApi = {
       method: 'POST',
       body: JSON.stringify({ account_number, bank_code, account_name, password }),
     }),
+  // Partner stores Stage 0 PR 8: the agreement, and the five-gate checklist
+  // the portal shows as "why isn't my shop live yet" (rendered in PR 11).
+  // The version is never sent from here -- the backend accepts only the
+  // version it served, so a client cannot accept one it was not shown.
+  getAgreement: () => request('/api/store-agreement'),
+  getShopStatus: () => request('/api/store-agreement/status'),
+  acceptAgreement: () => request('/api/store-agreement/accept', {
+    method: 'POST',
+    body: JSON.stringify({ accepted: true }),
+  }),
   // Public kill-switch status, used to decide which feature-gated screens to
   // offer at all (utils/roleNav.js). No auth needed; cached 15 s by the
   // backend.

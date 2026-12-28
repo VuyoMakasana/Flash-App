@@ -355,15 +355,17 @@ describe('public catalog (GET /api/inventory)', () => {
     [{ coming_soon: 'all' }, 'exclude'],
   ])('%j -> %s', async (query, mode) => {
     const [, , , opts] = await list(query);
-    expect(opts).toEqual({ comingSoon: mode });
+    // Stage 0 PR 8: an ordinary request carries no viewer, which is also
+    // what keeps the shared catalog cache entry shared.
+    expect(opts).toEqual({ comingSoon: mode, viewerId: null });
   });
 
   test('GET /:id includes coming soon only when asked', async () => {
     Inventory.getProduct.mockResolvedValue(null);
     await InventoryController.getProduct({ params: { productId: PRODUCT_ID }, query: {} }, mockRes());
-    expect(Inventory.getProduct).toHaveBeenLastCalledWith(PRODUCT_ID, { includeComingSoon: false });
+    expect(Inventory.getProduct).toHaveBeenLastCalledWith(PRODUCT_ID, { includeComingSoon: false, viewerId: null });
     await InventoryController.getProduct({ params: { productId: PRODUCT_ID }, query: { include_coming_soon: '1' } }, mockRes());
-    expect(Inventory.getProduct).toHaveBeenLastCalledWith(PRODUCT_ID, { includeComingSoon: true });
+    expect(Inventory.getProduct).toHaveBeenLastCalledWith(PRODUCT_ID, { includeComingSoon: true, viewerId: null });
   });
 });
 

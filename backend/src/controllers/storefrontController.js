@@ -10,7 +10,8 @@ class StorefrontController {
   static async listStores(req, res) {
     const { page = 1, limit = 20 } = req.query;
     try {
-      const stores = await Store.listActive(page, limit);
+      // Stage 0 PR 8: only ever set for a customer with an open test window.
+      const stores = await Store.listActive(page, limit, { viewerId: req.testWindowUserId || null });
       res.json({ stores });
     } catch (err) {
       console.error("[Storefront] listStores error:", err.message);
@@ -21,7 +22,7 @@ class StorefrontController {
   static async getStore(req, res) {
     const { storeId } = req.params;
     try {
-      const store = await Store.findPublicById(storeId);
+      const store = await Store.findPublicById(storeId, { viewerId: req.testWindowUserId || null });
       if (!store) {
         return res.status(404).json({ error: "Store not found" });
       }

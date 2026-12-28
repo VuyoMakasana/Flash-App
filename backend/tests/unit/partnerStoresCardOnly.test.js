@@ -59,14 +59,39 @@ describe('isFlashOwnedSql', () => {
 });
 
 describe('customerStoreFilterSql', () => {
-  test('adds nothing at all while partner stores are live', async () => {
-    await expect(customerStoreFilterSql('s', { switches: switches(true) })).resolves.toBe('');
+  // CHANGED BY STAGE 0 PR 8. Before PR 8 this returned '' with the switch on:
+  // being a partner store was the only question. Now the switch is necessary
+  // but not sufficient -- a partner store must also pass all five gates
+  // (services/storeGates.js), so with the switch ON the fragment is
+  // "Flash's own OR all five gates hold". The switch-OFF answer is unchanged,
+  // which is what matters for production today.
+  test('with the switch ON, Flash\'s own OR a partner store that passes every gate', async () => {
+    const sql = await customerStoreFilterSql('s', { switches: switches(true) });
+    expect(sql.startsWith(' AND (')).toBe(true);
+    expect(sql).toContain(isFlashOwnedSql('s'));
+    expect(sql).toContain(' OR ');
+    // The five gates, by the tables each one reads.
+    expect(sql).toContain('s.lat IS NOT NULL');
+    expect(sql).toContain('store_subaccounts');
+    expect(sql).toContain('flash_inventory');
+    expect(sql).toContain('store_test_order_verified');
+    // The agreement gate is a literal FALSE while the current version is a
+    // draft, which is the state on production today (FI-326).
+    expect(sql).toMatch(/store_agreement_acceptances|FALSE/);
+  });
+
+  test('an anonymous reader is never given a test window clause', async () => {
+    const sql = await customerStoreFilterSql('s', { switches: switches(true) });
+    expect(sql).not.toContain('store_test_window_opened');
   });
 
   test('restricts the store to Flash\'s own while the switch is off', async () => {
     const sql = await customerStoreFilterSql('s', { switches: switches(false) });
     expect(sql).toBe(` AND ${isFlashOwnedSql('s')}`);
     expect(sql.startsWith(' AND ')).toBe(true); // safe to concatenate into a WHERE
+    // Not one gate subquery is emitted, so the gates cost production nothing
+    // while the switch is off.
+    expect(sql).not.toContain('store_subaccounts');
   });
 });
 
