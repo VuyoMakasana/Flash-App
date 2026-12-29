@@ -20,6 +20,13 @@
  *
  * So these tests capture the REAL argument passed to alertService.raise and
  * read it, rather than reading the source around it.
+ *
+ * THE SAME METHOD, FOR THE SAME REASON, is used for the store_application
+ * alert added in Stage 0 PR 10: see tests/unit/storeApplicationAlert.test.js.
+ * It is a separate file because it exercises a different controller, not
+ * because the rule differs -- and it was mutation-checked the same way, by
+ * putting the shop's name, its owner and their address into the body and
+ * watching it fail.
  */
 
 jest.mock('../../src/config/database', () => ({

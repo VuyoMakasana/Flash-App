@@ -5,19 +5,25 @@
 // ONE email a day to the founder alert recipients, covering the SAST calendar
 // day so far (00:00 SAST up to the send time). It exists for two reasons:
 //
-//   1. Eleven alert events are WhatsApp-tier — `channels: []` in
-//      ALERT_EVENTS — and SIX of those reach nobody at all until Stage B:
-//      order_new_paid, driver_reassigned, driver_suspended,
-//      order_stuck_delivered, chat_report and return_requested. Each has
-//      exactly one raise() call site and no sender of its own. Until WhatsApp
-//      exists, this is the only place those six are seen.
-//      The other five ARE already emailed by their own senders (order
-//      escalations, returns awaiting review, store applications, cancelled
-//      delivery codes and Feed reports — FI-352), so the digest counts them
-//      as a daily total rather than as the only sighting. Checking that
-//      distinction means looking for direct senders too, not only for
-//      raise() call sites: assuming the latter was enough is what put the
-//      withdrawn FI-351 in the register.
+//   1. TEN alert events are WhatsApp-tier — `channels: []` in ALERT_EVENTS —
+//      and SIX of those reach nobody at all until Stage B: order_new_paid,
+//      driver_reassigned, driver_suspended, order_stuck_delivered,
+//      chat_report and return_requested. Each has exactly one raise() call
+//      site and no sender of its own. Until WhatsApp exists, this is the only
+//      place those six are seen.
+//      The other FOUR are already emailed by their own senders (order
+//      escalations, returns awaiting review, cancelled delivery codes and
+//      Feed reports — FI-352), so the digest counts them as a daily total
+//      rather than as the only sighting. Checking that distinction means
+//      looking for direct senders too, not only for raise() call sites:
+//      assuming the latter was enough is what put the withdrawn FI-351 in
+//      the register.
+//      ELEVEN AND FIVE UNTIL STAGE 0 PR 10. store_application was the fifth
+//      of those, and it was in the list wrongly: the sender it was credited
+//      with belongs to the WEBSITE form (marketing_applications), while a
+//      shop applying through the PORTAL alerted nobody at all. PR 10 gave the
+//      portal path its own instant email, so store_application is email-tier
+//      now and no longer waits for Stage B (FI-354).
 //   2. The alert-email budget can stop alert mail for the rest of the day.
 //      The digest is how that is found out, which is why it is the one thing
 //      allowed past the budget (THE DIGEST RULE in alertService.js). It still
@@ -45,6 +51,7 @@ const dailyRunService = require('./dailyRunService');
 const DailyJobRun = require('../models/DailyJobRun');
 const DigestStats = require('../models/DigestStats');
 const DriverWallet = require('../models/DriverWallet');
+const storeReview = require('./storeReview');
 const { publicStock } = require('../utils/productCatalog');
 
 const JOB_NAME = 'evening-digest';
@@ -105,7 +112,7 @@ async function safely(label, fn, fallback) {
 }
 
 async function gather(sastDate) {
-  const [orders, events, cancellations, money, reports, digestTier, awaitingReview, catalogue, wallets, reconciliationRanAt, budget] =
+  const [orders, events, cancellations, money, reports, digestTier, awaitingReview, catalogue, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday] =
     await Promise.all([
       safely('orders placed', () => DigestStats.ordersPlaced(sastDate), {}),
       safely('order events', () => DigestStats.orderEvents(sastDate), {}),
@@ -118,6 +125,13 @@ async function gather(sastDate) {
       safely('wallet check', () => DriverWallet.findLedgerMismatches(), {}),
       safely('reconciliation marker', async () => ({ at: await DailyJobRun.findRun(RECONCILIATION_JOB, sastDate) }), {}),
       safely('alert email budget', () => emailService.alertEmailBudgetToday(), {}),
+      // The three buckets come from services/storeReview.js -- the SAME read
+      // model the admin review screen renders and the same bucketing the
+      // gate-watch alert uses. A second count written here would be a second
+      // definition of "needs attention", free to drift from the screen the
+      // founder opens from this very email (Stage 0 PR 10).
+      safely('shops needing attention', () => storeReview.listForReview(), { attention: {} }),
+      safely('shops that applied today', async () => ({ count: await DigestStats.storeApplicationsToday(sastDate) }), {}),
     ]);
 
   // Counted with the SAME publicStock() the customer-facing catalogue uses,
@@ -127,7 +141,16 @@ async function gather(sastDate) {
     soldOut = (catalogue.rows || []).filter((row) => publicStock(row).sold_out).length;
   }
 
-  return { orders, events, cancellations, money, reports, digestTier, awaitingReview, soldOut, wallets, reconciliationRanAt, budget };
+  return { orders, events, cancellations, money, reports, digestTier, awaitingReview, soldOut, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday };
+}
+
+// How many shops sit in one of storeReview's buckets. The bucket keys come
+// from storeReview.BUCKETS, never written out here, so a renamed bucket is a
+// loud failure rather than a line that quietly reads 0 for ever.
+function bucket(shops, key) {
+  if (!shops || shops.unavailable) return 'could not be read';
+  const ids = (shops.attention || {})[key];
+  return Array.isArray(ids) ? String(ids.length) : 'could not be read';
 }
 
 // A number, or "could not be read" — never a 0 standing in for a failed query.
@@ -143,10 +166,16 @@ function isQuietDay(d) {
     d.reports.chatReports, d.reports.feedReports, d.reports.returnsRequested,
     d.reports.storeApplications, d.reports.driversSuspended, d.digestTier.lowRatings,
     d.digestTier.driverSignups, d.digestTier.contactMessages, d.digestTier.waitlistSignups,
+    // A shop applying is not a quiet day (Stage 0 PR 10). The three bucket
+    // counts are deliberately NOT here: they are standing state, not things
+    // that happened today, and a day on which two applications simply carried
+    // on waiting is still a quiet day.
+    (d.shopsAppliedToday || {}).count,
   ];
   // Only a day whose every section was READ and was zero is quiet. A day with
   // an unreadable section is not quiet, it is unknown.
-  const anyUnavailable = [d.orders, d.cancellations, d.money, d.events, d.reports, d.digestTier]
+  const anyUnavailable = [d.orders, d.cancellations, d.money, d.events, d.reports, d.digestTier,
+    d.shopsAppliedToday]
     .some((s) => !s || s.unavailable);
   return !anyUnavailable && zero.every((v) => Number(v || 0) === 0);
 }
@@ -193,6 +222,19 @@ function buildLines(data, now) {
     ? 'Refunds started today: could not be read'
     : `Refunds started today: ${money.refundsStarted} (${rand(money.refundsStartedTotal)})`);
 
+  // SHOPS (Stage 0 PR 10). Three counts that are TRUE RIGHT NOW, not totals
+  // for the day: "two applications are waiting" is the useful number, where a
+  // day count would say nothing about the four still sitting there from last
+  // week. The day figure is the parenthesis, so both are here. Every one of
+  // them is a count of shops -- never a shop's name, its owner or its town.
+  lines.push('');
+  lines.push('SHOPS');
+  lines.push(`New applications waiting for you: ${bucket(data.shops, storeReview.BUCKETS.NEW_APPLICATION)}`
+    + ` (${count(data.shopsAppliedToday, 'count')} arrived today)`);
+  lines.push(`Shops ready for a test order: ${bucket(data.shops, storeReview.BUCKETS.READY_FOR_TEST_ORDER)}`);
+  lines.push('Shops that lost a gate and are hidden from customers: '
+    + `${bucket(data.shops, storeReview.BUCKETS.LOST_A_GATE)}`);
+
   lines.push('');
   lines.push('NO INSTANT CHANNEL YET — the digest is the only place these appear');
   lines.push(orders.unavailable
@@ -208,7 +250,13 @@ function buildLines(data, now) {
   lines.push('ALSO WHATSAPP-TIER, but these already email you through their own senders');
   lines.push(`Orders escalated for attention: ${count(events, 'escalated')}`);
   lines.push(`Returns waiting for review right now: ${count(data.awaitingReview, 'count')}`);
-  lines.push(`Store applications: ${count(reports, 'storeApplications')}`);
+  // The WEBSITE form, not the portal: marketing_applications with
+  // applicant_type 'seller'. It has emailed on every submission since #29
+  // (routes/marketingRoutes.js), which is why it belongs in this section --
+  // but the old label, "Store applications", read as though it covered the
+  // portal too, and it never has. The portal's own count is in SHOPS above
+  // (FI-354).
+  lines.push(`Seller enquiries from the website form: ${count(reports, 'storeApplications')}`);
   // Feed reports belong HERE, not above: feedController.alertAdmins() has
   // emailed both admin addresses on every report since #132 (decision 8), so
   // the digest is a daily total, not the first anybody hears of one. It sat

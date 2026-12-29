@@ -41,7 +41,16 @@
  * one row, so the list is one query and the detail is the per-row function.
  */
 
-const { pool } = require('../config/database');
+// config/database does `module.exports = pool`, so this is the WHOLE module,
+// not a named export. It was written as `const { pool } = require(...)` in
+// PR 9, which made the default `runner` below undefined and threw
+// "Cannot read properties of undefined (reading 'query')" on every call that
+// did not pass a runner -- which is both of the production callers, in
+// adminPanel.js's storeReview page handler. Every test passed a runner
+// explicitly, so all 32 of them passed while the screen itself was down.
+// tests/integration/storeReview.test.js now calls listForReview() with no
+// runner at all, so the default is exercised at least once (FI-400).
+const pool = require('../config/database');
 const storeGates = require('./storeGates');
 
 // The three buckets, by the founder's own words for them.

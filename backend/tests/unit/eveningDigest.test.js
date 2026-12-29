@@ -25,6 +25,7 @@ const emailService = require('../../src/services/emailService');
 const DigestStats = require('../../src/models/DigestStats');
 const DriverWallet = require('../../src/models/DriverWallet');
 const DailyJobRun = require('../../src/models/DailyJobRun');
+const storeReview = require('../../src/services/storeReview');
 
 // 2026-12-26 17:30 UTC = 19:30 SAST, the real slot.
 const AT_1930 = new Date('2026-12-26T17:30:00.000Z');
@@ -53,7 +54,13 @@ const BUSY = {
   digestTier: { lowRatings: 1, driverSignups: 2, contactMessages: 0, waitlistSignups: 4 },
 };
 
-function stubStats(shape, { soldOut = 3, awaitingReview = 1, wallets = { count: 0, total: 0, rows: [] } } = {}) {
+function stubStats(shape, {
+  soldOut = 3, awaitingReview = 1, wallets = { count: 0, total: 0, rows: [] },
+  // Stage 0 PR 10. The digest counts the buckets storeReview already
+  // produces, so the stub is shaped exactly like listForReview's answer.
+  attention = { new_application: [], ready_for_test_order: [], lost_a_gate: [] },
+  appliedToday = 0,
+} = {}) {
   jest.spyOn(DigestStats, 'ordersPlaced').mockResolvedValue(shape.orders);
   jest.spyOn(DigestStats, 'orderEvents').mockResolvedValue(shape.events);
   jest.spyOn(DigestStats, 'cancellations').mockResolvedValue(shape.cancellations);
@@ -68,6 +75,8 @@ function stubStats(shape, { soldOut = 3, awaitingReview = 1, wallets = { count: 
   ]);
   jest.spyOn(DriverWallet, 'findLedgerMismatches').mockResolvedValue(wallets);
   jest.spyOn(DailyJobRun, 'findRun').mockResolvedValue(new Date('2026-12-26T04:56:00.000Z'));
+  jest.spyOn(storeReview, 'listForReview').mockResolvedValue({ stores: [], attention });
+  jest.spyOn(DigestStats, 'storeApplicationsToday').mockResolvedValue(appliedToday);
 }
 
 function stubBudget(over = {}) {
@@ -290,6 +299,98 @@ describe('the evening digest', () => {
       expect(body).toContain('Quiet day: nothing was placed, cancelled, refunded or reported today.');
       expect(body).toContain('Orders placed: 0 (card 0, cash 0)');
       expect(body).toContain('Products currently sold out: 0');
+    });
+
+    // ── THE SHOPS SECTION (partner stores Stage 0 PR 10, FI-354) ──────────
+    //
+    // The three counts come from storeReview's buckets, so these tests stub
+    // that read rather than restating the gate rules. What they pin is that
+    // the digest REPORTS the buckets faithfully, names the day figure
+    // separately, and never prints a 0 for a read that failed.
+    test('the shops section reports the three buckets and the day figure', async () => {
+      stubBudget();
+      await build(ZERO, {
+        soldOut: 0,
+        awaitingReview: 0,
+        attention: {
+          new_application: ['s1', 's2'],
+          ready_for_test_order: ['s3'],
+          lost_a_gate: [],
+        },
+        appliedToday: 1,
+      });
+      const body = lines.join('\n');
+
+      expect(body).toContain('SHOPS');
+      expect(body).toContain('New applications waiting for you: 2 (1 arrived today)');
+      expect(body).toContain('Shops ready for a test order: 1');
+      expect(body).toContain('Shops that lost a gate and are hidden from customers: 0');
+    });
+
+    test('a shop that applied today is not a quiet day', async () => {
+      stubBudget();
+      await build(ZERO, { soldOut: 0, awaitingReview: 0, appliedToday: 1 });
+
+      expect(lines.join('\n')).not.toContain('Quiet day');
+    });
+
+    test('shops simply carrying on waiting IS still a quiet day', async () => {
+      // Standing state, not something that happened today. Two applications
+      // that arrived last week must not make every day since then noisy.
+      stubBudget();
+      await build(ZERO, {
+        soldOut: 0,
+        awaitingReview: 0,
+        attention: { new_application: ['s1', 's2'], ready_for_test_order: [], lost_a_gate: [] },
+        appliedToday: 0,
+      });
+      const body = lines.join('\n');
+
+      expect(body).toContain('Quiet day');
+      expect(body).toContain('New applications waiting for you: 2 (0 arrived today)');
+    });
+
+    test('an unreadable shops read says so instead of printing 0', async () => {
+      stubBudget();
+      stubStats(ZERO, { soldOut: 0, awaitingReview: 0 });
+      storeReview.listForReview.mockRejectedValue(new Error('relation "stores" does not exist'));
+      DigestStats.storeApplicationsToday.mockRejectedValue(new Error('no connection'));
+
+      await digest.run({ now: AT_1930 });
+      const body = lines.join('\n');
+
+      expect(body).toContain('New applications waiting for you: could not be read');
+      expect(body).toContain('Shops ready for a test order: could not be read');
+      expect(body).toContain('Shops that lost a gate and are hidden from customers: could not be read');
+      expect(body).toContain('(could not be read arrived today)');
+      // An unreadable section is never a quiet day, it is an unknown one.
+      expect(body).not.toContain('Quiet day');
+    });
+
+    test('an unreadable shops read does not stop the rest of the digest', async () => {
+      stubBudget();
+      stubStats(BUSY);
+      storeReview.listForReview.mockRejectedValue(new Error('gone'));
+
+      const result = await digest.run({ now: AT_1930 });
+
+      expect(result.ran).toBe(true);
+      expect(lines.join('\n')).toContain('Orders placed: 14 (card 11, cash 3)');
+    });
+
+    test('the website seller form is named as the website form, not as shops', async () => {
+      // The old label, "Store applications", read as though it covered the
+      // portal. It never has: it counts marketing_applications. FI-354.
+      stubBudget();
+      await build(BUSY);
+      const body = lines.join('\n');
+
+      expect(body).toContain('Seller enquiries from the website form: 0');
+      expect(body).not.toContain('Store applications:');
+      // And it stays in the "already email you" section, because that form
+      // really does email on every submission.
+      const alreadyEmailed = body.indexOf('ALSO WHATSAPP-TIER, but these already email you');
+      expect(body.indexOf('Seller enquiries from the website form:')).toBeGreaterThan(alreadyEmailed);
     });
 
     test('a tripped budget is reported, which is the whole point of the bypass', async () => {

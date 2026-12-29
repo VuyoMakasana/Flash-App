@@ -167,6 +167,29 @@ const ALERT_EVENTS = Object.freeze({
     subject: 'a test order was placed in a store test window',
   },
 
+  // ── Partner stores Stage 0 PR 10 (FI-354): a shop applied. ───────────────
+  //
+  // THIS EVENT EXISTED BEFORE THIS PR WITH `channels: []` AND NO CALL SITE AT
+  // ALL. So it reached nobody twice over: no channel, and nothing raising it.
+  // controllers/storeOnboardingController.js created the store and the owner
+  // account, committed, and returned 201 in silence -- an application sat in
+  // the table until somebody happened to open the admin panel (FI-354, where
+  // both paths are recorded as checked: the controller AND its router).
+  //
+  // NOT TO BE CONFUSED WITH THE WEBSITE FORM. routes/marketingRoutes.js has
+  // always emailed on a 'seller' application to marketing_applications
+  // (sendMarketingLeadEmail), and the digest counts that separately. This
+  // event is the STORE PORTAL path -- a real `stores` row with a real owner
+  // login attached -- which is why the subject says so.
+  //
+  // Body: the store's id and the review-screen link. Never the shop's name,
+  // the owner's name, their email, their phone number or the address they
+  // typed, all of which the application itself carries.
+  store_application: {
+    tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL],
+    subject: 'a new shop applied through the store portal',
+  },
+
   // ── Email-tier, already wired to their own senders; listed so the table
   //    is the whole picture and Stage B can add WhatsApp in one place. ────
   order_missed_acceptance:   { tier: TIERS.INSTANT, channels: [CHANNELS.EMAIL], subject: 'an order was missed at acceptance' },
@@ -189,7 +212,8 @@ const ALERT_EVENTS = Object.freeze({
   feed_report:               { tier: TIERS.INSTANT, channels: [], subject: 'a Feed report was filed' },
   return_requested:          { tier: TIERS.INSTANT, channels: [], subject: 'a return was requested' },
   return_awaiting_review:    { tier: TIERS.INSTANT, channels: [], subject: 'a return is waiting for review' },
-  store_application:         { tier: TIERS.INSTANT, channels: [], subject: 'a new store applied' },
+  // store_application LEFT THIS TIER in Stage 0 PR 10 (FI-354): it is
+  // email-tier now, and is defined above with the other store events.
   delivery_code_cancelled:   { tier: TIERS.INSTANT, channels: [], subject: 'a delivery code was cancelled after 5 wrong tries' },
 
   // ── The digest itself (Stage A PR 3). ─────────────────────────────────
