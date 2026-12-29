@@ -17,10 +17,19 @@
  *   - the endpoint cannot be used to discover which emails are registered
  *   - approval is all-or-nothing, and cannot be replayed to re-issue a second
  *     credential-setting token for an account that already has a password
+ *   - the owner's email address never reaches a log line, not even when the
+ *     mail provider's own error text quotes it (FI-401)
  */
 
 jest.mock('../../src/config/database');
-jest.mock('../../src/services/emailService', () => ({ sendStoreWelcomeEmail: jest.fn() }));
+jest.mock('../../src/services/emailService', () => ({
+  sendStoreWelcomeEmail: jest.fn(),
+  // The REAL redactEmails, not a copy of its regex (the requireActual
+  // pattern adminAlertEmails.test.js already uses). FI-401's guard has to
+  // prove the redaction that SHIPS; a mirrored regex here would pass by
+  // construction and prove nothing about production.
+  redactEmails: jest.requireActual('../../src/services/emailService').redactEmails,
+}));
 jest.mock('express-validator', () => ({
   validationResult: jest.fn(() => ({ isEmpty: () => true, array: () => [] })),
   body: jest.fn(),
@@ -35,6 +44,23 @@ const StoreOnboardingService = require('../../src/services/storeOnboardingServic
 const STORE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OWNER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const ADMIN_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+// A real-looking address, used only so the log assertions below have something
+// unmistakable to search the captured output for.
+const OWNER_EMAIL = 'nomsa.dlamini@example.com';
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+// Captures what console.error was ACTUALLY called with -- every argument of
+// every call, joined. The assertions have to run against the output, not
+// against the format string: an address can arrive through either.
+function captureErrors() {
+  const calls = [];
+  const spy = jest.spyOn(console, 'error').mockImplementation((...args) => { calls.push(args); });
+  return {
+    text: () => calls.map((args) => args.map((a) => String(a)).join(' ')).join('\n'),
+    restore: () => spy.mockRestore(),
+  };
+}
 
 function mockRes() {
   const res = {};
@@ -272,6 +298,55 @@ describe('approve — the admin decision', () => {
     const result = await StoreOnboardingService.approve(STORE_ID, ADMIN_ID);
 
     expect(result.ok).toBe(true);
+  });
+
+  // ── FI-401: the owner's address must never reach a log line ───────────────
+  //
+  // This log line used to read `owner=${owner.email}`. The id is what an
+  // operator actually needs -- it finds the owner in one query -- and it is
+  // not personal data, so the line keeps the id and loses the address.
+  test("a failing welcome email logs the store id and NOT the owner's address", async () => {
+    mockClient({ rows: { ownerUpdate: [{ id: OWNER_ID, email: OWNER_EMAIL, name: 'Nomsa' }] } });
+    sendStoreWelcomeEmail.mockRejectedValue(new Error('Resend API 401'));
+    const logged = captureErrors();
+
+    await StoreOnboardingService.approve(STORE_ID, ADMIN_ID);
+    await flush();
+
+    const text = logged.text();
+    logged.restore();
+
+    // The failure is still reported loudly -- an undelivered invite leaves an
+    // approved owner locked out, so going quiet would be the worse bug.
+    expect(text).toMatch(/welcome email failed/);
+    expect(text).toContain(STORE_ID);
+    expect(text).not.toContain(OWNER_EMAIL);
+    expect(text).not.toMatch(/@/);
+  });
+
+  // The half of FI-401 that removing the interpolation does NOT fix: Resend
+  // quotes the address it rejected in its own error text, and that text was
+  // being logged verbatim. Hence redactEmails, and hence this test.
+  test("the provider's own error text cannot smuggle the address into the logs", async () => {
+    mockClient({ rows: { ownerUpdate: [{ id: OWNER_ID, email: OWNER_EMAIL, name: 'Nomsa' }] } });
+    sendStoreWelcomeEmail.mockRejectedValue(
+      new Error(`The recipient ${OWNER_EMAIL} is on the suppression list`),
+    );
+    const logged = captureErrors();
+
+    await StoreOnboardingService.approve(STORE_ID, ADMIN_ID);
+    await flush();
+
+    const text = logged.text();
+    logged.restore();
+
+    expect(text).not.toContain(OWNER_EMAIL);
+    expect(text).not.toMatch(/@/);
+    expect(text).toContain('[address]');
+    // The operator still learns WHY it failed, which is the whole point of
+    // logging the provider's message at all.
+    expect(text).toContain('suppression list');
+    expect(text).toContain(STORE_ID);
   });
 });
 
