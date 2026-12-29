@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useStoreAuth } from '../context/StoreAuthContext';
-import { getDefaultRouteForRole } from '../utils/roleNav';
+import { getLandingRoute } from '../utils/roleNav';
+import { storeApi } from '../services/api';
 
 export default function LoginPage() {
   const { login } = useStoreAuth();
@@ -40,7 +41,21 @@ export default function LoginPage() {
       // Real, role-driven landing page (Stage 6) — replaces the previous
       // hardcoded navigate('/orders'), which sent every role to a screen
       // some of them can't use at all.
-      navigate(getDefaultRouteForRole(user.role));
+      //
+      // Partner stores Stage 0 PR 11: an OWNER whose shop is not live yet
+      // lands on the checklist instead (founder's decision, 2026-12-29). The
+      // state is the server's, never computed here. The read is wrapped
+      // because it must not be able to cost anybody their login: any failure,
+      // and they land where they always did.
+      let shopStatus = null;
+      if (user.role === 'owner') {
+        try {
+          shopStatus = await storeApi.getShopStatus();
+        } catch (_err) {
+          shopStatus = null;
+        }
+      }
+      navigate(getLandingRoute(user.role, shopStatus));
     } catch (err) {
       // err.status is only ever set once a real HTTP response comes back
       // (see services/api.js) — a network-level failure (server down, a

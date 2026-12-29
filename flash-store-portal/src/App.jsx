@@ -13,6 +13,7 @@ import AnalyticsPage from './pages/AnalyticsPage';
 import ShopPage from './pages/ShopPage';
 import PayoutPage from './pages/PayoutPage';
 import AgreementPage from './pages/AgreementPage';
+import SetupPage from './pages/SetupPage';
 import SettingsPage from './pages/SettingsPage';
 import AccountPage from './pages/AccountPage';
 import NotAvailablePage from './pages/NotAvailablePage';
@@ -96,6 +97,19 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <AgreementPage />
+              </ProtectedRoute>
+            }
+          />
+          {/* Partner stores Stage 0 PR 11 -- the five steps to going live.
+              Owner-only at the API (GET /api/store-agreement/status refuses
+              every other role with 403), and NOT behind the partner_stores
+              switch: four of the five steps are real work whether or not the
+              switch is on, and the fifth is Flash's. */}
+          <Route
+            path="/setup"
+            element={
+              <ProtectedRoute>
+                <SetupPage />
               </ProtectedRoute>
             }
           />

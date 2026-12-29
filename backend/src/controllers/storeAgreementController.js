@@ -23,6 +23,8 @@ const db = require('../config/database');
 const StoreAction = require('../models/StoreAction');
 const storeAgreement = require('../services/storeAgreement');
 const storeGates = require('../services/storeGates');
+const storeReview = require('../services/storeReview');
+const { partnerStoresLive } = require('../services/partnerStores');
 
 // Exactly the words the founder approved for the checklist (2026-12-28). Kept
 // here, next to the gate keys, so the screen cannot invent its own wording.
@@ -33,6 +35,61 @@ const CHECKLIST_LABELS = Object.freeze({
   products: `At least ${storeGates.MIN_ACTIVE_PRODUCTS} items for sale`,
   test_order: 'One test order with Flash',
 });
+
+// ── WHAT THE OWNER IS ACTUALLY TOLD (Stage 0 PR 11) ────────────────────────
+//
+// The five gates answer "have I finished my side". They do NOT answer "can a
+// customer see me", because while the `partner_stores` switch is off NO
+// partner shop is visible whatever its gates say: partnerStores.js's
+// customerStoreFilterSql emits only the is-Flash's-own check. A screen reading
+// the gates alone would tell a shop that finished today it was live, and no
+// customer could see it -- the screen lying about the one thing it exists to
+// answer.
+//
+// So the state is computed HERE, server-side, from the gates AND the switch,
+// and the portal renders what it is told rather than ANDing the two itself.
+// A copy of that rule in a React page could not be tested against the filter
+// it has to agree with, and would drift.
+const STATES = Object.freeze({
+  EXEMPT: 'exempt',                         // Flash's own shop
+  LIVE: 'live',                             // five gates, switch on
+  WAITING_FOR_FLASH: 'waiting_for_flash',   // five gates, switch off
+  HIDDEN: 'hidden',                         // signed off once, now failing
+  NOT_YET: 'not_yet',                       // still setting up
+});
+
+/**
+ * Which of the five the owner is in.
+ *
+ * HIDDEN IS NOT DECIDED HERE. "Flash signed this shop off and it is now
+ * failing something" is already defined once, in storeReview.bucketFor(), and
+ * it is the same condition jobs/storeGateWatchJob.js alerts on. Asking that
+ * function keeps the owner's screen, the founder's review screen and the alert
+ * unable to disagree about which shops are hidden; writing the condition again
+ * here would be a third copy, free to drift from both.
+ */
+function visibilityState(status, partnerStoresOn) {
+  if (status.exempt) return STATES.EXEMPT;
+  if (status.sellable) return partnerStoresOn ? STATES.LIVE : STATES.WAITING_FOR_FLASH;
+
+  // 'approved' is a FACT here, not an assumption: authenticateStore refuses
+  // any store whose status is not 'approved' with 403 STORE_SUSPENDED, so an
+  // owner cannot reach this endpoint otherwise. has_open_window is false
+  // because a test window is Flash's business, not a thing the owner's
+  // checklist reports -- and bucketFor only reads it for the bucket this
+  // function does not use.
+  const bucket = storeReview.bucketFor({
+    status: 'approved',
+    is_flash_owned: false,
+    gate_location: status.gates.location,
+    gate_payout: status.gates.payout,
+    gate_agreement: status.gates.agreement,
+    gate_products: status.gates.products,
+    gate_test_order: status.gates.test_order,
+    has_open_window: false,
+  });
+  return bucket === storeReview.BUCKETS.LOST_A_GATE ? STATES.HIDDEN : STATES.NOT_YET;
+}
 
 const CHECKLIST_HINTS = Object.freeze({
   location: 'Set the pin where a driver collects from',
@@ -117,6 +174,16 @@ class StoreAgreementController {
       const status = await storeGates.gateStatusForStore(req.storeId);
       if (!status) return res.status(404).json({ error: 'Store not found' });
 
+      // Fail-closed, and isolated: if the switch cannot be read, the shop is
+      // treated as not-yet-open rather than live. The checklist itself still
+      // renders -- a switch read must not cost an owner their steps.
+      let partnerStoresOn = false;
+      try {
+        partnerStoresOn = await partnerStoresLive();
+      } catch (err) {
+        console.warn('[StoreAgreement] could not read the partner_stores switch:', err.message);
+      }
+
       const steps = storeGates.GATE_KEYS.map((key) => ({
         key,
         label: CHECKLIST_LABELS[key],
@@ -128,7 +195,14 @@ class StoreAgreementController {
 
       return res.json({
         exempt: status.exempt,
+        // `live` IS THE GATES' ANSWER ONLY -- "my side is finished" -- and is
+        // kept exactly as PR 8 shipped it so nothing reading it breaks. It is
+        // NOT "customers can see me": that is `state`, below, which is the one
+        // the screen renders. Keeping both is deliberate; the comment is here
+        // so the next reader cannot mistake one for the other.
         live: status.sellable,
+        state: visibilityState(status, partnerStoresOn),
+        partnerStoresOn,
         steps,
         missing: status.missing.map((k) => storeGates.GATE_LABELS[k]),
         agreement: status.agreement,
@@ -142,3 +216,6 @@ class StoreAgreementController {
 
 module.exports = StoreAgreementController;
 module.exports.CHECKLIST_LABELS = CHECKLIST_LABELS;
+module.exports.CHECKLIST_HINTS = CHECKLIST_HINTS;
+module.exports.STATES = STATES;
+module.exports.visibilityState = visibilityState;

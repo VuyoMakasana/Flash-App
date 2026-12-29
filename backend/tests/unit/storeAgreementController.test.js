@@ -22,6 +22,12 @@
  *   5. THE CHECKLIST WORDING IS THE FOUNDER'S, and the products step carries
  *      the real count.
  *   6. Flash's own shop is reported EXEMPT, not "all five passed".
+ *   7. (Stage 0 PR 11) THE STATE IS COMPUTED SERVER-SIDE from the gates AND
+ *      the `partner_stores` switch, and is never `live` while that switch is
+ *      off -- a shop that finished its side today is NOT visible to any
+ *      customer until the switch is flipped, and the screen must not say it
+ *      is. `live` itself keeps PR 8's meaning (the gates' answer) and is
+ *      tested to still mean exactly that.
  *
  * The database is the jest pg mock, so the SQL text and parameters are what
  * is inspected. The real gate SQL is exercised against a live Postgres in
@@ -30,12 +36,15 @@
 
 jest.mock('../../src/config/database');
 jest.mock('../../src/models/StoreAction', () => ({ log: jest.fn() }));
+// Stage 0 PR 11: the state depends on the switch, so the switch is controlled.
+jest.mock('../../src/services/partnerStores', () => ({ partnerStoresLive: jest.fn().mockResolvedValue(false) }));
 
 const db = require('../../src/config/database');
 const StoreAction = require('../../src/models/StoreAction');
 const StoreAgreementController = require('../../src/controllers/storeAgreementController');
 const storeAgreement = require('../../src/services/storeAgreement');
 const storeGates = require('../../src/services/storeGates');
+const { partnerStoresLive } = require('../../src/services/partnerStores');
 
 const STORE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const USER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -64,6 +73,7 @@ const gateRow = (over = {}) => ({
 beforeEach(() => {
   jest.clearAllMocks();
   db.query.mockResolvedValue({ rows: [] });
+  partnerStoresLive.mockResolvedValue(false);
 });
 
 describe('GET /api/store-agreement', () => {
@@ -229,5 +239,101 @@ describe('GET /api/store-agreement/status -- the five-step checklist', () => {
     await StoreAgreementController.getStatus(mockReq(), res);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json.mock.calls[0][0].error).toMatch(/Could not load your shop status/);
+  });
+});
+
+// ── Stage 0 PR 11: which of the five states the owner is told ──────────────
+describe('GET /api/store-agreement/status -- the shop\u2019s state', () => {
+  const stateFor = async (over, switchOn) => {
+    db.query.mockResolvedValueOnce({ rows: [gateRow(over)] });
+    partnerStoresLive.mockResolvedValue(switchOn);
+    const res = mockRes();
+    await StoreAgreementController.getStatus(mockReq(), res);
+    return res.json.mock.calls[0][0];
+  };
+
+  const ALL_FIVE = { gate_agreement: true, gate_products: true, gate_test_order: true, active_products: 7 };
+
+  test('five gates and the switch ON: live', async () => {
+    const body = await stateFor(ALL_FIVE, true);
+    expect(body.state).toBe('live');
+    expect(body.partnerStoresOn).toBe(true);
+  });
+
+  test('five gates and the switch OFF: waiting for Flash, NEVER live', async () => {
+    // The whole reason the state is computed on the server. No customer can
+    // see a partner shop while the switch is off, whatever its gates say.
+    const body = await stateFor(ALL_FIVE, false);
+    expect(body.state).toBe('waiting_for_flash');
+    expect(body.state).not.toBe('live');
+    expect(body.partnerStoresOn).toBe(false);
+    // ... and `live` still means what PR 8 made it mean: my side is finished.
+    expect(body.live).toBe(true);
+  });
+
+  test('signed off once and now failing a gate: hidden', async () => {
+    const body = await stateFor(
+      { gate_agreement: true, gate_products: false, gate_test_order: true, active_products: 1 },
+      true,
+    );
+    expect(body.state).toBe('hidden');
+  });
+
+  test('a shop still setting up: not yet', async () => {
+    const body = await stateFor({}, true);
+    expect(body.state).toBe('not_yet');
+  });
+
+  test('owner gates done, waiting on Flash\u2019s test order: still not yet', async () => {
+    // From the owner's side there is nothing to do but wait, and the not_yet
+    // wording says Flash does the last one -- so this is not a sixth state.
+    const body = await stateFor(
+      { gate_agreement: true, gate_products: true, gate_test_order: false, active_products: 4 },
+      true,
+    );
+    expect(body.state).toBe('not_yet');
+  });
+
+  test('Flash\u2019s own shop is exempt, whatever the switch says', async () => {
+    for (const on of [true, false]) {
+      const body = await stateFor({ is_flash_owned: true, gate_location: false, gate_payout: false }, on);
+      expect(body.state).toBe('exempt');
+    }
+  });
+
+  test('hidden is the SAME condition storeReview buckets as lost_a_gate', async () => {
+    // One definition, asserted rather than trusted: the owner's screen, the
+    // founder's review screen and the gate-watch alert must agree about which
+    // shops are hidden.
+    const storeReview = require('../../src/services/storeReview');
+    const row = gateRow({
+      status: 'approved',
+      gate_agreement: true,
+      gate_products: false,
+      gate_test_order: true,
+    });
+    expect(storeReview.bucketFor(row)).toBe(storeReview.BUCKETS.LOST_A_GATE);
+
+    const body = await stateFor(
+      { gate_agreement: true, gate_products: false, gate_test_order: true },
+      true,
+    );
+    expect(body.state).toBe('hidden');
+  });
+
+  test('a switch that cannot be read never reports live, and still renders', async () => {
+    db.query.mockResolvedValueOnce({ rows: [gateRow(ALL_FIVE)] });
+    partnerStoresLive.mockRejectedValue(new Error('feature_switches is gone'));
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = mockRes();
+
+    await StoreAgreementController.getStatus(mockReq(), res);
+
+    const body = res.json.mock.calls[0][0];
+    expect(body.state).toBe('waiting_for_flash');
+    expect(body.partnerStoresOn).toBe(false);
+    // The five steps are still there: a switch read must not cost them.
+    expect(body.steps).toHaveLength(5);
+    console.warn.mockRestore();
   });
 });
