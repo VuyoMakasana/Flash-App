@@ -3,7 +3,13 @@
 const crypto = require('crypto');
 const pool = require('../config/database');
 const Store = require('../models/Store');
-const { sendStoreWelcomeEmail, sendStoreApplicationRejectedEmail } = require('./emailService');
+const {
+  sendStoreWelcomeEmail, sendStoreApplicationRejectedEmail,
+  // FI-401: a provider's own error text can quote the address it rejected
+  // ("the recipient x@y.com is suppressed"), so every message logged from
+  // this file goes through it first. Same helper alertService uses.
+  redactEmails,
+} = require('./emailService');
 
 // How long an approved owner has to set their first password. Deliberately far
 // longer than the 1-hour password-RESET window: a reset is requested by someone
@@ -74,10 +80,15 @@ class StoreOnboardingService {
       // that has already happened. Fire-and-forget for the same reason the
       // reset flow is -- but logged loudly, because a silently undelivered
       // invite leaves an approved owner unable to get in.
+      //
+      // FI-401: the STORE ID only. The owner's address was in this line, and a
+      // log line is the one place it has no business being -- the id finds the
+      // owner in the database in one query, so the address bought nothing and
+      // cost a personal field in every log sink the process writes to.
       sendStoreWelcomeEmail(owner.email, owner.name, token).catch((err) => {
         console.error(
-          `[StoreOnboarding] welcome email failed for storeId=${storeId} owner=${owner.email}:`,
-          err.message,
+          `[StoreOnboarding] welcome email failed for storeId=${storeId}:`,
+          redactEmails(err.message),
         );
       });
 
@@ -124,7 +135,7 @@ class StoreOnboardingService {
       });
       return { ok: true, store, emailed: 'sent' };
     } catch (err) {
-      console.error(`[StoreOnboarding] rejection email failed for store ${storeId}: ${err.message}`);
+      console.error(`[StoreOnboarding] rejection email failed for store ${storeId}: ${redactEmails(err.message)}`);
       return { ok: true, store, emailed: 'failed' };
     }
   }

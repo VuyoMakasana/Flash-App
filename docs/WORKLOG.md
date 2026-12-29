@@ -4,6 +4,57 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-29 — FI-401: the owner's email address out of the logs (`fix/fi401-owner-email-in-logs`)
+
+**Closes FI-401. Three lines of production code. No migration, no dependency, no env var, no app or portal change, nothing on production.**
+
+### What was wrong
+
+`storeOnboardingService.approve()` logged `owner=${owner.email}` when the welcome email failed. It is a real path, not a theoretical one — it showed up in the test output of a full backend run — and against the founder's standing rule that no log line may carry an email, a phone number or an address.
+
+### It was two leaks, not one
+
+Dropping the interpolation fixes the half that is visible. The other half is `err.message`: **Resend quotes the address it rejected in its own error text** (*"the recipient x@y.com is on the suppression list"*), and that text was being logged verbatim. A fix that only removed `${owner.email}` would have left the address in the logs of exactly the failure most likely to happen — a suppressed or invalid recipient — while looking fixed.
+
+So both messages logged from this file now pass through **`emailService.redactEmails`**, which already exists for precisely this reason, already carries the comment explaining it, and is already used by `alertService`. No new helper and no second definition of the rule.
+
+The second line, in `reject()`, already logged the store id only — but interpolated the provider's message raw, so it had the same second half. It is redacted too: a guard that holds on one of a file's two log lines is not a guard.
+
+**What the line still says:** the failure is reported as loudly as before, with the store id and the provider's reason. An undelivered invite leaves an approved owner unable to sign in, so going quiet would be the worse bug. The id finds the owner in one query; the address bought nothing.
+
+### Files
+
+| File | Why |
+|---|---|
+| `backend/src/services/storeOnboardingService.js` | The store id only, and both log lines redacted. |
+| `backend/tests/unit/storeOnboarding.test.js` | 2 new tests: the address never reaches the logs, and the provider's own error text cannot smuggle it in. Its `emailService` mock now exposes the **real** `redactEmails` via `jest.requireActual` — the pattern `adminAlertEmails.test.js` already uses — because a mirrored regex would pass by construction and prove nothing about what ships. |
+| `backend/tests/unit/storeRejectService.test.js` | 1 new test for the rejection line, same guard. |
+| `docs/FOUND_ISSUES.md` | FI-401 closed; FI-406 recorded (the `storeSplit` false alarm below). |
+
+The tests assert on **what `console.error` was actually called with**, every argument of every call joined — not on the format string. An address can arrive through either, which is the whole point.
+
+### Verified
+
+Targeted: `storeOnboarding` + `storeRejectService` **30 of 30**.
+
+Mutation-checked three ways, each restored and re-verified byte-identical afterwards:
+
+| Mutation | Result |
+|---|---|
+| `owner=${owner.email}` put back in the template | **2 of 24 fail** |
+| `redactEmails(err.message)` → `err.message` (welcome) | **1 of 24 fails** |
+| the same, on the rejection line | **1 of 6 fails** |
+
+Swept the rest of the backend: **no other log line in `backend/src` interpolates an email variable.** FI-401 was the only one.
+
+Full backend suite on this branch: **202 suites / 3315 tests, 1 suite / 1 test failed** in 837 s.
+
+The one failure is **`storeSplit.test.js`, and it is a false alarm that is now FI-406.** Its privacy assertion — that no bank account number is anywhere on the payment row — is partly made with `not.toContain('7890')`, the last four of the fixture's account number. The row carries three uuids, and this run drew `order_id = af279fe5-9961-4239-9300-f93cc7e78902`, whose tail contains `7890`. **Nothing leaked.** Nothing in this PR touches payments, splits or subaccounts, and a re-run passes 19 of 19 with different uuids. Recorded rather than fixed, per the standing rule — but it is the most alarming false alarm CI could produce, so it is worth fixing soon.
+
+Both of the baseline's usual environmental failures (`unpaidStockHold`, `partnerStoresMigration` — FI-402) **passed** in this run.
+
+---
+
 ## 2026-12-29 — Stage 0 PR 11: the guided setup checklist in the store portal (`feat/store-setup-checklist`)
 
 **Records FI-404. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays off, nothing on production. One backend field and a portal screen — there is no OTA in this PR.**

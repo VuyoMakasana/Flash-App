@@ -16,6 +16,9 @@
 jest.mock('../../src/services/emailService', () => ({
   sendStoreWelcomeEmail: jest.fn().mockResolvedValue({ messageId: 'x' }),
   sendStoreApplicationRejectedEmail: jest.fn().mockResolvedValue({ messageId: 'y' }),
+  // The REAL redactEmails (FI-401), so the log guard below proves the
+  // redaction that ships rather than a copy of its regex.
+  redactEmails: jest.requireActual('../../src/services/emailService').redactEmails,
 }));
 
 const emailService = require('../../src/services/emailService');
@@ -61,6 +64,33 @@ describe('rejecting an application', () => {
     expect(result.ok).toBe(true);
     expect(result.emailed).toBe('failed');
     quiet.mockRestore();
+  });
+
+  // FI-401, the rejection half: this line already logged the store id only,
+  // but it interpolated the provider's message verbatim -- and the provider
+  // quotes the address it rejected. Both log lines in this file are redacted.
+  test('a failing rejection email never writes the address to the logs', async () => {
+    const address = 'nomsa.dlamini@example.com';
+    jest.spyOn(Store, 'reject').mockResolvedValue({
+      id: 's1', owner_email: address, owner_name: 'Thandi',
+    });
+    emailService.sendStoreApplicationRejectedEmail.mockRejectedValueOnce(
+      new Error(`The recipient ${address} is on the suppression list`),
+    );
+    const calls = [];
+    const spy = jest.spyOn(console, 'error').mockImplementation((...args) => { calls.push(args); });
+
+    const result = await StoreOnboardingService.reject('s1', 'a1', 'because');
+
+    const text = calls.map((args) => args.map((a) => String(a)).join(' ')).join('\n');
+    spy.mockRestore();
+
+    expect(result.emailed).toBe('failed');
+    expect(text).toContain('s1');
+    expect(text).not.toContain(address);
+    expect(text).not.toMatch(/@/);
+    expect(text).toContain('[address]');
+    expect(text).toContain('suppression list');
   });
 
   test('the happy path reports sent, with the reason and name passed through', async () => {
