@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, act, fireEvent } from '@testing-library/react';
+import { render as rtlRender, screen, act, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 
 /**
  * src/pages/OrdersPolling.test.jsx
@@ -14,6 +15,11 @@ import { render, screen, act, fireEvent } from '@testing-library/react';
  *   - a new pending order is highlighted and counted in the tab title until
  *     the window gets focus or the order is accepted/rejected.
  */
+
+// Stage 0 PR 13: the Orders list now links each order number to its own
+// screen, so these renders need a router context. Nothing else about
+// these tests changed.
+const render = (ui) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 vi.mock('../components/PortalLayout', () => ({ default: ({ children }) => <div>{children}</div> }));
 

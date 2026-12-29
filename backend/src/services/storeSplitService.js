@@ -257,9 +257,27 @@ async function splitForOrder(runner, order) {
 
 /**
  * What goes into payments.metadata. Cents only, plus the subaccount code --
- * never the account number, the bank or the store's name. Nothing here is
- * returned by any customer, store-portal or driver endpoint (no API response
- * reads a payments row; only the admin panel does).
+ * never the account number, the bank or the store's name.
+ *
+ * WHO READS IT BACK (corrected in Stage 0 PR 13). This used to say that no API
+ * response reads a payments row and only the admin panel does. That stopped
+ * being true when the store portal gained the money block on an order:
+ * services/storeOrderMoney.js reads this metadata and serves part of it to the
+ * shop it belongs to.
+ *
+ * What it serves is items_c, commission_c, commission_rate, store_share_c and
+ * observed.subaccount_c -- the shop's own numbers. The subaccount code, the
+ * transaction charge, the bearer and Flash's own paystack_c/integration_c
+ * figures still never leave the server.
+ *
+ * THAT IS ENFORCED BY CONSTRUCTION, NOT BY A LIST. Every response in
+ * storeOrderMoney is built field by field and nothing spreads this object, so
+ * a key added here is private by default: publishing it takes a new line in a
+ * return statement, which shows up in review and fails that service's response
+ * tests until it is meant. (It briefly had an allow-list as well, described as
+ * the privacy boundary; a mutation check proved the list decorative -- adding
+ * `subaccount_code` to it changed no response -- so it was removed rather than
+ * left to give false cover. See that file's header.)
  */
 function splitMetadata(expected) {
   return {

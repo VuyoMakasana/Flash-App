@@ -4,6 +4,72 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-29 — Stage 0 PR 13: the money on each order, in the store portal (`feat/store-order-money`)
+
+**Closes FI-407 and FI-409. Records FI-408 and FI-410. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays false, nothing on production.**
+
+### What this adds
+
+A shop can now open one of its own orders and see what the money on it did: the item value, Flash's commission with the rate that was applied, the shop's own share, and one line saying the card payment was split by Paystack. It can also see this week's and this month's totals on Analytics, including anything recorded as owed back to Flash after a refund.
+
+**Every figure is the server's.** The portal computes no money rule of its own: `storeOrderMoney.js` decides what an order's money means and hands the screen a `state`, and the screen renders the state it is given. A copy of "items minus commission" in React could not be tested against the split that actually ran and would disagree with reality on exactly the orders that matter — a mismatched split, a partial refund.
+
+### The five states, and the exact wording
+
+| State | What the shop sees |
+|---|---|
+| `paid` | The breakdown, then *"Paid by card, split by Paystack."* and *"Paystack pays your share into your bank account."* |
+| `checking` | *"Flash is checking this payment"* — *"Paystack's record of this payment doesn't match what we expected, so we're not showing you a share we can't stand behind yet. Nothing is wrong with your order — we'll sort this out and this page will update."* **No figures at all.** |
+| `unpaid` | *"Not paid yet. The breakdown appears once the customer's card payment goes through."* |
+| `no_split` | *"Flash's own stock — there's no store split on this order."* |
+| `unavailable` | *"We couldn't load the money on this order. Your order itself is fine."* |
+
+Refunds, per the founder's wording decision: **"That's your share of a refunded order. Flash will contact you about settling it."** — and nothing else. The recovery method is still an open agreement decision, so the screen promises neither an invoice nor an automatic deduction. Settled and written-off rows say *"Already settled. Nothing to pay."* and *"Written off by Flash. Nothing to pay."*
+
+**No payout timing, anywhere, in any state.** Paystack's settlement timing for a subaccount has never been confirmed in writing, so one sentence is the whole promise. A unit test scans every constant for timing words, so a helpful "within 2 business days" added later fails without anyone having to remember the rule.
+
+### Why `checking` shows nothing
+
+`orderChargeService` writes `split_mismatch` straight from `storeSplitService.checkAppliedSplit`, which already flags an observed subaccount figure that differs from the expected one. That one flag is the whole definition of "in doubt" — this service reads it and does not re-derive the comparison, which would be a second definition free to drift from the one the admin panel and the mismatch alert both read. Where Flash does not yet know what happened, a shop owner is shown nothing rather than a number they could not tell apart from a settled one.
+
+### Two bugs found on the way
+
+- **FI-409 (High):** `GET /api/store-orders/:orderId` returned `o.*` — all 60 columns — handing a partner shop the customer's delivery address and coordinates, both phone numbers, and Flash's own `driver_payout` and `cancellation_penalty`. Now an explicit 17-column store-safe list with `u.name`/`d.name` only and **no phone numbers at all**. The order **list** endpoint was already an explicit 10-column select — checked, not assumed.
+- **FI-407 (Medium):** a return's reverse-delivery order counted as a paid sale on the shop's Analytics tile. Both counting queries now use the one definition, `PAID_SALE_SQL`. Returns stay visible in the Orders list; they leave the counts and the sums only.
+
+### One order is one shop's items — confirmed, not assumed
+
+The money block would be wrong on a mixed basket, so this was checked before it was built. `Order.create` throws *"Your basket contains items from more than one store"* when the basket spans stores, and `store_id` is **derived** from the basket, never accepted from the caller. Only two `INSERT INTO orders` statements exist; the other copies the parent order's single `store_id`.
+
+### One place that decides which SAST day a timestamp is in
+
+`orders.created_at` and `payments.created_at` are `timestamp` **without** time zone holding UTC digits; `store_refund_recoveries.created_at` is `timestamptz`. Using the wrong day expression moves everything after 22:00 SAST into the neighbouring day, week or month. Both expressions were already written out twice in `DigestStats`; they are now `utils/sastWindow.js`, which `DigestStats` and the new summary both read. The `DigestStats` SQL was proven byte-identical before and after, and its tests pass unchanged (45 of 45).
+
+### Files
+
+| File | Why |
+|---|---|
+| `backend/src/utils/sastWindow.js` | **New.** The one definition of the SAST day boundary, plus `weekStart`/`monthStart` (Monday, matching the Monday shop email). |
+| `backend/src/models/DigestStats.js` | Its two local day expressions replaced by the shared ones. Byte-identical SQL. |
+| `backend/src/services/storeOrderMoney.js` | **New.** The one definition of what a shop is told about its order money: five states, the refund wording, and the summary SQL. |
+| `backend/src/controllers/storeOrderController.js` | FI-409's column list; the money block for owner/store manager only; the week/month summaries; FI-407 on both counting queries. |
+| `backend/src/services/storeSplitService.js` | **Comment only** — its claim that no store endpoint reads a payments row is no longer true, and now names the first reader. |
+| `flash-store-portal/src/pages/OrderDetailPage.jsx` | **New.** One order, with the money on it. Every sentence an exported constant. |
+| `flash-store-portal/src/pages/OrdersPage.jsx` | The order number links to it. |
+| `flash-store-portal/src/pages/AnalyticsPage.jsx` | "This week and this month". |
+| `flash-store-portal/src/App.jsx` | The `/orders/:orderId` route. |
+| `flash-store-portal/src/pages/OrdersAlert.test.jsx`, `OrdersPolling.test.jsx` | A `MemoryRouter` wrapper, because the list now holds a `Link`. Nothing else about them changed. |
+| Tests | `tests/unit/storeOrderMoney.test.js` (new), `tests/unit/storeOrderController.test.js` (appended), `tests/integration/storeOrderMoney.test.js` (new), `OrderDetailPage.test.jsx` (new), `AnalyticsPeriods.test.jsx` (new). |
+
+### Verification
+
+Real numbers are in the PR body. Nine mutation checks were run, every one caught — including one that **found a real flaw**: a `pick()` allow-list described in this service's own header as "the privacy boundary" turned out to be decorative (adding `subaccount_code` to it changed no response and failed no test, because nothing ever spread the picked object). It was removed rather than wired up, and the header now says plainly that the field-by-field construction is the boundary. A guard that looks protective and is not is worse than no second guard: the next person adds `...split` believing the list covers them.
+
+### Open
+
+- **FI-408** (the same return miscount in the digest and admin stats) and **FI-410** (the Orders list's `o.total` sitting beside the new money block) are recorded, not fixed, on the founder's instruction.
+- PR 14 adds the weekly Monday shop email, the support contact, and FI-404's announcement.
+
 ## 2026-12-29 — FI-401: the owner's email address out of the logs (`fix/fi401-owner-email-in-logs`)
 
 **Closes FI-401. Three lines of production code. No migration, no dependency, no env var, no app or portal change, nothing on production.**

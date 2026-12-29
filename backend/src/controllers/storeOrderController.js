@@ -7,6 +7,56 @@ const {
   rejectPendingAcceptance,
   markReadyForPickup,
 } = require("../services/orderStateMachineService");
+const storeOrderMoney = require("../services/storeOrderMoney");
+const { weekStart, monthStart } = require("../utils/sastWindow");
+const { sastDateKey } = require("../jobs/cronRunner");
+
+// ── WHO SEES THE MONEY ON AN ORDER (founder's decision, 2026-12-29) ─────────
+//
+// Owner and Store Manager only. Sales Staff can see and action orders -- that
+// is this router's role set -- but FLASH_STORE_ADMIN_DESIGN.md §5.3 does not
+// grant them financials, and commission is a financial. Finance is the mirror
+// case: it sees financials but is not on this router at all, so it reads the
+// same money on the Analytics screen instead.
+//
+// DELIBERATELY NOT a change to either router's roles. Adding Finance here
+// would also hand it Accept/Reject, because the whole router shares one
+// requireStoreRole call -- a wider change than the question asked for.
+const MONEY_VISIBLE_ROLES = ["owner", "store_manager"];
+
+// ── FI-409: THE STORE-SAFE COLUMNS OF AN ORDER ─────────────────────────────
+//
+// getOrder used to select `o.*` -- all 60 columns of the orders row. It never
+// leaked, for one reason only: nothing called it. storeApi.getOrder existed in
+// the portal and was called from nowhere, exactly as getShopStatus was before
+// PR 11. This PR gives it its first caller, so the response is an ALLOW-LIST
+// from here on: a column added to `orders` later is excluded by default rather
+// than published by default.
+//
+// What `o.*` was handing a shop, beyond the customer_phone the founder asked
+// to be dropped:
+//   dropoff_address, dropoff_lat, dropoff_lng  - the customer's home address
+//   driver_payout, cancellation_penalty        - Flash's own economics
+//   driver_phone (joined)                      - the driver's contact
+// The customer's delivery code (cash_otp_plain/cash_otp_hash) was NOT among
+// them: middleware/stripOrderSecrets.js strips those from every JSON response
+// app-wide, which is why the allow-list does not need to mention them -- but
+// it does not list them either, so both guards hold independently.
+//
+// driver_name stays and driver_phone goes (founder, 2026-12-29): a shop with a
+// pickup problem contacts Flash, not the driver.
+const ORDER_DETAIL_COLUMNS = [
+  "o.id", "o.order_number", "o.status", "o.payment_status", "o.payment_method",
+  "o.delivery_mode", "o.time_slot",
+  "o.subtotal", "o.delivery_fee", "o.total",
+  "o.created_at", "o.updated_at", "o.pickup_photo_at", "o.delivered_at",
+  // The shop's OWN address -- where the driver collects. Not the customer's.
+  "o.pickup_address",
+  // Needed for the ownership check below, and it is the shop's own id.
+  "o.store_id",
+  // So a return can be labelled as one rather than looking like a R0 sale.
+  "o.is_return_order",
+].join(", ");
 
 // Admin Platform Phase 3 (docs/audits/FLASH_STORE_ADMIN_DESIGN.md §4/§6.4) —
 // the Store Admin Portal's real Orders screen backend. Every handler here
@@ -84,8 +134,13 @@ class StoreOrderController {
   static async getOrder(req, res) {
     try {
       const result = await db.query(
-        `SELECT o.*, u.name as customer_name, u.phone as customer_phone,
-                d.name as driver_name, d.phone as driver_phone,
+        `SELECT ${ORDER_DETAIL_COLUMNS},
+                -- The stamped commission, read for the money block only. It is
+                -- deleted from the response below for a role that may not see
+                -- money, so it is never served to Sales Staff.
+                o.store_commission, o.commission_rate_applied,
+                u.name as customer_name,
+                d.name as driver_name,
                 json_agg(json_build_object(
                   'id', oi.id, 'product_name', oi.product_name, 'size', oi.size,
                   'quantity', oi.quantity, 'total_price', oi.total_price
@@ -95,19 +150,102 @@ class StoreOrderController {
          LEFT JOIN drivers d ON d.id = o.driver_id
          LEFT JOIN order_items oi ON oi.order_id = o.id
          WHERE o.id = $1
-         GROUP BY o.id, u.name, u.phone, d.name, d.phone`,
+         GROUP BY o.id, u.name, d.name`,
         [req.params.orderId],
       );
       if (!result.rows.length) return res.status(404).json({ error: "Order not found" });
 
       const order = result.rows[0];
+      // 404, never 403: a compromised Store A account must not learn that a
+      // given order id is real but somebody else's. The same anti-enumeration
+      // convention Order.getByIdWithDetails uses, and the reason the money
+      // block below is built only AFTER this check passes -- a store that
+      // cannot see an order cannot see a single figure from it either.
       if (String(order.store_id) !== String(req.storeId)) {
         return res.status(404).json({ error: "Order not found" });
       }
-      res.json({ order });
+
+      if (!MONEY_VISIBLE_ROLES.includes(req.storeRole)) {
+        delete order.store_commission;
+        delete order.commission_rate_applied;
+        return res.json({ order });
+      }
+
+      res.json({ order, money: await StoreOrderController._moneyFor(order) });
     } catch (err) {
       console.error("[StoreOrder] getOrder error:", err.message);
       res.status(500).json({ error: "Failed to fetch order" });
+    }
+  }
+
+  /**
+   * "This week" and "this month" for one store, in SAST calendar terms.
+   *
+   * Two periods, two reads each, all four in parallel. Never throws: the rest
+   * of the Analytics screen is useful without these, so a failure returns
+   * nulls and the screen leaves the block out rather than showing a zero that
+   * reads as "you sold nothing".
+   */
+  static async _periodSummaries(storeId) {
+    const today = sastDateKey();
+    const periods = {
+      week: { from: weekStart(today), to: today },
+      month: { from: monthStart(today), to: today },
+    };
+    const out = {};
+    await Promise.all(Object.entries(periods).map(async ([key, range]) => {
+      try {
+        const [summaryRes, owedRes] = await Promise.all([
+          db.query(storeOrderMoney.summarySql(), [storeId, range.from, range.to]),
+          db.query(storeOrderMoney.owedSql(), [storeId, range.from, range.to]),
+        ]);
+        out[key] = {
+          ...range,
+          ...storeOrderMoney.buildSummary({
+            summaryRow: summaryRes.rows[0] || {},
+            owedRow: owedRes.rows[0] || {},
+          }),
+        };
+      } catch (err) {
+        // Ids and a date range only.
+        console.error(`[StoreOrder] ${key} summary failed for store ${storeId}: ${err.message}`);
+        out[key] = null;
+      }
+    }));
+    return out;
+  }
+
+  /**
+   * The money block for an order this store has already been proved to own.
+   *
+   * Never throws: a failed read becomes the `unavailable` state rather than a
+   * 500, because the order screen itself is useful without it and an owner who
+   * can see their order should not lose it to a payments hiccup.
+   */
+  static async _moneyFor(order) {
+    try {
+      const [paymentRes, recoveryRes] = await Promise.all([
+        db.query(
+          `SELECT metadata FROM payments
+            WHERE order_id = $1 AND status = 'paid'
+            ORDER BY created_at DESC LIMIT 1`,
+          [order.id],
+        ),
+        db.query(
+          `SELECT amount, status, cause FROM store_refund_recoveries
+            WHERE order_id = $1 ORDER BY created_at ASC`,
+          [order.id],
+        ),
+      ]);
+      return storeOrderMoney.describeOrderMoney({
+        order,
+        payment: paymentRes.rows[0] || null,
+        recoveries: recoveryRes.rows,
+      });
+    } catch (err) {
+      // Ids only -- no amount, no store name, no customer.
+      console.error(`[StoreOrder] money read failed for order ${order.id}: ${err.message}`);
+      return { state: storeOrderMoney.STATES.UNAVAILABLE, refunds: { items: [], owedRand: 0 } };
     }
   }
 
@@ -193,15 +331,27 @@ class StoreOrderController {
       // figure sits beside it.
       const [summaryRes, dailyRes, popularRes] = await Promise.all([
         db.query(
+          // FI-407: `AND is_return_order IS NOT TRUE`. A return's reverse-
+          // delivery order is written with payment_status 'paid' and
+          // subtotal 0 (Return.js), so every return was adding 1 to this
+          // count at R0.00 -- a shop saw "13 orders" for 12 sales. A return
+          // is not a sale. It stays visible in the Orders list and leaves the
+          // counts and sums only, and the same clause is on the new week/month
+          // summary below so the two can never disagree.
           `SELECT COUNT(*) as order_count, COALESCE(SUM(subtotal), 0) as revenue
            FROM orders WHERE store_id = $1 AND payment_status = 'paid'
+             AND is_return_order IS NOT TRUE
              AND created_at >= NOW() - ($2 || ' days')::interval`,
           [req.storeId, days],
         ),
         db.query(
+          // Same clause, same reason: the daily chart has to add up to the
+          // tile above it.
           `SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS day, COUNT(*) AS orders, COALESCE(SUM(subtotal), 0) as revenue
            FROM orders
-           WHERE store_id = $1 AND payment_status = 'paid' AND created_at >= NOW() - ($2 || ' days')::interval
+           WHERE store_id = $1 AND payment_status = 'paid'
+             AND is_return_order IS NOT TRUE
+             AND created_at >= NOW() - ($2 || ' days')::interval
            GROUP BY day ORDER BY day ASC`,
           [req.storeId, days],
         ),
@@ -220,6 +370,12 @@ class StoreOrderController {
           orderCount: parseInt(summaryRes.rows[0].order_count, 10),
           revenue: parseFloat(summaryRes.rows[0].revenue),
         },
+        // Stage 0 PR 13. Calendar week and calendar month in SAST, which is a
+        // different question from this screen's rolling "last N days" and
+        // cannot be expressed by it. The week starts on MONDAY so that "this
+        // week" means the same week as the Monday-morning shop email -- the
+        // two are read by the same person and must not disagree.
+        periods: await StoreOrderController._periodSummaries(req.storeId),
         daily: dailyRes.rows.map((r) => ({ day: r.day, orders: parseInt(r.orders, 10), revenue: parseFloat(r.revenue) })),
         popularItems: popularRes.rows.map((r) => ({
           productName: r.product_name,

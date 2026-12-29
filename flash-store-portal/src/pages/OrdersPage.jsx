@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { storeApi } from '../services/api';
 import { statusInfo } from '../utils/orderStatus';
 import PortalLayout from '../components/PortalLayout';
@@ -253,7 +254,11 @@ function OrderRow({ order, actions, actioning, isNew = false, deadline = null })
     <div className={isNew ? 'order-row order-row-new' : 'order-row'} data-new={isNew ? 'true' : undefined}>
       <span className={`status-dot status-${tone}`} />
       <div className="order-row-main">
-        <strong>{order.order_number}</strong>
+        {/* Stage 0 PR 13: the order number is the way in to the order's own
+            screen, where the money on it lives. A Link, not an <a>: a store
+            owner on a phone mid-shift must not lose the page (and its poll,
+            socket and unseen-order state) to a full reload. */}
+        <strong><Link to={`/orders/${order.id}`}>{order.order_number}</Link></strong>
         <span>{order.customer_name || 'Customer'}</span>
         <span className={`status-label status-${tone}`}>{label}</span>
         <span>R{Number(order.total).toFixed(2)}</span>
