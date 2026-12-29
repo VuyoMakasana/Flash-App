@@ -38,6 +38,7 @@ d('the evening digest against a real database', () => {
 
   const JOB = 'test-evening-digest-claim';
   const createdOrderIds = [];
+  const createdStoreIds = [];
 
   beforeAll(() => {
     pool = require('../../src/config/database');
@@ -50,6 +51,9 @@ d('the evening digest against a real database', () => {
     if (createdOrderIds.length) {
       await pool.query('DELETE FROM order_cancellations WHERE order_id = ANY($1::uuid[])', [createdOrderIds]);
       await pool.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [createdOrderIds]);
+    }
+    if (createdStoreIds.length) {
+      await pool.query('DELETE FROM stores WHERE id = ANY($1::uuid[])', [createdStoreIds]);
     }
     await pool.query('DELETE FROM public.daily_job_runs WHERE job_name LIKE $1', ['test-%']);
     await pool.end();
@@ -208,6 +212,45 @@ d('the evening digest against a real database', () => {
       expect(after2.total - before2.total).toBe(1);
       expect(after2.noDriver - before2.noDriver).toBe(1);
     });
+
+    // Stage 0 PR 10 (FI-354). stores.created_at is timestamptz -- checked
+    // against information_schema, not assumed -- so storeApplicationsToday
+    // uses tzDay(). A shop that applied at 22:30 UTC applied on the NEXT SAST
+    // day, which is the assertion that fails if the wrong expression is used.
+    test('a shop that applied at 22:30 UTC counts towards the NEXT SAST day', async () => {
+      const before1 = await DigestStats.storeApplicationsToday(SAST_DAY_1);
+      const before2 = await DigestStats.storeApplicationsToday(SAST_DAY_2);
+
+      const r = await pool.query(
+        `INSERT INTO stores (name, status, is_active, owner_name, owner_email, owner_phone, address, created_at)
+         VALUES ($1, 'pending', false, 'Boundary Owner', $2, '0800000000', '1 Test Road', $3::timestamptz)
+         RETURNING id`,
+        [`digest-boundary-${Date.now()}`, `digest-boundary-${Date.now()}@flash.invalid`, LATE_UTC],
+      );
+      createdStoreIds.push(r.rows[0].id);
+
+      const after1 = await DigestStats.storeApplicationsToday(SAST_DAY_1);
+      const after2 = await DigestStats.storeApplicationsToday(SAST_DAY_2);
+
+      expect(after1 - before1).toBe(0);
+      expect(after2 - before2).toBe(1);
+    });
+
+    test('a shop that applied at 21:30 UTC counts towards the day it is still in', async () => {
+      const before1 = await DigestStats.storeApplicationsToday(SAST_DAY_1);
+      const before2 = await DigestStats.storeApplicationsToday(SAST_DAY_2);
+
+      const r = await pool.query(
+        `INSERT INTO stores (name, status, is_active, owner_name, owner_email, owner_phone, address, created_at)
+         VALUES ($1, 'pending', false, 'Boundary Owner', $2, '0800000000', '1 Test Road', $3::timestamptz)
+         RETURNING id`,
+        [`digest-boundary-e-${Date.now()}`, `digest-boundary-e-${Date.now()}@flash.invalid`, EVENING_UTC],
+      );
+      createdStoreIds.push(r.rows[0].id);
+
+      expect(await DigestStats.storeApplicationsToday(SAST_DAY_1) - before1).toBe(1);
+      expect(await DigestStats.storeApplicationsToday(SAST_DAY_2) - before2).toBe(0);
+    });
   });
 
   // ─── 3. Every counting query actually runs ───────────────────────────────
@@ -225,6 +268,10 @@ d('the evening digest against a real database', () => {
       ['reports', ['chatReports', 'feedReports', 'returnsRequested', 'storeApplications', 'driversSuspended']],
       ['digestTier', ['lowRatings', 'driverSignups', 'contactMessages', 'waitlistSignups']],
     ];
+
+    test('storeApplicationsToday returns a number against the real stores table', async () => {
+      await expect(DigestStats.storeApplicationsToday(SAST_DAY_1)).resolves.toEqual(expect.any(Number));
+    });
 
     test.each(shapes)('%s returns numbers for every field', async (method, fields) => {
       const result = await DigestStats[method](SAST_DAY_1);

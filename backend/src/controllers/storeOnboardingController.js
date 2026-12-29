@@ -5,6 +5,8 @@ const bcrypt = require('bcryptjs');
 const pool = require('../config/database');
 const Store = require('../models/Store');
 const StoreUser = require('../models/StoreUser');
+const alertService = require('../services/alertService');
+const storeReview = require('../services/storeReview');
 const { validationResult } = require('express-validator');
 
 // Phase 3 — self-service store onboarding.
@@ -71,6 +73,37 @@ class StoreOnboardingController {
       await client.query(`UPDATE store_users SET is_active = false WHERE store_id = $1`, [store.id]);
 
       await client.query('COMMIT');
+
+      // ── Tell Flash a shop applied (Stage 0 PR 10, FI-354) ───────────────
+      //
+      // AFTER THE COMMIT, NEVER AWAITED, AND BEHIND A CATCH NET -- the proven
+      // alert pattern (FI-313). The application has already succeeded by this
+      // point, and an alert problem must never become the applicant's problem:
+      // a Resend outage must not turn a saved application into a 500 that
+      // invites them to apply again.
+      //
+      // ONLY ON A REAL CREATION. The duplicate-email branch below returns the
+      // same 201 after a ROLLBACK, on purpose, so the endpoint cannot be used
+      // to test which addresses are registered -- and it must not alert, or
+      // the alert would announce a shop that does not exist and would hand
+      // that same probe to anyone watching the founder's inbox.
+      //
+      // THE BODY IS AN ID AND A LINK. The application carries the shop's name,
+      // the owner's name, their email, their phone number and an address; none
+      // of it goes in an alert (founder's condition, 2026-12-25). The review
+      // screen behind the admin login is where those belong.
+      alertService.raise({
+        event: 'store_application',
+        lines: [
+          `Store: ${store.id}`,
+          'A new shop applied through the store portal.',
+          'Nothing is live: the shop and its owner\u2019s login are both switched off '
+            + 'until you approve it.',
+        ],
+        link: storeReview.adminStoreLink(store.id),
+      }).catch((err) => {
+        console.error('[StoreOnboarding] application alert failed:', err.message);
+      });
 
       // Deliberately does not echo the store id back. An applicant has no use
       // for it before approval, and returning it would let anyone probe whether

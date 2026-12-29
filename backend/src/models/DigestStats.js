@@ -21,7 +21,7 @@ const { ORDER_STATES } = require('../services/orderStateMachineService');
 //                           columns, chat_reports, feed_reports,
 //                           driver_penalties, driver_ratings, app_ratings,
 //                           marketing_applications, marketing_waitlist,
-//                           marketing_contact_messages
+//                           marketing_contact_messages, stores
 //   timestamp (no zone)  -- orders.created_at, payments.created_at,
 //                           drivers.created_at, return_requests.created_at
 //
@@ -279,6 +279,35 @@ class DigestStats extends BaseModel {
         WHERE rr.status = 'approved' AND o.status = 'completed'`,
     );
     return n((result.rows[0] || {}).waiting);
+  }
+
+  /**
+   * How many shops applied through the store portal today (Stage 0 PR 10).
+   *
+   * NOT the same thing as the `store_applications` count in reports() above,
+   * which counts `marketing_applications WHERE applicant_type = 'seller'` --
+   * the website's "sell with us" form, which emails on every submission
+   * through routes/marketingRoutes.js. THIS counts real `stores` rows, each
+   * with an owner login attached, created by the portal's own application
+   * endpoint. The two are different events with different follow-ups, which
+   * is why the digest names them differently (FI-354).
+   *
+   * `stores.created_at` is timestamptz -- checked against information_schema
+   * on the test database rather than assumed, because picking the wrong one of
+   * this file's two day expressions moves everything after 22:00 SAST onto the
+   * wrong day. So tzDay(), not utcDay().
+   *
+   * The status is deliberately NOT filtered. A shop that applied this morning
+   * and was approved this afternoon still applied today, and a day count that
+   * quietly dropped it would make the digest disagree with the founder's own
+   * memory of the day.
+   */
+  static async storeApplicationsToday(sastDate) {
+    const result = await this.query(
+      `SELECT count(*)::int AS applied FROM stores WHERE ${tzDay('created_at')}`,
+      [sastDate],
+    );
+    return n((result.rows[0] || {}).applied);
   }
 
   /**

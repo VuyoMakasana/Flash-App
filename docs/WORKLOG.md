@@ -107,6 +107,102 @@ Backend first (the `state` field), then the portal build. It is safe either way 
 
 ---
 
+## 2026-12-29 — Stage 0 PR 10: the store sign-up alert and the digest's shops section (`feat/store-signup-alert`)
+
+**Closes FI-354. Fixes FI-400 (the PR 9 review screen was broken in production). Records FI-401 and FI-402. No migration, no dependency, no env var, no app change, `partner_stores` stays off, nothing on production. Backend only — there is no OTA and no portal build in this PR.**
+
+### What was wrong
+
+A shop that applied through the store portal told nobody. `storeOnboardingController.apply()` created the `stores` row and the owner's `store_users` row in one transaction, committed, and returned `201` — with no `raise()` and no direct sender, in the controller **or** in its router (both checked, which is the rule the withdrawn FI-351 left behind). An application sat in the table until somebody happened to open the admin panel.
+
+The digest did not cover it either. Its "Store applications" line counts `marketing_applications WHERE applicant_type = 'seller'` — the **website** "sell with us" form, which really does email on every submission (`routes/marketingRoutes.js` → `sendMarketingLeadEmail`). So the line was true and the label was misleading: it read as though it covered the portal, and it never has.
+
+### The alert
+
+`store_application` already existed in `ALERT_EVENTS` with `channels: []` — WhatsApp-tier — **and no call site at all**, so it reached nobody twice over. It is email-tier now, with the founder's subject: *a new shop applied through the store portal*.
+
+It is raised **after the COMMIT, never awaited, behind a catch net** (the FI-313 pattern): the application has already succeeded, and a Resend outage must not turn a saved application into a `500` that invites the applicant to apply again.
+
+It is raised **only on a real creation**. The duplicate-email branch returns the same `201` after a `ROLLBACK`, on purpose, so the endpoint cannot be used to test which addresses are registered — and it must not alert, or the alert would announce a shop that does not exist *and* hand that same probe to anyone who can see the founder's inbox.
+
+The body is an id and a link:
+
+```
+Store: <uuid>
+A new shop applied through the store portal.
+Nothing is live: the shop and its owner's login are both switched off until you approve it.
+Open: https://api.flashdelivery.co.za/admin-panel/pages/storeReview?storeId=<uuid>
+```
+
+The application itself carries five personal fields — the shop's name, the owner's name, their email, their phone number and an address. None of them is in the alert, and that is **mutation-checked**, not asserted and hoped for: putting the name, owner and email into the body makes `tests/unit/storeApplicationAlert.test.js` fail (1 of 9). The sweep in `alertStageA2.test.js` was deliberately not extended to this controller — that sweep fails a file for *reading* a personal field at all, which is right for a controller that only reports and wrong for one whose whole job is to save a name and an address (and it is the sweep whose blind spot is FI-399).
+
+### The digest's shops section
+
+```
+SHOPS
+New applications waiting for you: 2 (1 arrived today)
+Shops ready for a test order: 1
+Shops that lost a gate and are hidden from customers: 0
+```
+
+The three counts come from `storeReview.listForReview()` — **the same read model the admin review screen renders and the same bucketing the gate-watch alert uses**. A count written here would have been a second definition of "needs attention", free to drift from the screen the founder opens from this very email. The bucket keys are read from `storeReview.BUCKETS`, so a renamed bucket is a loud failure rather than a line that quietly reads 0 for ever.
+
+They are **true right now**, not totals for the day: "two applications are waiting" is the useful number, where a day count would say nothing about the four still sitting there from last week. The day figure is the parenthesis, from `DigestStats.storeApplicationsToday()`.
+
+That reader uses `tzDay()`, because `stores.created_at` is `timestamptz` — checked against `information_schema` on the test database rather than assumed, since picking the wrong one of that file's two day expressions moves everything after 22:00 SAST onto the wrong day. Mutation-checked at the boundary: swapping it to `utcDay()` fails the new 22:30 UTC test.
+
+An unreadable read says "could not be read" rather than printing 0, through the existing `safely()` wrapper, and an unreadable section is never a quiet day.
+
+**A shop applying today is not a quiet day**; the three bucket counts are deliberately *not* in the quiet-day rule, because they are standing state — a day on which two applications simply carried on waiting is still a quiet day. Both directions are tested.
+
+**The relabel:** `Store applications: N` → `Seller enquiries from the website form: N`, approved by the founder. It stays in the "already email you" section, because that form really does email.
+
+**The digest's own header comment was stale the moment this shipped** and was corrected with it: eleven WhatsApp-tier events became ten, and the five "already emailed by their own senders" became four. `store_application` was in that list of five wrongly — the sender it was credited with belongs to the website form, while the portal path alerted nobody. The count is asserted from the table itself, not from memory: ten events are instant with no channel.
+
+### FI-400 — the PR 9 review screen was down
+
+Found while reading for this PR, and fixed in it because this PR's alert links straight at that screen.
+
+`services/storeReview.js` imported the pool as `const { pool } = require('../config/database')`, but that module ends with `module.exports = pool`. So the named import was `undefined`, it was the default `runner`, and **both** production callers pass no runner (`adminPanel.js`'s `storeReview` page handler). Every load threw `TypeError: Cannot read properties of undefined (reading 'query')`.
+
+All 32 of PR 9's tests passed because every one of them passes `runner: pool` explicitly. Two tests in `tests/integration/storeReview.test.js` now call `listForReview()` and `detailForStore()` with **no runner at all** — and reverting the one-line fix makes exactly those two fail, with exactly the production error.
+
+### Files
+
+| File | Why |
+|---|---|
+| `backend/src/services/alertService.js` | `store_application` moved from `channels: []` to email-tier, with the founder's subject and a note on why it is not the website form. |
+| `backend/src/controllers/storeOnboardingController.js` | Raises it after the COMMIT, un-awaited, behind a catch net, and only on a real creation. |
+| `backend/src/services/eveningDigestService.js` | The SHOPS section from storeReview's buckets; the website line relabelled; the quiet-day rule; the stale header arithmetic corrected. |
+| `backend/src/models/DigestStats.js` | `storeApplicationsToday()`, and `stores` added to the header's timestamptz list. |
+| `backend/src/services/storeReview.js` | FI-400: the one-line pool import, with the reason it was invisible to 32 passing tests. |
+| `backend/tests/unit/storeApplicationAlert.test.js` | New, 9 tests: raised once, never on a duplicate or a failure, no personal data, the link, and the applicant never waits for or suffers from the alert. |
+| `backend/tests/unit/eveningDigest.test.js` | 6 new tests for the section, the relabel, the quiet-day rule both ways, and an unreadable read; `stubStats` gained the two shops reads. |
+| `backend/tests/unit/storeAlertBodies.test.js` | A cross-reference to the new file, so the two body guards stay discoverable together. Comment only. |
+| `backend/tests/integration/storeOnboardingAlert.test.js` | New, 3 tests: a real row is created and the alert names *that row's* id — the one thing a mocked pool cannot show. |
+| `backend/tests/integration/eveningDigestCounts.test.js` | 3 new tests: the 22:30 UTC boundary for store applications, both directions, and the query against the real schema. |
+| `backend/tests/integration/storeReview.test.js` | 2 new tests for the default runner (FI-400), and it now closes the app pool it pulls in. |
+| `docs/FOUND_ISSUES.md` | FI-354 closed; FI-400, FI-401, FI-402 recorded. |
+
+### Verified
+
+Baseline on untouched `origin/main` (4e1a789): **200 suites / 3289 tests, 2 suites / 29 tests failed** — `unpaidStockHold` (28) and `partnerStoresMigration` (1), both of which **pass in isolation, 49 of 49**. The second is caused by the first: FI-402. Portal baseline: **15 files / 203 tests, all passed**.
+
+After, on this branch: **202 suites / 3312 tests, 1 suite / 1 test failed** in 926 s — `feedModeration.test.js`, which **passes in isolation, 11 of 11**, and is recorded as **FI-403**: its `audits()` helper orders by `created_at, id` where `id` is a random uuid, so a tie in `created_at` randomises the order it then asserts. Nothing in this PR touches the Feed, `feedModeration.js`, any `admin_actions` write, or that test's fixtures (its query is scoped to that file's own admin id and comment id). The baseline's own two failures both **passed** in this run, which is FI-402 from the other side.
+
+Targeted, each run on its own: `storeApplicationAlert` 9/9 · `eveningDigest` 24/24 · `storeReview` unit+integration 16/16 · `eveningDigestCounts` 21/21 · `storeOnboardingAlert` 3/3.
+
+Mutation checks, because a passing assertion proves nothing on its own: personal data put into the alert body → fails (1 of 9); `tzDay` swapped for `utcDay` → fails (1 of 21); the pool import reverted → fails (2 of 16, with the exact production `TypeError`). Each file was restored and re-verified byte-identical afterwards.
+
+### Left open
+
+- **FI-401** — an owner's email address is logged at `storeOnboardingService.js:78`. One line, not changed here; waiting on the founder.
+- **FI-402** — `partnerStoresMigration.test.js` asserts over every row in a shared database.
+- **FI-399** — the alert sweep still only sees property reads. A new alert carrying personal data still needs its own body test.
+- **FI-403** — the Feed moderation audit-order flake above.
+
+---
+
 ## 2026-12-28 — Stage 0 PR 12: the shop page in the customer app (`feat/shop-page`)
 
 **Closes FI-321's customer half. Opens nothing new. No migration, no dependency, no env var, no driver-app change, `partner_stores` stays off, nothing on production. The OTA targets runtime 1.1.0 — no native change.**

@@ -16,6 +16,15 @@
  *      build a split), any account number, provider_response, tokens,
  *      password hashes. Asserted against the real serialised payload, with
  *      real rows present, in the same spirit as storePayoutNoLeak.
+ *
+ *   3. THE DEFAULT RUNNER ACTUALLY WORKS (added in Stage 0 PR 10, FI-400).
+ *      Every test below passes `runner: pool` explicitly, and so all 32 of
+ *      them passed while the screen itself was down: storeReview.js imported
+ *      the pool as `const { pool } = require('../config/database')`, but that
+ *      module does `module.exports = pool`, so the default runner was
+ *      `undefined` and both production callers -- adminPanel.js's storeReview
+ *      page handler, which passes no runner -- threw. One test here therefore
+ *      calls listForReview() with NO runner at all.
  */
 
 const { Pool } = require('pg');
@@ -105,9 +114,34 @@ afterAll(async () => {
   await pool.query('DELETE FROM stores WHERE id = ANY($1::uuid[])', [all]);
   await pool.query('DELETE FROM admins WHERE id = $1', [ids.admin]);
   await pool.end();
+  // requiring storeReview opens the app's own pool; close it too, so this
+  // file leaves no handle behind now that a test uses the default runner.
+  await require('../../src/config/database').end().catch(() => {});
 }, 60000);
 
 const find = (stores, id) => stores.find((s) => s.id === id);
+
+describe('the default runner (FI-400)', () => {
+  test('listForReview() works with no runner, the way the admin page calls it', async () => {
+    // No options object at all -- exactly adminPanel.js's `await
+    // storeReview.listForReview()`. Before the fix this threw
+    // "Cannot read properties of undefined (reading 'query')".
+    const { stores, attention } = await storeReview.listForReview();
+
+    expect(Array.isArray(stores)).toBe(true);
+    // The fixtures this file created are really in there, so this is a real
+    // read and not an empty answer that happens not to throw.
+    expect(find(stores, ids.live)).toBeDefined();
+    expect(attention[storeReview.BUCKETS.NEW_APPLICATION]).toContain(ids.applied);
+  });
+
+  test('detailForStore() works with no runner either', async () => {
+    const detail = await storeReview.detailForStore(ids.live);
+
+    expect(detail).not.toBeNull();
+    expect(detail.store.id).toBe(ids.live);
+  });
+});
 
 describe('the attention list, on real rows', () => {
   test('a pending application shows as a new application', async () => {
