@@ -33,6 +33,8 @@
 // a transfer recipient was the wrong shape anyway, because it is somewhere
 // Flash SENDS money from its own balance. See
 // docs/audits/STORES_STAGE0_DESIGN_RECORD_DEC_2026.md.
+import { SETUP_LANDING_STATES } from './setupLinks';
+
 export const ROLE_NAV = {
   // Feed phase 1, decision 1: owner and store_manager post to the Feed
   // (/api/store-feed refuses every other role with 403).
@@ -45,6 +47,15 @@ export const ROLE_NAV = {
     // looks to customers. Owner only, like Settings and for the same reason
     // -- the backend's /api/store-profile refuses every other role with 403,
     // so this list and that router agree by construction.
+    // Stage 0 PR 11: the five steps to going live, and the one place that
+    // answers "can customers see me yet". Owner only, like /shop and
+    // /agreement -- the backend refuses every other role with 403.
+    //
+    // NOT behind `partner_stores`, deliberately, for the same reason the
+    // Agreement entry is not: four of the five steps are real work whether the
+    // switch is on or off, and the page is written to say so (the "Get paid"
+    // step shows the launch note instead of linking at a 503).
+    { path: '/setup', label: 'Getting started' },
     { path: '/shop', label: 'My shop' },
     // Stage 0 PR 6: hidden until partner_stores is on (see the note above).
     { path: '/payout', label: 'Get paid', feature: 'partner_stores' },
@@ -92,4 +103,29 @@ export function getNavForRole(role, features = null) {
 export function getDefaultRouteForRole(role) {
   const nav = getNavForRole(role);
   return nav.length > 0 ? nav[0].path : '/not-available';
+}
+
+/**
+ * Where to land straight after signing in (Stage 0 PR 11, founder's decision
+ * 2026-12-29).
+ *
+ * An OWNER whose shop is not_yet, waiting_for_flash or hidden lands on the
+ * checklist: those are the three states where there is something to read or
+ * something to do. `live` and `exempt` (Flash Closet) land on their role's
+ * usual screen, because for them that page is a status line and nothing more.
+ *
+ * EVERY UNCERTAIN CASE FALLS BACK to the role's usual screen -- another role,
+ * no status (the call failed, or a backend that predates the field), or a
+ * state this build does not know. An owner must never be stranded on a
+ * checklist because a status call timed out, and `live` is never inferred
+ * here: this function only ever sends somebody TO the checklist, it cannot
+ * keep them off their shop.
+ *
+ * @param {string} role
+ * @param {object|null} shopStatus  the GET /api/store-agreement/status body
+ */
+export function getLandingRoute(role, shopStatus = null) {
+  const fallback = getDefaultRouteForRole(role);
+  if (role !== 'owner' || !shopStatus) return fallback;
+  return SETUP_LANDING_STATES.includes(shopStatus.state) ? '/setup' : fallback;
 }

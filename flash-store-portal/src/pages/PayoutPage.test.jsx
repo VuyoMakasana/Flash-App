@@ -285,9 +285,14 @@ describe('the nav entry is gated too', () => {
     // Nothing else moved. ('Agreement' is Stage 0 PR 8, and sits after
     // 'Get paid' deliberately: it is NOT behind partner_stores, because
     // accepting the agreement is one of the five gates the switch's own
-    // customer filter asks for.)
+    // customer filter asks for. 'Getting started' is Stage 0 PR 11 and is not
+    // behind the switch either, for the same reason -- and it sits AFTER
+    // 'Orders' deliberately, because getDefaultRouteForRole returns nav[0]:
+    // putting it first would silently move where every owner lands. This
+    // exact-array assertion is what caught that when the entry was added.)
     expect(labels({ partner_stores: { enabled: true } })).toEqual([
-      'Orders', 'Inventory', 'Feed', 'Analytics', 'My shop', 'Get paid', 'Agreement', 'Settings',
+      'Orders', 'Inventory', 'Feed', 'Analytics', 'Getting started', 'My shop',
+      'Get paid', 'Agreement', 'Settings',
     ]);
     // No other role has it at all, whatever the switch says.
     for (const role of ['store_manager', 'inventory_staff', 'sales_staff', 'finance']) {

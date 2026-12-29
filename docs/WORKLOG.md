@@ -4,6 +4,109 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2026-12-29 — Stage 0 PR 11: the guided setup checklist in the store portal (`feat/store-setup-checklist`)
+
+**Records FI-404. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays off, nothing on production. One backend field and a portal screen — there is no OTA in this PR.**
+
+### What this is
+
+"Getting started": the five steps to going live, in the owner's own words, each linking to the screen that does it, with one line at the top that answers *can customers see me yet*.
+
+### Most of the backend already existed
+
+PR 8 built `GET /api/store-agreement/status`, which returns the five gates with the founder's approved labels and hints, and `storeApi.getShopStatus()` was already written in the portal — **and called from nowhere**. This PR is the screen it was always meant to have.
+
+### The one thing that had to change, and why it is on the server
+
+`getStatus` answered `live: status.sellable` — all five gates. But while the `partner_stores` switch is **off**, no partner shop is visible to any customer whatever its gates say: `customerStoreFilterSql()` emits only the is-Flash's-own check. A screen reading the gates alone would have told a shop that finished today it was live, while no customer could see it — the screen lying about the one thing it exists to answer.
+
+So the endpoint now also returns `state`, computed from the gates **and** the switch:
+
+| `state` | when |
+|---|---|
+| `exempt` | Flash's own shop |
+| `live` | five gates, switch on |
+| `waiting_for_flash` | five gates, switch **off** |
+| `hidden` | signed off once, now failing an owner gate |
+| `not_yet` | still setting up |
+
+**`hidden` is not decided there.** "Flash signed this shop off and it is now failing something" is already defined once, in `storeReview.bucketFor()`, and it is the same condition `storeGateWatchJob` alerts on — so `getStatus` asks that function. The owner's screen, the founder's review screen and the alert cannot disagree about which shops are hidden, and a test asserts that agreement directly rather than trusting it.
+
+`live` keeps PR 8's meaning exactly — *my side is finished* — so nothing reading it breaks, and the controller says beside it, in writing, that it is not "customers can see me". The switch read is isolated and fails closed: if it cannot be read the shop is `waiting_for_flash`, never `live`, and the five steps still render.
+
+Why the server and not the portal: a copy of that rule in a React page could not be tested against the filter it has to agree with, and would drift. The seven architecture questions were answered for this decision in the approved plan.
+
+### The portal
+
+- **`/setup`, nav label "Getting started"**, owner-only (the endpoint refuses every other role with 403) and **not** behind `partner_stores` — four of the five steps are real work whether the switch is on or off, and the fifth is Flash's.
+- **The nav entry sits after Orders deliberately**, so adding it does not move where an owner lands when no status is known. A test pins that.
+- **Each step links to the screen that does it** — `/shop`, `/payout`, `/agreement`, `/inventory` — from one map in `utils/setupLinks.js`, with a test that every gate the backend can send has a decision recorded, so a sixth gate cannot quietly produce an item with nowhere to go.
+- **Gate 5 has no link** and says why: there is no screen an owner could open, and offering one would be a lie about who does it.
+- **A missing `state` is read as `not_yet`, never as `live`.** That is what makes the deploy order safe in either direction, and it is mutation-checked.
+
+### Where an owner lands after signing in (founder's decision)
+
+An owner whose shop is `not_yet`, `waiting_for_flash` or `hidden` lands on the checklist; `live` and `exempt` land on Orders as they always did. The status read is wrapped: any failure, any other role, any state this build does not know, and they land exactly where they did before. `getLandingRoute()` can only ever send somebody **to** the checklist — it cannot keep them off their shop.
+
+### The exact new wording (all founder-approved, 2026-12-29)
+
+- **live** — Your shop is live. Customers can see it and order from it.
+- **waiting_for_flash** — Everything on your side is done. Flash hasn't opened partner shops to customers yet — we'll email you the day it goes live.
+- **hidden** — Your shop is hidden from customers because: *{the missing steps, in the server's words}*. Fix the steps marked below and it goes back up on its own.
+- **not_yet** — Your shop isn't visible to customers yet. Finish the steps below and we'll do the last one with you.
+- **exempt** — This is Flash's own shop, so the partner checklist doesn't apply to it.
+- **gate 5** — This last one is ours to do. We'll place one real order from your shop, check the money reaches your bank, and tick it off. You don't need to do anything.
+- **"Get paid" while the switch is off** — Payouts open when Flash turns on partner shops. There's nothing to do here yet — we'll email you when you can add your bank account.
+
+Every sentence is an exported constant, so the tests assert the real wording rather than a copy of it. Done/still-to-do is written out in words as well as ticked, because the portal has no screen-reader-only class and an owner reading quickly benefits from it anyway.
+
+### FI-404 — the email those two lines promise does not exist
+
+The founder's own instruction, and the reason it is recorded rather than built: two screens now promise in writing that Flash will email when partner shops open and when payouts open, and no such sender exists. It is **step 2 of the new switch-on checklist in `docs/KILL_SWITCHES.md`**: built, or sent by hand, **before** the switch is flipped — otherwise the portal has made a promise Flash does not keep, to the few shops it most needs to trust it.
+
+### Files
+
+| File | Why |
+|---|---|
+| `backend/src/controllers/storeAgreementController.js` | `state` + `partnerStoresOn`, the five states, and `visibilityState()` which asks `storeReview.bucketFor()` rather than redefining "hidden". |
+| `flash-store-portal/src/pages/SetupPage.jsx` | New. The screen, and every new sentence as an exported constant. |
+| `flash-store-portal/src/utils/setupLinks.js` | New. Gate key → the screen that does it, and the three landing states. |
+| `flash-store-portal/src/utils/roleNav.js` | The owner nav entry, and `getLandingRoute()`. |
+| `flash-store-portal/src/pages/LoginPage.jsx` | Lands an owner on the checklist when their shop is not live yet; wrapped, so a failed read costs nobody their login. |
+| `flash-store-portal/src/App.jsx` | The `/setup` route. |
+| `backend/tests/unit/storeAgreementController.test.js` | 8 new tests for the states, including "never live while the switch is off" and a switch that cannot be read. |
+| `flash-store-portal/src/pages/SetupPage.test.jsx` | New, 16 tests. |
+| `flash-store-portal/src/utils/setupLinks.test.js` | New, 8 tests. |
+| `flash-store-portal/src/utils/roleNav.test.js` | New, 13 tests — the first test this file has ever had. |
+| `flash-store-portal/src/pages/LoginLanding.test.jsx` | New, 8 tests: the landing wiring through the real login flow and real routing. |
+| `docs/FOUND_ISSUES.md` | FI-404. |
+| `docs/KILL_SWITCHES.md` | The new "Before `partner_stores` is switched on" checklist. |
+
+### Verified
+
+Baseline on untouched `origin/main` (4e1a789): backend **200 suites / 3289 tests, 2 suites / 29 failed** (`unpaidStockHold` 28, `partnerStoresMigration` 1 — both pass in isolation, 49/49); portal **15 files / 203 tests, all passed**.
+
+After, on this branch: backend **200 suites / 3297 tests, 1 suite / 1 test failed** in 1153 s; portal **19 files / 248 tests, all passed** in 465 s.
+
+The one backend failure is `feedPhase1.test.js`, which **passes in isolation, 31 of 31**, and is recorded as **FI-405**: `Feed.getComments` orders by `created_at ASC, id ASC` where `id` is a uuid, so a tie makes the order arbitrary. Nothing in this PR touches the Feed. Both of the baseline's own failures passed in this run.
+
+**An existing test caught a real regression from this PR, and it was a good catch.** `PayoutPage.test.jsx`'s exact-array nav assertion failed when "Getting started" was added. That assertion exists precisely so a new nav entry cannot move where an owner lands (`getDefaultRouteForRole` returns `nav[0]`); it was updated, with the reason written beside it. The first portal run was 18 of 19 files for that reason; the re-run after the fix is 19 of 19.
+
+Targeted: `storeAgreementController` 21/21 · `SetupPage` 16/16 · `roleNav` 13/13 · `setupLinks` 8/8 · `LoginLanding` 8/8 · `PayoutPage` 17/17.
+
+Mutation checks: making the state ignore the switch fails 2 of 21 backend tests; making the page trust `live` instead of the server's `state` fails 3 of 16 page tests, including the switch-off one. Both files were restored and re-verified byte-identical.
+
+### Left open
+
+- **FI-404** — the switch-on email the two new lines promise. Step 2 of the switch-on checklist.
+- **FI-405** — the Feed comment ordering above.
+
+### Deploy order
+
+Backend first (the `state` field), then the portal build. It is safe either way round: the portal reads a missing `state` as `not_yet` and never as `live`.
+
+---
+
 ## 2026-12-29 — Stage 0 PR 10: the store sign-up alert and the digest's shops section (`feat/store-signup-alert`)
 
 **Closes FI-354. Fixes FI-400 (the PR 9 review screen was broken in production). Records FI-401 and FI-402. No migration, no dependency, no env var, no app change, `partner_stores` stays off, nothing on production. Backend only — there is no OTA and no portal build in this PR.**
