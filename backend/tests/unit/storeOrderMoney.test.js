@@ -260,9 +260,12 @@ describe('which orders count (FI-407)', () => {
 });
 
 describe('buildSummary', () => {
-  test('the share is item sales less commission', () => {
+  test('with nothing being checked, the share is item sales less commission', () => {
     const out = money.buildSummary({
-      summaryRow: { orders: 12, item_sales: '3480.00', commission: '348.00', checking: 0 },
+      summaryRow: {
+        orders: 12, item_sales: '3480.00', settled_item_sales: '3480.00',
+        commission: '348.00', checking: 0,
+      },
       owedRow: { owed: '120.00' },
     });
 
@@ -270,21 +273,63 @@ describe('buildSummary', () => {
       orders: 12,
       checking: 0,
       itemSalesRand: 3480,
+      settledItemSalesRand: 3480,
       commissionRand: 348,
       shareRand: 3132,
       owedRand: 120,
     });
   });
 
+  // FOUNDER'S REVIEW, 2026-12-29. The screen says a checked order is not in
+  // the commission or share totals; before this fix it was in both, because
+  // SUM() ignored nothing and the share was item sales (all of them) less
+  // commission (all of it).
+  test('a checked order is in the count and in item sales, and in neither total', () => {
+    const out = money.buildSummary({
+      // One settled order of R500 items / R50 commission, and one checked
+      // order of R300 items whose commission Flash cannot stand behind.
+      summaryRow: {
+        orders: 2, item_sales: '800.00', settled_item_sales: '500.00',
+        commission: '50.00', checking: 1,
+      },
+      owedRow: {},
+    });
+
+    expect(out.orders).toBe(2);            // both counted
+    expect(out.itemSalesRand).toBe(800);   // both summed
+    expect(out.checking).toBe(1);
+    // ONLY the settled order's share. Not 750 (800 - 50), which is what the
+    // old arithmetic produced: the checked order's full R300 of items counted
+    // as the shop's money.
+    expect(out.shareRand).toBe(450);
+    expect(out.commissionRand).toBe(50);
+  });
+
+  test('the share never silently uses all of item sales when a figure is missing', () => {
+    // settled_item_sales absent (an older row shape) must not fall back to
+    // item_sales -- a missing settled figure means nothing is known to be
+    // settled, so the share is 0, not the whole week's takings.
+    const out = money.buildSummary({
+      summaryRow: { orders: 3, item_sales: '900.00', commission: '0', checking: 3 },
+      owedRow: {},
+    });
+    expect(out.shareRand).toBe(0);
+    expect(out.itemSalesRand).toBe(900);
+  });
+
   test('empty rows are zeros, not NaN', () => {
     expect(money.buildSummary()).toEqual({
-      orders: 0, checking: 0, itemSalesRand: 0, commissionRand: 0, shareRand: 0, owedRand: 0,
+      orders: 0, checking: 0, itemSalesRand: 0, settledItemSalesRand: 0,
+      commissionRand: 0, shareRand: 0, owedRand: 0,
     });
   });
 
   test('a checked-count rides along so the screen can say it', () => {
     const out = money.buildSummary({
-      summaryRow: { orders: 5, item_sales: '500.00', commission: '50.00', checking: 1 },
+      summaryRow: {
+        orders: 5, item_sales: '500.00', settled_item_sales: '400.00',
+        commission: '40.00', checking: 1,
+      },
       owedRow: {},
     });
     expect(out.checking).toBe(1);
@@ -293,9 +338,140 @@ describe('buildSummary', () => {
 
   test('rounding stays on whole cents', () => {
     const out = money.buildSummary({
-      summaryRow: { orders: 1, item_sales: '0.10', commission: '0.01', checking: 0 },
+      summaryRow: {
+        orders: 1, item_sales: '0.10', settled_item_sales: '0.10', commission: '0.01', checking: 0,
+      },
       owedRow: {},
     });
     expect(out.shareRand).toBe(0.09);
+  });
+});
+
+// ── FOUNDER'S REVIEW OF PR 13, 2026-12-29 ──────────────────────────────────
+//
+// Three states that every one of them used to fall through to UNPAID, which
+// told a shop "Not paid yet. The breakdown appears once the customer's card
+// payment goes through" about an order that was refunded, mid-refund, or a
+// return that will never carry a card payment at all.
+
+describe('what a refund leaves behind', () => {
+  test('a refunded order says so, and shows no figures', () => {
+    const out = money.describeOrderMoney({
+      order: paidOrder({ payment_status: 'refunded' }),
+      // The payments row of a refunded order is still status 'paid' -- the
+      // refund lives in payment_refunds -- so the split metadata is still
+      // here, and must NOT be turned into a share.
+      payment: paidPayment(),
+    });
+
+    expect(out.state).toBe(money.STATES.REFUNDED);
+    expect(out.shareRand).toBeUndefined();
+    expect(out.itemsRand).toBeUndefined();
+  });
+
+  test('a failed refund is an unfinished refund, not a mismatched split', () => {
+    const out = money.describeOrderMoney({
+      order: paidOrder({ payment_status: 'refund_failed' }),
+      payment: paidPayment(),
+    });
+    expect(out.state).toBe(money.STATES.REFUND_OPEN);
+    expect(out.state).not.toBe(money.STATES.CHECKING);
+    expect(out.shareRand).toBeUndefined();
+  });
+
+  test('a refund still in flight is the same', () => {
+    const out = money.describeOrderMoney({
+      order: paidOrder({ payment_status: 'refund_pending' }),
+      payment: paidPayment(),
+    });
+    expect(out.state).toBe(money.STATES.REFUND_OPEN);
+    expect(out.shareRand).toBeUndefined();
+  });
+
+  test('every refund status maps somewhere, and never to "paid"', () => {
+    for (const [status, state] of Object.entries(money.REFUND_STATUSES)) {
+      expect(state).not.toBe(money.STATES.PAID);
+      expect(money.describeOrderMoney({
+        order: paidOrder({ payment_status: status }),
+        payment: paidPayment(),
+      }).state).toBe(state);
+    }
+  });
+
+  // FI-411, recorded in the service's own header: a PARTIAL admin refund
+  // leaves payment_status at 'paid' (refundService's `admin_partial:` branch
+  // skips the orders UPDATE), so the screen shows the ORIGINAL share. This
+  // test documents that honestly rather than implying it is handled -- it is
+  // the current, known behaviour and a share-definition change nobody has
+  // asked for yet.
+  test('a PARTIALLY refunded order still reads as paid, with its original share', () => {
+    const out = money.describeOrderMoney({
+      order: paidOrder({ payment_status: 'paid' }),
+      payment: paidPayment(),
+      recoveries: [{ amount: '30.00', status: 'owed', cause: 'refund' }],
+    });
+    expect(out.state).toBe(money.STATES.PAID);
+    expect(out.shareRand).toBe(STORE_SHARE_C / 100);
+    // The refund block is what tells the shop anything came back.
+    expect(out.refunds.owedRand).toBe(30);
+  });
+});
+
+describe('a return is not a sale, on the order screen too', () => {
+  test('a return order says there is no money on it for the shop', () => {
+    const out = money.describeOrderMoney({
+      // Exactly how Return.js writes it: paid, no card payment row.
+      order: paidOrder({ is_return_order: true, subtotal: '0.00', payment_status: 'paid' }),
+      payment: null,
+    });
+
+    expect(out.state).toBe(money.STATES.RETURN);
+    expect(out.shareRand).toBeUndefined();
+  });
+
+  test('a return is a return even if a payment row somehow exists', () => {
+    const out = money.describeOrderMoney({
+      order: paidOrder({ is_return_order: true }),
+      payment: paidPayment(),
+    });
+    expect(out.state).toBe(money.STATES.RETURN);
+    expect(out.shareRand).toBeUndefined();
+  });
+
+  test('an ordinary order is not mistaken for a return', () => {
+    expect(money.describeOrderMoney({
+      order: paidOrder({ is_return_order: false }),
+      payment: paidPayment(),
+    }).state).toBe(money.STATES.PAID);
+  });
+});
+
+describe('the summary SQL only sums money it knows (founder review)', () => {
+  const sql = money.summarySql();
+
+  test('the commission and the settled item sales are filtered the SAME way', () => {
+    // Both sums must carry a FILTER, or the share is wrong in the other
+    // direction: items in, commission out, share overstated by the whole cut.
+    expect(sql).toMatch(/SUM\(o\.subtotal\) FILTER \(WHERE NOT/);
+    expect(sql).toMatch(/SUM\(o\.store_commission\) FILTER \(WHERE NOT/);
+    // And an unfiltered item_sales stays, because the order count and item
+    // sales keep the checked orders (the founder's condition).
+    expect(sql).toMatch(/COALESCE\(SUM\(o\.subtotal\), 0\) AS item_sales/);
+  });
+
+  test('a paid partner order with no stamped commission counts as being checked', () => {
+    expect(money.CHECKING_SQL).toContain('o.store_commission IS NULL');
+    expect(money.CHECKING_SQL).toContain('split_mismatch');
+    expect(sql).toContain('LEFT JOIN stores s ON s.id = o.store_id');
+  });
+
+  test("Flash's own shop is not swept into that, since it stamps at completion", () => {
+    expect(money.CHECKING_SQL).toContain('s.is_flash_owned IS NOT TRUE');
+  });
+
+  test('every counting clause uses the one checking definition', () => {
+    // Three uses: settled item sales, commission, and the count itself.
+    const uses = sql.split('o.store_commission IS NULL').length - 1;
+    expect(uses).toBe(3);
   });
 });

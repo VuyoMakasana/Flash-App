@@ -65,9 +65,27 @@ The money block would be wrong on a mixed basket, so this was checked before it 
 
 Real numbers are in the PR body. Nine mutation checks were run, every one caught — including one that **found a real flaw**: a `pick()` allow-list described in this service's own header as "the privacy boundary" turned out to be decorative (adding `subaccount_code` to it changed no response and failed no test, because nothing ever spread the picked object). It was removed rather than wired up, and the header now says plainly that the field-by-field construction is the boundary. A guard that looks protective and is not is worse than no second guard: the next person adds `...split` believing the list covers them.
 
+### Review round 1 (the founder's review of #189, 2026-12-29) — three real bugs
+
+All three were states or sums that **said one thing and did another**, which is the class this PR exists to prevent, so all three were fixed in the PR rather than recorded.
+
+1. **The share included the orders it said it excluded.** The screen said a checked order "is not in the commission or share totals" while `SUM(o.store_commission)` and `item sales − commission` included it. Both sums are now filtered **the same way** (`CHECKING_SQL`), and `settled_item_sales` is its own column, because filtering the commission alone would have left the checked order's full item value in the share and overstated it *further than doing nothing*. With something being checked, `item sales − commission` deliberately no longer equals the share, and the note now reads "…for the orders that are settled."
+2. **A refunded order told its shop the card payment had not gone through yet.** `refunded`, `refund_failed` and `refund_pending` all fell through to `unpaid` — printed directly above the refund block saying the opposite. `refunded` now says *"This order was refunded to the customer."*; the other two are their own state (`refund_open`), headed *"Flash is checking this payment"* with the founder's sentence *"There's a refund on this order that isn't finished yet. You don't need to do anything. This page will update."* They never show the split-mismatch explanation, which would be untrue of a refund, nor the word "failed", which would read as a problem with the shop's own money.
+3. **A return order did too**, for the same reason: a return is `paid` with no card payment row. It now says *"This is a return, not a sale. There's no money for your shop on this order."*
+
+**Can a paid partner order have `store_commission` NULL? Yes** — `orderChargeService.describeSplit` returns `commissionRand: null` when the split cannot be recomputed at webhook time (subaccount deactivated, rate withdrawn) and the order is still marked paid. Such an order is now counted as being checked. The clause is scoped to partner stores (`s.is_flash_owned IS NOT TRUE`) because **Flash's own shop stamps commission at completion, not at payment** — without the scope, Flash Closet's ordinary in-flight orders would all have been reported as "being checked", which would be false.
+
+**Partial refunds, answered rather than assumed:** a partial admin refund leaves `payment_status` at `'paid'`, so the screen shows the original share. Recorded as **FI-411** with a test that documents it, not fixed — netting a partial refund off the share is a share-definition decision, not a bug fix.
+
+Eight mutation checks on this round, all caught, every file restored byte-identical: the old share arithmetic (5 fail), filtering the commission only (5), dropping the NULL-commission guard (5), inverting the Flash-owned scope (3), ignoring the refund statuses (6), dropping the return branch (3), refunded falling back to "unpaid" on the page (2), and an unqualified share note (1).
+
+Two more for the unfinished-refund wording: the page printing the mismatch sentence (1 fails) and the server mapping both statuses back to `checking` (4 fail).
+
+**Local suites for this round.** Portal: 21 files / 276 tests, all passed. Backend: **no fully clean local run.** The last one was 3392 of 3397, made before the unfinished-refund wording, on a machine short of memory. Four failures were database connection timeouts (`orderRoomEviction`); the fifth was an assertion in `trustedWindowStart` (auto-match found no driver), cause not proven. Every suite that failed in the last two runs passes on its own (188 of 188 together with the order-money suites). CI on the pushed commit is the deciding run.
+
 ### Open
 
-- **FI-408** (the same return miscount in the digest and admin stats) and **FI-410** (the Orders list's `o.total` sitting beside the new money block) are recorded, not fixed, on the founder's instruction.
+- **FI-408** (the same return miscount in the digest and admin stats), **FI-410** (the Orders list's `o.total` sitting beside the new money block) and **FI-411** (a partial refund's stale share) are recorded, not fixed, on the founder's instruction.
 - PR 14 adds the weekly Monday shop email, the support contact, and FI-404's announcement.
 
 ## 2026-12-29 — FI-401: the owner's email address out of the logs (`fix/fi401-owner-email-in-logs`)

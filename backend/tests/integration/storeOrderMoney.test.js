@@ -193,7 +193,7 @@ d('Stage 0 PR 13: the money on an order', () => {
 
   afterAll(async () => {
     if (!pool) return;
-    const storeIds = [ids.mine, ids.theirs].filter(Boolean);
+    const storeIds = [ids.mine, ids.theirs, ids.sums].filter(Boolean);
     await pool.query('DELETE FROM store_refund_recoveries WHERE store_id = ANY($1::uuid[])', [storeIds]).catch(() => {});
     await pool.query('DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE store_id = ANY($1::uuid[]))', [storeIds]).catch(() => {});
     await pool.query('DELETE FROM orders WHERE store_id = ANY($1::uuid[])', [storeIds]).catch(() => {});
@@ -374,11 +374,22 @@ d('Stage 0 PR 13: the money on an order', () => {
       expect(res.body.periods.month.from).toMatch(/-01$/);
     });
 
-    test('the share is item sales less commission, from real rows', async () => {
+    // The identity holds over the SETTLED orders, which is not the same thing
+    // as over all of them: this store also carries a deliberately mismatched
+    // payment (the "checking" test above), and after the founder's review of
+    // 2026-12-29 a checked order is in the count and in item sales but in
+    // neither total. Asserting `share === itemSales - commission` here would
+    // now assert the bug back into place -- the exact arithmetic that counted
+    // a checked order's whole item value as the shop's money.
+    test('the share is settled item sales less commission, from real rows', async () => {
       const res = await getAnalytics('owner');
       const m = res.body.periods.month;
 
-      expect(m.shareRand).toBeCloseTo(m.itemSalesRand - m.commissionRand, 2);
+      expect(m.shareRand).toBeCloseTo(m.settledItemSalesRand - m.commissionRand, 2);
+      // And the checked order really is excluded here, so this is not a
+      // vacuous restatement: item sales exceed the settled figure.
+      expect(m.checking).toBeGreaterThan(0);
+      expect(m.itemSalesRand).toBeGreaterThan(m.settledItemSalesRand);
     });
 
     // THE TRAP utils/sastWindow.js exists for. 22:30 UTC on the last day of a
@@ -427,4 +438,90 @@ d('Stage 0 PR 13: the money on an order', () => {
         .toBeCloseTo(before.body.periods.month.itemSalesRand + 50, 2);
     });
   });
+  // ── FOUNDER'S REVIEW OF PR 13, 2026-12-29 ────────────────────────────────
+  //
+  // The arithmetic, end to end, on a store of its own so the figures are
+  // exact rather than relative: nothing else in this file touches it.
+  describe('the week/month share counts only the orders whose money is known', () => {
+    beforeAll(async () => {
+      ids.sums = await insertStore('Sums');
+      tokens.sumsOwner = await insertStoreUser(ids.sums, 'owner', 'sumsowner');
+
+      // SETTLED: R500 of items, R50 commission, a clean split.
+      const settled = await insertOrder({ storeId: ids.sums, subtotal: 500, commission: 50 });
+      await insertPayment(settled, { mismatch: false });
+
+      // CHECKING, reason 1: Paystack's record disagrees with ours.
+      const mismatched = await insertOrder({ storeId: ids.sums, subtotal: 300, commission: 30 });
+      await insertPayment(mismatched, { mismatch: true });
+
+      // CHECKING, reason 2: paid, but no commission was ever stamped -- the
+      // `cannot_recompute` path in orderChargeService. SUM() reads the NULL as
+      // nothing, so before the fix this order's whole R200 of items counted as
+      // the shop's share.
+      const unstamped = await insertOrder({ storeId: ids.sums, subtotal: 200, commission: null });
+      await insertPayment(unstamped, { mismatch: false });
+    }, 60000);
+
+    test('three paid orders, one settled: the share is only the settled one', async () => {
+      const res = await request(app).get('/api/store-analytics').set({ Authorization: `Bearer ${tokens.sumsOwner}` });
+      expect(res.status).toBe(200);
+
+      const month = res.body.periods.month;
+      expect(month.orders).toBe(3);                 // all three counted
+      expect(month.itemSalesRand).toBe(1000);       // all three summed
+      expect(month.checking).toBe(2);               // the mismatch and the NULL
+      // R500 items - R50 commission. NOT 950 (1000 - 50), which is what the
+      // unfiltered sums produced, and not 970 either.
+      expect(month.shareRand).toBe(450);
+      expect(month.commissionRand).toBe(50);
+      expect(month.settledItemSalesRand).toBe(500);
+    });
+
+    test('this week agrees with this month on the same orders', async () => {
+      const res = await request(app).get('/api/store-analytics').set({ Authorization: `Bearer ${tokens.sumsOwner}` });
+      expect(res.body.periods.week.shareRand).toBe(450);
+      expect(res.body.periods.week.checking).toBe(2);
+    });
+
+    test("the Analytics tile still counts all three, so the tile and the summary agree", async () => {
+      const res = await request(app).get('/api/store-analytics').set({ Authorization: `Bearer ${tokens.sumsOwner}` });
+      expect(res.body.summary.orderCount).toBe(3);
+      expect(res.body.summary.revenue).toBe(1000);
+    });
+  });
+
+  describe('what a refund and a return say on the order screen', () => {
+    test('a refunded order is reported as refunded, with no share', async () => {
+      const id = await insertOrder({ storeId: ids.mine, paymentStatus: 'refunded' });
+      await insertPayment(id);
+      const res = await getOrder('owner', id);
+
+      expect(res.status).toBe(200);
+      expect(res.body.money.state).toBe('refunded');
+      expect(res.body.money.shareRand).toBeUndefined();
+    });
+
+    test.each(['refund_failed', 'refund_pending'])('%s reads as an unfinished refund, never unpaid or a mismatch', async (paymentStatus) => {
+      const id = await insertOrder({ storeId: ids.mine, paymentStatus });
+      await insertPayment(id);
+      const res = await getOrder('owner', id);
+
+      expect(res.status).toBe(200);
+      expect(res.body.money.state).toBe('refund_open');
+      expect(res.body.money.shareRand).toBeUndefined();
+    });
+
+    test('a return order says there is no money on it for the shop', async () => {
+      const id = await insertOrder({ storeId: ids.mine, subtotal: 0, commission: null, isReturn: true });
+      const res = await getOrder('owner', id);
+
+      expect(res.body.money.state).toBe('return');
+      expect(res.body.money.shareRand).toBeUndefined();
+      // and it is still visible in the list, as agreed.
+      const list = await listOrders('owner');
+      expect(list.body.orders.some((o) => o.id === id)).toBe(true);
+    });
+  });
+
 });

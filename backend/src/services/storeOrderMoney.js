@@ -72,7 +72,41 @@ const STATES = Object.freeze({
   CHECKING: 'checking',
   NO_SPLIT: 'no_split',
   UNPAID: 'unpaid',
+  REFUNDED: 'refunded',
+  REFUND_OPEN: 'refund_open',
+  RETURN: 'return',
   UNAVAILABLE: 'unavailable',
+});
+
+// The payment_status values a refund leaves behind, and what each means to the
+// shop (founder's review of PR 13, 2026-12-29). Before this, every one of them
+// fell through to UNPAID, so a refunded order told its shop "Not paid yet. The
+// breakdown appears once the customer's card payment goes through" -- while the
+// refund block sat directly beneath it saying the opposite.
+//
+//   refunded        the money went back to the customer. Say so plainly.
+//   refund_failed   Paystack declined the refund. The shop did nothing wrong
+//                   and there is nothing for it to do, so it is told the
+//                   refund is not finished, never the word "failed", which
+//                   would read as a problem with the shop's own money.
+//   refund_pending  Paystack accepted a full refund and the outcome is not in
+//                   yet. Same state, same wording, no figures.
+//
+// These two are their OWN state, not CHECKING: the checking sentence says
+// Paystack's record does not match what Flash expected, which is true of a
+// mismatched split and false of an unfinished refund (founder, 2026-12-31).
+//
+// A PARTIAL admin refund is deliberately NOT in this list: refundService
+// leaves payment_status at 'paid' for one (the `admin_partial:` branch skips
+// the orders UPDATE), so a partially refunded order still reads as `paid` here
+// and shows its ORIGINAL share. Recorded as FI-411 rather than papered over:
+// fixing it means knowing how much of the store's share came back, which is
+// what store_refund_recoveries records, and that is a share-definition change
+// the founder has not asked for.
+const REFUND_STATUSES = Object.freeze({
+  refunded: STATES.REFUNDED,
+  refund_failed: STATES.REFUND_OPEN,
+  refund_pending: STATES.REFUND_OPEN,
 });
 
 // The metadata fields a shop may be shown, FOR THE READER'S BENEFIT ONLY --
@@ -107,10 +141,32 @@ function describeOrderMoney({ order, payment = null, recoveries = [] }) {
 
   if (!order) return { state: STATES.UNAVAILABLE, refunds };
 
+  const paymentStatus = String(order.payment_status || '').toLowerCase();
+
+  // A RETURN, checked first and before the payment status, because a return's
+  // reverse-delivery order is written with payment_status 'paid', subtotal 0,
+  // payment_method 'store_account' and NO card payment row -- so every other
+  // branch below would get it wrong. It used to fall through to UNPAID, which
+  // told the shop its paid return was waiting for a card payment that is never
+  // coming. There is no money on it for the shop either way: Flash carries the
+  // reverse delivery.
+  if (order.is_return_order === true) {
+    return { state: STATES.RETURN, refunds };
+  }
+
+  // What a refund left behind. Also before the payment-row check: the payments
+  // row of a refunded order is still `status = 'paid'` (refunds live in
+  // payment_refunds, and only a STRAY charge's row is restatused), so without
+  // this the split branch below would happily show the original share of money
+  // that has since gone back to the customer.
+  if (REFUND_STATUSES[paymentStatus]) {
+    return { state: REFUND_STATUSES[paymentStatus], refunds };
+  }
+
   // Not paid yet. Checked before the split, because an order with no payment
   // has nothing to describe and saying "no split" would read as though the
   // money had arrived and gone somewhere else.
-  if (!payment || String(order.payment_status || '').toLowerCase() !== 'paid') {
+  if (!payment || paymentStatus !== 'paid') {
     return { state: STATES.UNPAID, refunds };
   }
 
@@ -208,6 +264,32 @@ function describeRecoveries(rows) {
 // the sums only.
 const PAID_SALE_SQL = "o.payment_status = 'paid' AND o.is_return_order IS NOT TRUE";
 
+// ── WHICH ORDERS' MONEY IS ACTUALLY KNOWN ──────────────────────────────────
+//
+// An order is "being checked" -- excluded from the commission and the share,
+// kept in the order count and in item sales -- when either is true:
+//
+//   1. `split_mismatch`, the one existing definition of "in doubt", the same
+//      flag describeOrderMoney() reads, so a figure here and the state on the
+//      order screen can never disagree; or
+//   2. the order is paid but carries NO stamped commission, at a PARTNER
+//      store. SUM() reads a NULL as nothing, so such an order used to
+//      contribute its full item value to the share and overstate it by exactly
+//      Flash's cut (founder's review, 2026-12-29). It is reachable: when the
+//      split cannot be recomputed at webhook time -- the subaccount was
+//      deactivated, the rate withdrawn -- orderChargeService marks the order
+//      paid with `store_commission = COALESCE(store_commission, NULL)`.
+//
+// `s.is_flash_owned IS NOT TRUE` scopes (2) to partner stores on purpose.
+// Flash's OWN shop stamps its commission at COMPLETION, not at payment, so
+// every paid-but-not-yet-completed Flash Closet order has a NULL commission as
+// a matter of course; without this clause Flash Closet's own screen would
+// report most of its week as "being checked", which would be false.
+const CHECKING_SQL = `(
+        COALESCE((p.metadata ->> 'split_mismatch')::boolean, false)
+        OR (o.store_commission IS NULL AND s.is_flash_owned IS NOT TRUE)
+      )`;
+
 /**
  * Orders, item sales and commission for one store over an inclusive SAST date
  * range, plus how many of those orders are still being checked.
@@ -223,11 +305,16 @@ function summarySql() {
     SELECT
       count(*)::int AS orders,
       COALESCE(SUM(o.subtotal), 0) AS item_sales,
-      COALESCE(SUM(o.store_commission), 0) AS commission,
-      -- The same single flag describeOrderMoney() reads, so a figure here and
-      -- the state on the order screen can never disagree.
-      count(*) FILTER (WHERE COALESCE((p.metadata ->> 'split_mismatch')::boolean, false))::int AS checking
+      -- The commission and the share are built ONLY from the orders whose
+      -- money is known (see CHECKING_SQL). The two sums must therefore be
+      -- filtered THE SAME WAY: filtering the commission alone would leave the
+      -- checked order's full item value in the share and overstate it further
+      -- than doing nothing at all.
+      COALESCE(SUM(o.subtotal) FILTER (WHERE NOT ${CHECKING_SQL}), 0) AS settled_item_sales,
+      COALESCE(SUM(o.store_commission) FILTER (WHERE NOT ${CHECKING_SQL}), 0) AS commission,
+      count(*) FILTER (WHERE ${CHECKING_SQL})::int AS checking
     FROM orders o
+    LEFT JOIN stores s ON s.id = o.store_id
     LEFT JOIN LATERAL (
       SELECT metadata FROM payments
        WHERE order_id = o.id AND status = 'paid'
@@ -252,29 +339,44 @@ function owedSql() {
  * Turn the two query results into the numbers the summary shows.
  *
  * The share is item sales less commission -- the same identity the split
- * enforces per order (`storeShareC === itemsC - commissionC`). Orders being
- * checked are excluded from the commission and share totals, because their
- * share is exactly what Flash does not yet know; they stay in the order count
- * and in item sales, which are not in doubt.
+ * enforces per order (`storeShareC === itemsC - commissionC`) -- but computed
+ * over the SETTLED orders only, which is why `settled_item_sales` exists as
+ * its own column rather than reusing `item_sales`.
+ *
+ * Orders being checked are excluded from the commission and the share, because
+ * their share is exactly what Flash does not yet know. They stay in the order
+ * count and in item sales, which are not in doubt (the founder's condition).
+ *
+ * So when `checking > 0`, `itemSalesRand - commissionRand` deliberately does
+ * NOT equal `shareRand`, and the screen says why in words. That is the honest
+ * shape: the alternative, subtracting a commission Flash has not established
+ * from item sales it has, prints a share that is wrong by Flash's whole cut on
+ * the checked order.
  */
 function buildSummary({ summaryRow = {}, owedRow = {} } = {}) {
   const orders = Number(summaryRow.orders) || 0;
   const checking = Number(summaryRow.checking) || 0;
   const itemSalesRand = rand(summaryRow.item_sales);
+  const settledItemSalesRand = rand(summaryRow.settled_item_sales);
   const commissionRand = rand(summaryRow.commission);
   return {
     orders,
     checking,
     itemSalesRand,
+    // Published so the figures on the screen can be reconciled without
+    // guesswork when something is being checked.
+    settledItemSalesRand,
     commissionRand,
-    shareRand: Math.round((itemSalesRand - commissionRand) * 100) / 100,
+    shareRand: Math.round((settledItemSalesRand - commissionRand) * 100) / 100,
     owedRand: rand(owedRow.owed),
   };
 }
 
 module.exports = {
   STATES,
+  REFUND_STATUSES,
   PAID_SALE_SQL,
+  CHECKING_SQL,
   describeOrderMoney,
   describeRecoveries,
   summarySql,

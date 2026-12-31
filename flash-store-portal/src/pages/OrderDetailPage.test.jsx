@@ -131,6 +131,65 @@ describe('the money block, state by state', () => {
   });
 });
 
+// ── FOUNDER'S REVIEW, 2026-12-29 ───────────────────────────────────────────
+// Both of these used to show the `unpaid` sentence: a refunded order told its
+// shop the card payment had not gone through yet, with the refund block
+// directly beneath it saying it had.
+describe('a refunded order and a return', () => {
+  test('refunded says so, and shows no figures', async () => {
+    mockOrder({ order: ORDER, money: { state: 'refunded', refunds: { items: [], owedRand: 0 } } });
+    renderPage();
+
+    const block = await screen.findByTestId('order-money');
+    expect(screen.getByTestId('money-refunded')).toHaveTextContent(MONEY_LINES.refunded);
+    expect(screen.queryByTestId('money-unpaid')).toBeNull();
+    expect(screen.queryByTestId('money-share')).toBeNull();
+    expect(block.textContent).not.toMatch(/R\d/);
+  });
+
+  test('an unfinished refund has its own sentence and never the split-mismatch one', async () => {
+    mockOrder({ order: ORDER, money: { state: 'refund_open', refunds: { items: [], owedRand: 0 } } });
+    renderPage();
+
+    const block = await screen.findByTestId('order-money');
+    expect(screen.getByTestId('money-refund-open')).toHaveTextContent(
+      "There's a refund on this order that isn't finished yet. You don't need to do anything. This page will update.",
+    );
+    expect(block).toHaveTextContent(MONEY_LINES.checkingTitle);
+    expect(block).not.toHaveTextContent(MONEY_LINES.checking);
+    expect(block).not.toHaveTextContent("Paystack's record of this payment doesn't match");
+    expect(screen.queryByTestId('money-checking')).toBeNull();
+    expect(screen.queryByTestId('money-unpaid')).toBeNull();
+    expect(block.textContent).not.toMatch(/R\d/);
+  });
+
+  test('a return says there is no money on it for the shop', async () => {
+    mockOrder({
+      order: { ...ORDER, is_return_order: true, subtotal: '0.00' },
+      money: { state: 'return', refunds: { items: [], owedRand: 0 } },
+    });
+    renderPage();
+
+    expect(await screen.findByTestId('money-return')).toHaveTextContent(MONEY_LINES.returnOrder);
+    expect(screen.queryByTestId('money-unpaid')).toBeNull();
+    expect(screen.queryByTestId('money-share')).toBeNull();
+    // The order itself still shows it is a return.
+    expect(screen.getByTestId('return-badge')).toBeInTheDocument();
+  });
+
+  test('a refunded order still shows what is owed, if anything is', async () => {
+    mockOrder({
+      order: ORDER,
+      money: {
+        state: 'refunded',
+        refunds: { items: [{ amountRand: 340, status: 'owed', cause: 'refund' }], owedRand: 340 },
+      },
+    });
+    renderPage();
+    expect(await screen.findByTestId('refund-row')).toHaveTextContent(REFUND_STATUS_LINES.owed);
+  });
+});
+
 describe('what the screen never promises', () => {
   // Founder's rule (2026-12-29): no payout timing, anywhere, in any state.
   // Paystack's settlement timing for a subaccount has never been confirmed in

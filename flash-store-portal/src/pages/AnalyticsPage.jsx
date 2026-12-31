@@ -24,6 +24,16 @@ export const PERIOD_LABELS = { week: 'This week', month: 'This month' };
 // the one place that decides where a week starts.
 export const PERIOD_NOTES = { week: 'From Monday', month: 'From the 1st' };
 export const SHARE_NOTE = "Item sales less Flash's commission.";
+// When something is being checked, the share is built from the SETTLED orders
+// only, so "item sales less commission" would not tie up on screen -- the
+// checked order's items are in item sales and its commission is in nothing.
+// Say which orders the share covers rather than leave an owner subtracting
+// two figures and getting a third (founder's review, 2026-12-29).
+export const SHARE_NOTE_CHECKING = "Item sales less Flash's commission, for the orders that are settled.";
+/** The right share note for a period: plain, or qualified while anything is being checked. */
+export function shareNote(checking) {
+  return checking ? SHARE_NOTE_CHECKING : SHARE_NOTE;
+}
 // The recovery method is still an open agreement decision (founder,
 // 2026-12-29), so this promises nothing about how it gets settled.
 export const OWED_NOTE = "That's your share of a refunded order. Flash will contact you about settling it.";
@@ -175,7 +185,7 @@ function PeriodSummaries({ periods }) {
                 Your share:{' '}
                 <strong data-testid={`period-${key}-share`}>{rand(periods[key].shareRand)}</strong>
               </p>
-              <p className="tile-note">{SHARE_NOTE}</p>
+              <p className="tile-note">{shareNote(periods[key].checking)}</p>
               {checkingNote(periods[key].checking) && (
                 <p className="tile-note" data-testid={`period-${key}-checking`}>
                   {checkingNote(periods[key].checking)}

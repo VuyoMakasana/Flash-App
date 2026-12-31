@@ -431,7 +431,14 @@ describe('getAnalytics — FI-407 and the week/month summary', () => {
 
   test('this week and this month are both reported, with their date ranges', async () => {
     db.query.mockResolvedValue({
-      rows: [{ order_count: '1', revenue: '10', orders: 1, item_sales: '10', commission: '1', checking: 0, owed: '0' }],
+      // settled_item_sales is the column the share is built from after the
+      // founder's review of 2026-12-29 -- a checked order stays in item_sales
+      // and leaves this one, so the two are deliberately separate.
+      rows: [{
+        order_count: '1', revenue: '10',
+        orders: 1, item_sales: '10', settled_item_sales: '10', commission: '1',
+        checking: 0, owed: '0',
+      }],
     });
     const res = mockRes();
 

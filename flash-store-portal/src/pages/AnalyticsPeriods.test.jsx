@@ -1,7 +1,8 @@
 import { describe, test, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import AnalyticsPage, {
-  PERIODS_TITLE, PERIOD_LABELS, PERIOD_NOTES, SHARE_NOTE, OWED_NOTE, PERIODS_UNAVAILABLE, checkingNote,
+  PERIODS_TITLE, PERIOD_LABELS, PERIOD_NOTES, SHARE_NOTE, SHARE_NOTE_CHECKING, OWED_NOTE,
+  PERIODS_UNAVAILABLE, checkingNote, shareNote,
 } from './AnalyticsPage';
 import { storeApi } from '../services/api';
 
@@ -92,6 +93,25 @@ describe('the week and month block', () => {
     expect(checkingNote(1)).toContain('1 order is still being checked');
     expect(checkingNote(3)).toContain('3 orders are still being checked');
     expect(checkingNote(0)).toBeNull();
+  });
+
+  // FOUNDER'S REVIEW, 2026-12-29: the share is now built from the SETTLED
+  // orders only, so while anything is being checked "item sales less
+  // commission" does not tie up on screen -- and the note must say which
+  // orders the figure covers rather than leave an owner subtracting two
+  // numbers and getting a third.
+  test('the share note says "the orders that are settled" while anything is checked', async () => {
+    storeApi.getAnalytics.mockResolvedValue(analytics({
+      periods: { week: period({ checking: 1, settledItemSalesRand: 700, shareRand: 630 }), month: period() },
+    }));
+    render(<AnalyticsPage />);
+    const week = await screen.findByTestId('period-week');
+
+    expect(week).toHaveTextContent(SHARE_NOTE_CHECKING);
+    expect(shareNote(1)).toBe(SHARE_NOTE_CHECKING);
+    expect(shareNote(0)).toBe(SHARE_NOTE);
+    // The month, with nothing checked, keeps the plain note.
+    expect(screen.getByTestId('period-month')).toHaveTextContent(SHARE_NOTE);
   });
 
   test('nothing being checked says nothing', async () => {

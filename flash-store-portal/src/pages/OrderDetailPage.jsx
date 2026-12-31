@@ -39,6 +39,16 @@ export const MONEY_LINES = {
     + "a share we can't stand behind yet. Nothing is wrong with your order — we'll sort this out "
     + 'and this page will update.',
   unpaid: "Not paid yet. The breakdown appears once the customer's card payment goes through.",
+  // Founder's review, 2026-12-29. Each of these used to fall through to the
+  // `unpaid` sentence above, so a refunded order told its shop the card
+  // payment had not gone through yet -- directly above the refund block saying
+  // it had, and had come back.
+  refunded: 'This order was refunded to the customer.',
+  // refund_failed and refund_pending. Its own sentence, never `checking`: that
+  // one says Paystack's record does not match, which is untrue of a refund
+  // that simply has not finished (founder, 2026-12-31).
+  refundOpen: "There's a refund on this order that isn't finished yet. You don't need to do anything. This page will update.",
+  returnOrder: "This is a return, not a sale. There's no money for your shop on this order.",
   noSplit: "Flash's own stock — there's no store split on this order.",
   unavailable: "We couldn't load the money on this order. Your order itself is fine.",
 };
@@ -139,7 +149,7 @@ function MoneyBlock({ money }) {
   return (
     <>
       <section data-testid="order-money" data-state={state}>
-        <h2>{state === 'checking' ? MONEY_LINES.checkingTitle : MONEY_TITLE}</h2>
+        <h2>{['checking', 'refund_open'].includes(state) ? MONEY_LINES.checkingTitle : MONEY_TITLE}</h2>
 
         {state === 'paid' && (
           <>
@@ -161,6 +171,9 @@ function MoneyBlock({ money }) {
 
         {state === 'checking' && <p data-testid="money-checking">{MONEY_LINES.checking}</p>}
         {state === 'unpaid' && <p data-testid="money-unpaid">{MONEY_LINES.unpaid}</p>}
+        {state === 'refunded' && <p data-testid="money-refunded">{MONEY_LINES.refunded}</p>}
+        {state === 'refund_open' && <p data-testid="money-refund-open">{MONEY_LINES.refundOpen}</p>}
+        {state === 'return' && <p data-testid="money-return">{MONEY_LINES.returnOrder}</p>}
         {state === 'no_split' && <p data-testid="money-no-split">{MONEY_LINES.noSplit}</p>}
         {state === 'unavailable' && <p data-testid="money-unavailable">{MONEY_LINES.unavailable}</p>}
       </section>
