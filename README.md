@@ -1,5 +1,9 @@
 # Flash — Same-Day Clothing Delivery Platform
 
+**How Flash works, in one picture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+
+[![How Flash works](docs/architecture/flash-architecture.png)](docs/ARCHITECTURE.md)
+
 > **Historical build log.** Specifics here (env var names, statuses, auth model, fix lists) may be stale. Current rules and state: [`docs/WORKFLOW.md`](docs/WORKFLOW.md) and [`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md).
 
 Flash is a complete two-sided delivery marketplace built for South Africa.
