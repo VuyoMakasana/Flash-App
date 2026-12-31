@@ -13,26 +13,13 @@ const { ORDER_STATES } = require('../services/orderStateMachineService');
 //
 // ─── WHY THERE ARE TWO DAY EXPRESSIONS ─────────────────────────────────────
 //
-// This schema mixes the two timestamp kinds, and the SAST day boundary is
-// wrong for one of them if you use the other's expression:
-//
-//   timestamptz          -- order_cancellations.created_at, payment_refunds.*,
-//                           orders.delivered_at and the four flag/escalation
-//                           columns, chat_reports, feed_reports,
-//                           driver_penalties, driver_ratings, app_ratings,
-//                           marketing_applications, marketing_waitlist,
-//                           marketing_contact_messages, stores
-//   timestamp (no zone)  -- orders.created_at, payments.created_at,
-//                           drivers.created_at, return_requests.created_at
-//
-// The no-zone columns hold UTC digits, because every connection to this
-// database runs with its session timezone at UTC (the same fact Order.js:518
-// records for drivers.updated_at). They must be re-tagged as UTC BEFORE being
-// converted, or Postgres reads them as already being in the target zone and
-// the result is two hours out — which silently moves every order placed after
-// 22:00 SAST onto the wrong day. Integration tests assert both at 22:30 UTC.
-const tzDay = (col) => `(${col} AT TIME ZONE 'Africa/Johannesburg')::date = $1::date`;
-const utcDay = (col) => `((${col} AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Johannesburg')::date = $1::date`;
+// Both now come from utils/sastWindow.js, which is the ONE place that knows
+// which conversion each column kind needs and why (Stage 0 PR 13 moved them
+// there, unchanged, because the store money summary needs the same rule over
+// a date RANGE and over queries that mix both kinds in one answer). The SQL
+// these produce is byte-identical to the local constants they replaced, which
+// is why every test in this file passes untouched.
+const { tzDay, utcDay } = require('../utils/sastWindow');
 
 // "Reached 'waiting for a driver'" — derived from the state machine's own
 // list rather than spelled out again here, so a state added there cannot

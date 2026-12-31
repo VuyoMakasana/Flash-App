@@ -273,3 +273,210 @@ describe('getAnalytics', () => {
     }
   });
 });
+
+// ── Stage 0 PR 13: the money on an order, and FI-409's allow-list ──────────
+//
+// The response-level guard lives in tests/integration/storeOrderMoney.test.js,
+// where Postgres returns the real columns. What is checkable HERE, and what
+// actually prevents the leak, is the SQL: a column that is never selected can
+// never be serialized. Both guards exist deliberately -- the integration one
+// catches a column arriving some other way, this one catches `o.*` coming back.
+describe('getOrder — FI-409: the store-safe column allow-list', () => {
+  // Full field names, as the founder asked. Not fragments: a short needle is
+  // how FI-406 happened.
+  const FORBIDDEN_COLUMNS = [
+    'dropoff_address',
+    'dropoff_lat',
+    'dropoff_lng',
+    'customer_phone',
+    'driver_phone',
+    'driver_payout',
+    'cancellation_penalty',
+  ];
+
+  test('the detail query selects no forbidden column, and no o.* either', async () => {
+    db.query.mockResolvedValue({ rows: [{ id: ORDER_ID, store_id: MY_STORE }] });
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'owner' }), mockRes(),
+    );
+
+    const [sql] = db.query.mock.calls[0];
+    for (const column of FORBIDDEN_COLUMNS) {
+      expect(sql).not.toContain(column);
+    }
+    // `o.*` is what used to hand a shop all 60 columns of the orders row.
+    expect(sql).not.toMatch(/o\.\*/);
+    expect(sql).not.toMatch(/u\.phone/);
+    expect(sql).not.toMatch(/d\.phone/);
+  });
+
+  test('the list query selects no forbidden column either', async () => {
+    db.query.mockResolvedValue({ rows: [] });
+    await StoreOrderController.listOrders(mockReq(), mockRes());
+
+    const [sql] = db.query.mock.calls[0];
+    for (const column of FORBIDDEN_COLUMNS) {
+      expect(sql).not.toContain(column);
+    }
+    expect(sql).not.toMatch(/o\.\*/);
+  });
+
+  test('driver_name is kept — a shop needs to know who collected', async () => {
+    db.query.mockResolvedValue({ rows: [{ id: ORDER_ID, store_id: MY_STORE }] });
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'owner' }), mockRes(),
+    );
+    expect(db.query.mock.calls[0][0]).toMatch(/d\.name as driver_name/);
+  });
+});
+
+describe('getOrder — who may see the money (founder, 2026-12-29)', () => {
+  function orderRow() {
+    return {
+      id: ORDER_ID, store_id: MY_STORE, payment_status: 'paid',
+      subtotal: '100.00', store_commission: '10.00', commission_rate_applied: '0.1',
+    };
+  }
+
+  test.each(['owner', 'store_manager'])('%s gets a money block', async (role) => {
+    db.query
+      .mockResolvedValueOnce({ rows: [orderRow()] })   // the order
+      .mockResolvedValueOnce({ rows: [] })             // the payment
+      .mockResolvedValueOnce({ rows: [] });            // the recoveries
+    const res = mockRes();
+
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: role }), res,
+    );
+
+    const body = res.json.mock.calls[0][0];
+    expect(body.money).toBeDefined();
+    expect(body.money.state).toBe('unpaid');
+  });
+
+  test('sales_staff gets NO money block and no stamped commission', async () => {
+    db.query.mockResolvedValue({ rows: [orderRow()] });
+    const res = mockRes();
+
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'sales_staff' }), res,
+    );
+
+    const body = res.json.mock.calls[0][0];
+    expect(body.money).toBeUndefined();
+    expect(body.order.store_commission).toBeUndefined();
+    expect(body.order.commission_rate_applied).toBeUndefined();
+    // The order itself is still theirs to see and action.
+    expect(body.order.id).toBe(ORDER_ID);
+  });
+
+  test('a role this build does not know gets no money', async () => {
+    db.query.mockResolvedValue({ rows: [orderRow()] });
+    const res = mockRes();
+
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'marketing' }), res,
+    );
+
+    expect(res.json.mock.calls[0][0].money).toBeUndefined();
+  });
+
+  test("another store's order is 404 with no money block at all", async () => {
+    db.query.mockResolvedValue({ rows: [{ id: ORDER_ID, store_id: OTHER_STORE }] });
+    const res = mockRes();
+
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'owner' }), res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    const body = res.json.mock.calls[0][0];
+    expect(body).toEqual({ error: 'Order not found' });
+    // Only the order read ran: the money reads are never even attempted for an
+    // order this store does not own.
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  test('a failed money read is a state, not a 500 — the order still loads', async () => {
+    db.query
+      .mockResolvedValueOnce({ rows: [orderRow()] })
+      .mockRejectedValue(new Error('payments unavailable'));
+    const res = mockRes();
+
+    await StoreOrderController.getOrder(
+      mockReq({ params: { orderId: ORDER_ID }, storeRole: 'owner' }), res,
+    );
+
+    expect(res.status).not.toHaveBeenCalledWith(500);
+    const body = res.json.mock.calls[0][0];
+    expect(body.order.id).toBe(ORDER_ID);
+    expect(body.money.state).toBe('unavailable');
+  });
+});
+
+describe('getAnalytics — FI-407 and the week/month summary', () => {
+  test('returns are excluded from every count and sum', async () => {
+    db.query.mockResolvedValue({ rows: [{ order_count: '0', revenue: '0' }] });
+    await StoreOrderController.getAnalytics(mockReq({ query: {} }), mockRes());
+
+    const counting = db.query.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => /as revenue|AS orders|AS item_sales/i.test(sql));
+
+    expect(counting.length).toBeGreaterThan(0);
+    for (const sql of counting) {
+      expect(sql).toMatch(/is_return_order IS NOT TRUE/);
+    }
+  });
+
+  test('this week and this month are both reported, with their date ranges', async () => {
+    db.query.mockResolvedValue({
+      // settled_item_sales is the column the share is built from after the
+      // founder's review of 2026-12-29 -- a checked order stays in item_sales
+      // and leaves this one, so the two are deliberately separate.
+      rows: [{
+        order_count: '1', revenue: '10',
+        orders: 1, item_sales: '10', settled_item_sales: '10', commission: '1',
+        checking: 0, owed: '0',
+      }],
+    });
+    const res = mockRes();
+
+    await StoreOrderController.getAnalytics(mockReq({ query: {} }), res);
+
+    const { periods } = res.json.mock.calls[0][0];
+    expect(Object.keys(periods).sort()).toEqual(['month', 'week']);
+    expect(periods.week.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(periods.month.from).toMatch(/-01$/);
+    expect(periods.week.shareRand).toBe(9);
+  });
+
+  test('the week starts on a Monday, so it matches the Monday shop email', async () => {
+    db.query.mockResolvedValue({ rows: [{ order_count: '0', revenue: '0' }] });
+    const res = mockRes();
+
+    await StoreOrderController.getAnalytics(mockReq({ query: {} }), res);
+
+    const { periods } = res.json.mock.calls[0][0];
+    const day = new Date(`${periods.week.from}T00:00:00Z`).getUTCDay();
+    expect(day).toBe(1);
+  });
+
+  test('a failing period read leaves the rest of the screen working', async () => {
+    let call = 0;
+    db.query.mockImplementation(async (sql) => {
+      call += 1;
+      if (/AS item_sales/i.test(sql)) throw new Error('summary down');
+      return { rows: [{ order_count: '2', revenue: '20', owed: '0' }] };
+    });
+    const res = mockRes();
+
+    await StoreOrderController.getAnalytics(mockReq({ query: {} }), res);
+
+    const body = res.json.mock.calls[0][0];
+    expect(res.status).not.toHaveBeenCalledWith(500);
+    expect(body.summary.orderCount).toBe(2);
+    expect(body.periods.week).toBeNull();
+    expect(call).toBeGreaterThan(3);
+  });
+});

@@ -7,6 +7,7 @@ import ResetPasswordPage from './pages/ResetPasswordPage';
 import SignupPage from './pages/SignupPage';
 import SetPasswordPage from './pages/SetPasswordPage';
 import OrdersPage from './pages/OrdersPage';
+import OrderDetailPage from './pages/OrderDetailPage';
 import InventoryPage from './pages/InventoryPage';
 import FeedPage from './pages/FeedPage';
 import AnalyticsPage from './pages/AnalyticsPage';
@@ -49,6 +50,18 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <OrdersPage />
+              </ProtectedRoute>
+            }
+          />
+          {/* Partner stores Stage 0 PR 13 -- one order, with the money on it.
+              Same role gate as the Orders list (the whole store-orders router
+              shares one requireStoreRole), and the money block inside the
+              response is narrower still: owner and store manager only. */}
+          <Route
+            path="/orders/:orderId"
+            element={
+              <ProtectedRoute>
+                <OrderDetailPage />
               </ProtectedRoute>
             }
           />

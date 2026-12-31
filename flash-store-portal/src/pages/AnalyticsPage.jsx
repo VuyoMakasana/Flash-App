@@ -9,6 +9,44 @@ import PortalLayout from '../components/PortalLayout';
 // Admin.getDailyTrends/getFinancials). Owner/Store Manager/Finance only —
 // enforced server-side by storeAnalyticsRoutes.js; a 403 here is a real
 // access-denied state, not an empty dashboard.
+// ── Stage 0 PR 13: this week and this month ────────────────────────────────
+//
+// The figures come from the server's own summary (storeOrderMoney.summarySql),
+// on the same definition of "a paid sale" as the Orders (paid) tile above --
+// one definition, so the tile and this block cannot disagree. Nothing here
+// recomputes a share.
+//
+// Every sentence is a constant so the tests assert the real wording rather
+// than a copy of it.
+export const PERIODS_TITLE = 'This week and this month';
+export const PERIOD_LABELS = { week: 'This week', month: 'This month' };
+// Monday, matching the Monday shop email -- see utils/sastWindow.js, which is
+// the one place that decides where a week starts.
+export const PERIOD_NOTES = { week: 'From Monday', month: 'From the 1st' };
+export const SHARE_NOTE = "Item sales less Flash's commission.";
+// When something is being checked, the share is built from the SETTLED orders
+// only, so "item sales less commission" would not tie up on screen -- the
+// checked order's items are in item sales and its commission is in nothing.
+// Say which orders the share covers rather than leave an owner subtracting
+// two figures and getting a third (founder's review, 2026-12-29).
+export const SHARE_NOTE_CHECKING = "Item sales less Flash's commission, for the orders that are settled.";
+/** The right share note for a period: plain, or qualified while anything is being checked. */
+export function shareNote(checking) {
+  return checking ? SHARE_NOTE_CHECKING : SHARE_NOTE;
+}
+// The recovery method is still an open agreement decision (founder,
+// 2026-12-29), so this promises nothing about how it gets settled.
+export const OWED_NOTE = "That's your share of a refunded order. Flash will contact you about settling it.";
+export const PERIODS_UNAVAILABLE = "We couldn't work out this week's and this month's totals just now.";
+
+/** "1 order is still being checked", in words that pluralise properly. */
+export function checkingNote(count) {
+  if (!count) return null;
+  return count === 1
+    ? '1 order is still being checked, so it is not in the commission or share totals.'
+    : `${count} orders are still being checked, so they are not in the commission or share totals.`;
+}
+
 export default function AnalyticsPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -72,6 +110,12 @@ export default function AnalyticsPage() {
             </div>
           </div>
 
+          {/* Absent (an older backend) is not the same as failed: the block
+              only appears when the server sent the key at all. */}
+          {data.periods && (
+            <PeriodSummaries periods={data.periods} />
+          )}
+
           <h2>Daily breakdown</h2>
           <div className="analytics-table-wrap">
             <table className="analytics-table">
@@ -118,5 +162,51 @@ export default function AnalyticsPage() {
         </>
       )}
     </PortalLayout>
+  );
+}
+
+const rand = (value) => `R${Number(value || 0).toFixed(2)}`;
+
+function PeriodSummaries({ periods }) {
+  const keys = ['week', 'month'].filter((k) => k in periods);
+  return (
+    <section data-testid="period-summaries">
+      <h2>{PERIODS_TITLE}</h2>
+      <div className="analytics-summary">
+        {keys.map((key) => (
+          periods[key] ? (
+            <div className="analytics-tile" key={key} data-testid={`period-${key}`}>
+              <p className="tile-label">{PERIOD_LABELS[key]}</p>
+              <p className="tile-note">{PERIOD_NOTES[key]}</p>
+              <p>Orders: <strong data-testid={`period-${key}-orders`}>{periods[key].orders}</strong></p>
+              <p>Item sales: <strong>{rand(periods[key].itemSalesRand)}</strong></p>
+              <p>{"Flash's commission: "}<strong>{rand(periods[key].commissionRand)}</strong></p>
+              <p>
+                Your share:{' '}
+                <strong data-testid={`period-${key}-share`}>{rand(periods[key].shareRand)}</strong>
+              </p>
+              <p className="tile-note">{shareNote(periods[key].checking)}</p>
+              {checkingNote(periods[key].checking) && (
+                <p className="tile-note" data-testid={`period-${key}-checking`}>
+                  {checkingNote(periods[key].checking)}
+                </p>
+              )}
+              {periods[key].owedRand > 0 && (
+                <p data-testid={`period-${key}-owed`}>
+                  Owed to Flash: <strong>{rand(periods[key].owedRand)}</strong>
+                  <br />
+                  {OWED_NOTE}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="analytics-tile" key={key} data-testid={`period-${key}`}>
+              <p className="tile-label">{PERIOD_LABELS[key]}</p>
+              <p className="form-error">{PERIODS_UNAVAILABLE}</p>
+            </div>
+          )
+        ))}
+      </div>
+    </section>
   );
 }
