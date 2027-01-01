@@ -9,7 +9,8 @@ import { Box, H2, H4, Text, Button, Badge, Link } from '@adminjs/design-system';
 // FleetClusters: a server-side handler (adminPanel.js's pages.storeReview)
 // does every read, this component only renders it.
 //
-// WHY EVERY ACTION HERE IS A LINK, NOT A POST.
+// WHY EVERY ACTION ON A SHOP IS A LINK, NOT A POST. (The announcement below
+// is the one POST: it is about every shop, so no record page could hold it.)
 //
 // The store lifecycle actions already exist on the `stores` resource, and
 // three of them need a typed value (a rejection reason, a suspension reason,
@@ -66,7 +67,33 @@ const StoreReview = () => {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
 
+  const [announcement, setAnnouncement] = useState(null);
+  const [announcing, setAnnouncing] = useState(false);
+
   const api = new ApiClient();
+
+  // The server words every answer and decides whether a send is allowed; this
+  // only shows it. The send button exists only after a preview that said yes.
+  const announce = async (request) => {
+    setAnnouncing(true);
+    try {
+      const response = await api.getPage({ pageName: 'storeReview', ...request });
+      setAnnouncement(response.data.announcement);
+    } catch (err) {
+      setAnnouncement({
+        canSend: false,
+        message: 'No answer came back. If you pressed Send, preview again to see which shops still need it.',
+      });
+    } finally {
+      setAnnouncing(false);
+    }
+  };
+  const previewAnnouncement = () => announce({ params: { announcement: 'preview' } });
+  const sendAnnouncement = () => {
+    const data = new FormData();
+    data.append('announcement', 'send');
+    announce({ method: 'post', data });
+  };
 
   const loadList = useCallback(async () => {
     setError(null);
@@ -157,6 +184,28 @@ const StoreReview = () => {
           <Text color={BAD}>{error}</Text>
         </Box>
       ) : null}
+
+      <Box variant="white" p="lg" mb="xl" data-testid="launch-announcement">
+        <H4 mb="sm">Tell shop owners that partner shops are open</H4>
+        <Text mb="default">
+          Emails the owner of every approved partner shop that hasn’t had it yet. Preview it first.
+        </Text>
+        {announcement ? (
+          <Box mb="default">
+            {announcement.alreadySent ? <Text mb="sm">{announcement.alreadySent}</Text> : null}
+            <Text mb="sm" fontWeight="bold">{announcement.message}</Text>
+            {announcement.noOwner ? <Text mb="sm">{announcement.noOwner}</Text> : null}
+          </Box>
+        ) : null}
+        <Button onClick={previewAnnouncement} disabled={announcing} variant="light" size="sm" mr="default">
+          Preview
+        </Button>
+        {announcement && announcement.canSend ? (
+          <Button onClick={sendAnnouncement} disabled={announcing} variant="primary" size="sm">
+            {announcing ? 'Sending…' : 'Send to these shops'}
+          </Button>
+        ) : null}
+      </Box>
 
       {list === null ? <Text>Loading…</Text> : null}
 

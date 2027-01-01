@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useStoreAuth } from '../context/StoreAuthContext';
 import { getNavForRole } from '../utils/roleNav';
 import { storeApi } from '../services/api';
+import SupportLine from './SupportLine';
 
 // Shared shell for every authenticated screen. Nav links are role-filtered
 // (getNavForRole) — a role only ever sees a link it can actually use, not
@@ -74,6 +75,7 @@ export default function PortalLayout({ children }) {
         </div>
       </header>
       <main className="portal-main">{children}</main>
+      <footer className="portal-footer"><SupportLine /></footer>
     </div>
   );
 }

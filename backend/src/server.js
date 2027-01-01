@@ -1151,6 +1151,16 @@ job("purge-expired-tokens", dailySast("06:54"), async () => {
     }
   });
 
+  // WEEKLY SHOP EMAIL (partner stores Stage 0 PR 14): Mondays at 08:00 SAST.
+  // Registered daily, because dailySast() has no weekday and that is what
+  // carries the awake-window guard and the startup catch-up; the service
+  // answers "not Monday" on the other six days. It sends nothing while
+  // `partner_stores` is off. Each shop is claimed in public.daily_job_runs,
+  // so the catch-up cannot send one twice. run() never throws.
+  job("store-weekly-email", dailySast("08:00"), async () => {
+    await require('./services/storeWeeklyEmailService').run();
+  });
+
   // EVENING DIGEST (alert centre Stage A PR 3): one email a day at 19:30
   // SAST, covering the SAST calendar day so far. 19:30 is inside the awake
   // window, which ends at 19:45, so the founder's /health pings still have

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { storeApi } from '../services/api';
+import SupportLine from '../components/SupportLine';
 
 /**
  * Phase 3 — the public "apply to sell on Flash" page.
@@ -190,6 +191,7 @@ export default function SignupPage() {
             </p>
           </div>
           <Link className="onboard-link" to="/login">Back to sign in</Link>
+          <SupportLine />
         </div>
       </div>
     );
@@ -323,6 +325,7 @@ export default function SignupPage() {
         <p className="onboard-footer">
           Already have an account? <Link to="/login">Sign in</Link>
         </p>
+        <SupportLine />
       </form>
     </div>
   );

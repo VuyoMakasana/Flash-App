@@ -18,6 +18,7 @@ const { sendPasswordResetEmail, sendDriverPasswordResetEmail, sendEmailVerificat
 const { verifyEmailWithToken, resetPasswordWithToken } = require('../services/emailTokenService');
 const { issueResetToken: issueDriverResetToken, resetDriverPasswordWithToken } = require('../services/driverPasswordResetService');
 const { clearPushToken } = require('../services/notificationService');
+const { SUPPORT_EMAIL } = require('../config/support');
 
 const REFRESH_EXPIRY_DAYS = 7;
 
@@ -64,7 +65,7 @@ async function issueTokenPair(id, role) {
 const DRIVER_SIGN_IN_STATUSES = ['approved', 'pending_documents', 'documents_submitted', 'under_review'];
 const DRIVER_REFUSED_MESSAGES = {
   rejected:  'Application not approved. Contact support.',
-  suspended: 'Account suspended. Contact support@flashdelivery.co.za.',
+  suspended: `Account suspended. Contact ${SUPPORT_EMAIL}.`,
 };
 const DRIVER_NEXT_STEP = {
   pending_documents:   'upload_documents',

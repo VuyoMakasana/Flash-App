@@ -33,6 +33,7 @@
 
 const express = require('express');
 const logger = require('../config/logger');
+const { SUPPORT_EMAIL } = require('../config/support');
 const {
   TOKEN_TYPES,
   TOKEN_STATES,
@@ -49,8 +50,6 @@ const {
 
 // Page wording key for driver links (not an email_tokens type).
 const DRIVER_PASSWORD_RESET = 'driver_password_reset';
-
-const SUPPORT_EMAIL = 'support@flashdelivery.co.za';
 
 function escapeHtml(value) {
   return String(value)

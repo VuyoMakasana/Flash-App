@@ -26,6 +26,8 @@ const StoreOnboardingService = require('./services/storeOnboardingService');
 const {
   openTestWindowAction, closeTestWindowAction, markTestOrderVerifiedAction,
 } = require('./adminStoreGateActions');
+// FI-404: the "partner shops are open" button on the review screen.
+const { handleAnnouncement } = require('./adminLaunchAnnouncement');
 const Store = require('./models/Store');
 // One object drives BOTH these actions' isAccessible and the model's WHERE
 // clauses — see the comment on STORE_STATUS_TRANSITIONS in models/Store.js
@@ -2859,7 +2861,9 @@ async function mountAdminPanel(app) {
         label: 'Store Review',
         icon: 'ShoppingBag',
         component: storeReviewComponent,
-        handler: async (request) => {
+        handler: async (request, _response, context) => {
+          const announcement = await handleAnnouncement(request, context);
+          if (announcement) return announcement;
           const { storeId } = request.query || {};
           if (storeId) {
             // A uuid or nothing: the query is parameterised, but refusing

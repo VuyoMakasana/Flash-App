@@ -1,5 +1,5 @@
 const BaseModel = require("./BaseModel");
-const { customerStoreFilterSql } = require("../services/partnerStores");
+const { customerStoreFilterSql, isFlashOwnedSql } = require("../services/partnerStores");
 
 // Admin Platform Phase 3 (docs/audits/MULTI_TENANT_ARCHITECTURE_BLUEPRINT.md).
 // Adapted from the reasoned prior-art version on production-readiness-audit,
@@ -73,6 +73,19 @@ class Store extends BaseModel {
   static async getDefaultStoreId() {
     const result = await this.query(`SELECT id FROM stores WHERE is_active = true LIMIT 1`);
     return result.rows[0]?.id || null;
+  }
+
+  // Partner shops Flash has accepted and not suspended, oldest first: who the
+  // Monday email is for (Stage 0 PR 14). Flash's own shop is never one, and a
+  // store whose ownership cannot be read counts as Flash's own.
+  static async listApprovedPartnerStores() {
+    const result = await this.query(
+      `SELECT s.id, s.name FROM stores s
+        WHERE s.status = 'approved' AND s.is_active = true
+          AND NOT ${isFlashOwnedSql("s")}
+        ORDER BY s.created_at ASC, s.id ASC`,
+    );
+    return result.rows;
   }
 
   // Phase 3 — self-service onboarding. Replaces the previous createVerified(),

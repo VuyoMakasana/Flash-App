@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { storeApi } from '../services/api';
+import SupportLine from '../components/SupportLine';
 
 /**
  * Phase 3 — step 3 of onboarding: a newly-approved owner chooses their first
@@ -112,6 +113,7 @@ export default function SetPasswordPage() {
             Your password is saved and your store is open. Taking you to sign in…
           </p>
           <Link className="onboard-link" to="/login">Go to sign in now</Link>
+          <SupportLine />
         </div>
       </div>
     );
@@ -201,6 +203,7 @@ export default function SetPasswordPage() {
         <p className="onboard-footer">
           <Link to="/login">Back to sign in</Link>
         </p>
+        <SupportLine />
       </form>
     </div>
   );
