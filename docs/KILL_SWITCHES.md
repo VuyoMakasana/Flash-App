@@ -45,9 +45,18 @@ Built in #98, on the v44 `feature_switches` table. **The design was approved on 
 Flipping this switch is the moment partner shops become visible to customers. Everything below must be true first; each line says who owns it.
 
 1. **FI-326, the agreement's recovery clause.** A hard gate, and already enforced in code: `services/storeAgreement.js` holds the current version as a **draft**, and a draft satisfies no gate, so no partner shop can be visible until a real version is published. *Founder/legal.*
-2. **Tell every approved partner shop that it is happening — FI-404.** Two screens now promise it in writing: the checklist's `waiting_for_flash` line ("we'll email you the day it goes live") and its "Get paid" step ("we'll email you when you can add your bank account"), both added in Stage 0 PR 11. **There is no such email yet.** Either it is built, or the founder sends it by hand, **before** the switch is flipped — otherwise the portal has made a promise Flash does not keep, to the few shops it most needs to trust it. *Founder, or one small PR.*
-3. **The five gates are the real door, not this switch.** With the switch on, a partner shop is still invisible until all five hold (`services/storeGates.js`). So flipping it does not in itself make any shop visible — which is why step 2 must not promise a date it cannot keep.
+2. **FI-412, what a shop owes after a partial refund.** Today a partial refund can record more than the shop received for those goods, and a refunded delivery fee is recorded as owed by the shop. Decided by the founder on 2026-12-31, **not built yet**. It must be merged before the switch goes on, because the shop is told this amount. *One small PR.*
+3. **The five gates are the real door, not this switch.** With the switch on, a partner shop is still invisible until all five hold (`services/storeGates.js`). So flipping it does not in itself make any shop visible — which is why the announcement below never tells a shop it is live unless it is.
 4. **Payouts open with it.** The whole `/api/store-payout` router answers `503` while the switch is off, and production's Paystack key is **live**: once the switch is on, a shop owner registering a bank account creates a real subaccount against a real bank account. That is the intended behaviour at that point, and the reason the router is guarded until then.
+
+### Straight after `partner_stores` is switched on
+
+1. **Send the announcement — FI-404.** Two portal screens promise it in writing: "we'll email you the day it goes live" and "we'll email you when you can add your bank account". In the admin panel, open **Store Review**, press **Preview** in "Tell shop owners that partner shops are open", read what it says, then **Send to these shops**. Only owners get it, each shop gets it once, and the version matches what is true for that shop. *Founder.*
+   - It comes **after** the switch on purpose. While the switch is off it refuses, because every sentence in it would be false.
+   - It uses the same 60-a-day email budget as the admin alerts, and sends to everyone or to nobody. If the preview says the budget is too low, send it the next day, early.
+   - If a shop could not be reached, the page names it. Preview and send again, and only those shops are emailed.
+   - It is sent once per shop, so a shop that goes live later gets no second email (FI-413). Tell that shop by hand.
+2. **The Monday shop email starts by itself.** Every Monday at 08:00 SAST each approved partner shop that had orders, or a refund recorded as owed, gets last week's figures. It leaves at least 20 of the day's 60 emails for alerts. At two people per shop that is **about 20 shops**: past that, some shops are skipped each Monday, the evening digest says how many, and those go first the next Monday. When Flash nears 20 partner shops, raise the email plan and the limit.
 
 ## Never blocked by any switch
 These keep working even with every switch off, because blocking them would strand money or trigger auto-cancels and refunds:
