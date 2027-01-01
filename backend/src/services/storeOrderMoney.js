@@ -99,10 +99,9 @@ const STATES = Object.freeze({
 // A PARTIAL admin refund is deliberately NOT in this list: refundService
 // leaves payment_status at 'paid' for one (the `admin_partial:` branch skips
 // the orders UPDATE), so a partially refunded order still reads as `paid` here
-// and shows its ORIGINAL share. Recorded as FI-411 rather than papered over:
-// fixing it means knowing how much of the store's share came back, which is
-// what store_refund_recoveries records, and that is a share-definition change
-// the founder has not asked for.
+// and shows its ORIGINAL share. That is CORRECT BY DESIGN (FI-411, founder,
+// 2026-12-31): the shop really was paid that share, and the refund block
+// beside it shows what it owes back.
 const REFUND_STATUSES = Object.freeze({
   refunded: STATES.REFUNDED,
   refund_failed: STATES.REFUND_OPEN,
@@ -312,6 +311,11 @@ function summarySql() {
       -- than doing nothing at all.
       COALESCE(SUM(o.subtotal) FILTER (WHERE NOT ${CHECKING_SQL}), 0) AS settled_item_sales,
       COALESCE(SUM(o.store_commission) FILTER (WHERE NOT ${CHECKING_SQL}), 0) AS commission,
+      -- The rate behind that commission, over the same orders, so it can be
+      -- printed beside it. buildSummary decides whether one rate is true.
+      MIN(o.commission_rate_applied) FILTER (WHERE NOT ${CHECKING_SQL}) AS min_rate,
+      MAX(o.commission_rate_applied) FILTER (WHERE NOT ${CHECKING_SQL}) AS max_rate,
+      count(*) FILTER (WHERE o.commission_rate_applied IS NULL AND NOT ${CHECKING_SQL})::int AS unrated,
       count(*) FILTER (WHERE ${CHECKING_SQL})::int AS checking
     FROM orders o
     LEFT JOIN stores s ON s.id = o.store_id
@@ -333,6 +337,15 @@ function owedSql() {
      WHERE r.store_id = $1
        AND r.status = 'owed'
        AND ${tzRange('r.created_at', 2, 3)}`;
+}
+
+/**
+ * The commission rate, only if every settled order used the same one. One
+ * percentage cannot honestly describe two rates, or an order with none.
+ */
+function sharedRate({ min_rate: min, max_rate: max, unrated }) {
+  if (min == null || max == null || Number(unrated) > 0) return null;
+  return Number(min) === Number(max) ? Number(min) : null;
 }
 
 /**
@@ -367,6 +380,7 @@ function buildSummary({ summaryRow = {}, owedRow = {} } = {}) {
     // guesswork when something is being checked.
     settledItemSalesRand,
     commissionRand,
+    commissionRate: sharedRate(summaryRow),
     shareRand: Math.round((settledItemSalesRand - commissionRand) * 100) / 100,
     owedRand: rand(owedRow.owed),
   };

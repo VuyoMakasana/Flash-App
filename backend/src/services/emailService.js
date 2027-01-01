@@ -7,6 +7,14 @@ const pool = require('../config/database');
 // One notion of "what day is it in South Africa", owned by the cron runner
 // (it has no requires of its own, so this adds nothing to the load path).
 const { sastDateKey } = require('../jobs/cronRunner');
+const { SUPPORT_EMAIL } = require('../config/support');
+const { formatRand, formatPercent, formatLongDay, formatDayRange } = require('../utils/format');
+
+// How a store email ends, unless one of its own sentences already says how to
+// reach support (Stage 0 PR 14).
+const SUPPORT_LINE = `Questions? ${SUPPORT_EMAIL}`;
+const SUPPORT_LINE_HTML = '<p style="color:#6b7280;font-size:13px">Questions? '
+  + `<a href="mailto:${SUPPORT_EMAIL}" style="color:#111827">${SUPPORT_EMAIL}</a></p>`;
 
 // FLASH — deploy/Sentry/admin-email pass: real, individual admin accounts
 // have existed since Phase 0 (the `admins` table), but these operational
@@ -137,6 +145,54 @@ async function getStoreOrderRecipients(storeId) {
     recipients.push(email);
   }
   return recipients;
+}
+
+// Who at a shop is told about its MONEY (founder, 2026-12-31): the three roles
+// that can already open Analytics (storeAnalyticsRoutes.js). Sales staff are
+// left out because they are not shown a shop's financials anywhere else.
+const STORE_FINANCIAL_ROLES = ['owner', 'store_manager', 'finance'];
+
+/**
+ * Active staff addresses per store, for the given roles.
+ *
+ * From store_users ONLY. Not stores.owner_email, which getStoreOrderRecipients
+ * above also uses: that column is whatever was typed on an application form,
+ * and money figures go only to somebody who can sign in to that shop.
+ *
+ * THROWS if the read fails, unlike getStoreOrderRecipients. "Nobody to email"
+ * and "could not find out" need different answers from both callers.
+ *
+ * @returns {Promise<Map<string, string[]>>} store id -> addresses
+ */
+async function storeUserEmails(storeIds, roles) {
+  const result = await pool.query(
+    `SELECT store_id, email FROM store_users
+      WHERE store_id = ANY($1::uuid[])
+        AND is_active = true
+        AND role = ANY($2::text[])
+      ORDER BY created_at ASC, id ASC`,
+    [storeIds, roles],
+  );
+  const byStore = new Map();
+  const seen = new Set();
+  for (const { store_id: storeId, email } of result.rows) {
+    const address = String(email ?? '').trim();
+    const key = `${storeId} ${address.toLowerCase()}`;
+    if (!address || seen.has(key)) continue;
+    seen.add(key);
+    byStore.set(storeId, [...(byStore.get(storeId) || []), address]);
+  }
+  return byStore;
+}
+
+/** The weekly email's recipients for one shop. */
+async function getStoreFinancialRecipients(storeId) {
+  return (await storeUserEmails([storeId], STORE_FINANCIAL_ROLES)).get(storeId) || [];
+}
+
+/** The launch announcement's recipients: owners only (founder, 2026-12-31). */
+async function getStoreOwnerRecipients(storeIds) {
+  return storeUserEmails(storeIds, ['owner']);
 }
 
 // Build transporter once at module load.
@@ -1194,7 +1250,8 @@ async function sendStorePasswordResetEmail(toEmail, resetToken) {
     subject: EMAIL_SUBJECTS.STORE_PASSWORD_RESET,
     text:    `A password reset was requested for your Flash store account.\n\nReset code:\n${resetToken}\n\n`
       + `Open ${resetLink} and enter the code above to set a new password.\n\n`
-      + `This code expires in 1 hour and can only be used once. If you did not request this, ignore this email — your account is safe.`,
+      + `This code expires in 1 hour and can only be used once. If you did not request this, ignore this email — your account is safe.\n\n`
+      + SUPPORT_LINE,
     html: `
 <!DOCTYPE html>
 <html>
@@ -1216,6 +1273,7 @@ async function sendStorePasswordResetEmail(toEmail, resetToken) {
     </div>
     <p style="color:#6b7280;font-size:13px">Or open <a href="${resetLink}" style="color:#111827">${resetLink}</a> and enter the code above.</p>
     <p style="color:#9ca3af;font-size:13px">This code expires in <strong>1 hour</strong> and can only be used once. If you did not request this, ignore this email — your account is safe.</p>
+    ${SUPPORT_LINE_HTML}
   </div>
 </body>
 </html>`,
@@ -1257,7 +1315,7 @@ ${inviteToken}
       + `Open ${setPasswordLink} and enter the code above to choose your password.
 
 `
-      + `This code expires in 7 days and can only be used once. If you weren't expecting this, contact Flash support.`,
+      + `This code expires in 7 days and can only be used once. If you weren't expecting this, contact Flash support at ${SUPPORT_EMAIL}.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -1278,7 +1336,7 @@ ${inviteToken}
       <a href="${setPasswordLink}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 28px;border-radius:12px;font-weight:700;font-size:15px">Set your password</a>
     </div>
     <p style="color:#6b7280;font-size:13px">Or open <a href="${setPasswordLink}" style="color:#111827">${setPasswordLink}</a> and enter the code above.</p>
-    <p style="color:#9ca3af;font-size:13px">This code expires in <strong>7 days</strong> and can only be used once. If you weren't expecting this, contact Flash support.</p>
+    <p style="color:#9ca3af;font-size:13px">This code expires in <strong>7 days</strong> and can only be used once. If you weren't expecting this, contact Flash support at ${SUPPORT_EMAIL}.</p>
   </div>
 </body>
 </html>`,
@@ -1309,8 +1367,8 @@ ${where}
 
 If you made this change, nothing further is needed.
 
-IF YOU DID NOT MAKE THIS CHANGE, contact Flash support immediately and change
-your password -- someone else may have access to your account.`,
+IF YOU DID NOT MAKE THIS CHANGE, contact Flash support at
+${SUPPORT_EMAIL} immediately and change your password -- someone else may have access to your account.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -1331,7 +1389,7 @@ your password -- someone else may have access to your account.`,
     </div>
     <p style="color:#6b7280;font-size:13px">If you made this change, nothing further is needed.</p>
     <p style="color:#b91c1c;font-size:13px"><strong>If you did not make this change</strong>, contact Flash
-      support immediately and change your password &mdash; someone else may have access to your account.</p>
+      support at ${SUPPORT_EMAIL} immediately and change your password &mdash; someone else may have access to your account.</p>
   </div>
 </body>
 </html>`,
@@ -1367,7 +1425,7 @@ Thank you for applying to open a shop on Flash. After reviewing your
 application, we aren't able to approve it.
 ${reasonText}
 You're welcome to apply again if your circumstances change. If you think this
-is a mistake, contact Flash support.
+is a mistake, contact Flash support at ${SUPPORT_EMAIL}.
 
 -- Flash`,
     html: `
@@ -1386,7 +1444,7 @@ is a mistake, contact Flash support.
       Flash. After reviewing your application, we aren&rsquo;t able to approve it.</p>
     ${reason ? `<div style="background:#f3f4f6;color:#111827;padding:14px 18px;border-radius:12px;margin:20px 0;white-space:pre-wrap">${escapeHtmlLite(reason)}</div>` : ''}
     <p style="color:#6b7280;font-size:13px">You&rsquo;re welcome to apply again if your circumstances
-      change. If you think this is a mistake, contact Flash support.</p>
+      change. If you think this is a mistake, contact Flash support at ${SUPPORT_EMAIL}.</p>
   </div>
 </body>
 </html>`,
@@ -1451,7 +1509,9 @@ Items:  ${itemLabel}
 Total:  ${amount}
 
 ${deadlineLine}
-${ordersLink ? `\nOpen the Orders page: ${ordersLink}\n` : '\nOpen the Orders page in your Flash Store Portal.\n'}`,
+${ordersLink ? `\nOpen the Orders page: ${ordersLink}\n` : '\nOpen the Orders page in your Flash Store Portal.\n'}
+${SUPPORT_LINE}
+`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -1469,6 +1529,7 @@ ${ordersLink ? `\nOpen the Orders page: ${ordersLink}\n` : '\nOpen the Orders pa
     ${ordersLink ? `<div style="text-align:center;margin:28px 0">
       <a href="${escapeHtmlLite(ordersLink)}" style="display:inline-block;background:#111827;color:#ffffff;padding:14px 28px;border-radius:12px;text-decoration:none;font-weight:700">Open Orders</a>
     </div>` : '<p style="color:#6b7280;font-size:13px">Open the Orders page in your Flash Store Portal.</p>'}
+    ${SUPPORT_LINE_HTML}
   </div>
 </body>
 </html>`,
@@ -1497,6 +1558,151 @@ function formatAcceptByTime(acceptBy) {
   }
 }
 
+// ─── The two partner-shop emails (Stage 0 PR 14) ───────────────────────────
+// Every sentence is the founder's approved wording (2026-12-31), written for
+// a shop owner rather than for Flash. Neither promises WHEN a payout arrives
+// (Paystack has never confirmed that in writing) or HOW an amount owed gets
+// settled (still an open agreement decision). Neither carries an order
+// number, a customer, a subaccount code or an account number.
+
+function storeEmailHtml(heading, body) {
+  return `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:sans-serif;background:#f5f5f5;padding:20px;margin:0">
+  <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:16px;padding:32px">
+    <div style="text-align:center;margin-bottom:24px">
+      <div style="display:inline-block;background:#0a0a0a;border-radius:16px;padding:16px">
+        <span style="color:#fff;font-size:28px;font-weight:900;letter-spacing:4px">FLASH</span>
+      </div>
+    </div>
+    <h2 style="color:#111827;margin-top:0">${heading}</h2>
+${body}
+    ${SUPPORT_LINE_HTML}
+  </div>
+</body>
+</html>`;
+}
+
+const emailParagraph = (text) => `    <p style="color:#4b5563">${escapeHtmlLite(text)}</p>`;
+const emailButton = (href, label) => `    <div style="text-align:center;margin:24px 0">
+      <a href="${escapeHtmlLite(href)}" style="display:inline-block;background:#0a0a0a;color:#fff;text-decoration:none;padding:14px 28px;border-radius:12px;font-weight:700;font-size:15px">${escapeHtmlLite(label)}</a>
+    </div>`;
+
+/**
+ * Last week's figures for one partner shop.
+ *
+ * `summary` is storeOrderMoney.buildSummary()'s answer: this prints it and
+ * works nothing out. `recipients` is passed in, not looked up here, so the
+ * list the caller checked against the daily budget is the list that is sent.
+ */
+async function sendStoreWeeklyEmail({ storeId, storeName, from, to, summary, recipients }) {
+  const intro = `Here's how last week went, ${formatLongDay(from)} to ${formatLongDay(to)}.`;
+  const rate = summary.commissionRate == null ? '' : ` (${formatPercent(summary.commissionRate)})`;
+  const rows = [
+    ['Orders', String(summary.orders)],
+    ['Item sales', formatRand(summary.itemSalesRand)],
+    [`Flash's commission${rate}`, `\u2212${formatRand(summary.commissionRand)}`],
+    ['Your share', formatRand(summary.shareRand)],
+  ];
+  const notes = [];
+  if (summary.checking === 1) {
+    notes.push('1 order is still being checked, so it is not in the commission or share totals.');
+  } else if (summary.checking > 1) {
+    notes.push(`${summary.checking} orders are still being checked, so they are not in the commission or share totals.`);
+  }
+  notes.push('Paystack pays your share into your bank account.');
+  if (summary.owedRand > 0) {
+    notes.push(`Owed to Flash: ${formatRand(summary.owedRand)}. That's your share of a refunded order. `
+      + 'Flash will contact you about settling it.');
+  }
+  // Analytics, not Orders: finance staff get this email and cannot open Orders.
+  const link = `${STORE_PORTAL_URL}/analytics`;
+
+  return sendPerRecipient({
+    label:   `store ${storeId} weekly`,
+    to:      recipients,
+    subject: `Your Flash week: ${formatDayRange(from, to)}`,
+    text:    `Hi ${storeName},
+
+${intro}
+
+${rows.map(([label, value]) => `${label.padEnd(28)}${value}`).join('\n')}
+
+${notes.join('\n\n')}
+
+See your shop's figures: ${link}
+
+${SUPPORT_LINE}`,
+    html: storeEmailHtml('Your Flash week', [
+      emailParagraph(`Hi ${storeName},`),
+      emailParagraph(intro),
+      '    <table style="width:100%;border-collapse:collapse;margin:20px 0">',
+      ...rows.map(([label, value]) => `      <tr><td style="color:#6b7280;padding:6px 0">${escapeHtmlLite(label)}</td>`
+        + `<td style="color:#111827;font-weight:700;text-align:right">${escapeHtmlLite(value)}</td></tr>`),
+      '    </table>',
+      ...notes.map(emailParagraph),
+      emailButton(link, "See your shop's figures"),
+    ].join('\n')),
+  });
+}
+
+/**
+ * "Flash has opened partner shops", in the version that is true for this shop.
+ * storeLaunchAnnouncement.js decides which; this only words it.
+ */
+async function sendStoreLaunchAnnouncementEmail({
+  storeId, storeName, version, stepsLeft, testOrderLeft, recipients,
+}) {
+  const live = version === 'live';
+  let paragraphs;
+  let link = null;
+
+  if (live) {
+    paragraphs = [
+      'Flash has opened partner shops, and yours is live. Customers can see it and order from it now.',
+      'When a customer pays by card, Paystack pays your share into your bank account.',
+    ];
+    link = { lead: 'Your shop', label: 'Open your shop', href: STORE_PORTAL_URL };
+  } else if (version === 'steps_left') {
+    paragraphs = [
+      "Flash has opened partner shops. Customers can't see yours yet, because there's still "
+        + `something to finish: ${stepsLeft}.`,
+    ];
+    link = { lead: 'Finish it here', label: 'Finish setting up', href: `${STORE_PORTAL_URL}/setup` };
+  } else {
+    paragraphs = [
+      'Flash has opened partner shops, and everything on your side is done. The last step is ours: '
+        + "we'll place one test order with your shop. Your shop opens once that's done.",
+    ];
+  }
+  const after = version === 'steps_left' && testOrderLeft
+    ? "After that, we'll place one test order with your shop. Your shop opens once that's done."
+    : null;
+
+  return sendPerRecipient({
+    label:   `store ${storeId} launch`,
+    to:      recipients,
+    subject: live
+      ? 'Your Flash shop is now open to customers'
+      : "Flash has opened partner shops: what's left for yours",
+    text: [
+      `Hi ${storeName},`,
+      ...paragraphs,
+      ...(link ? [`${link.lead}: ${link.href}`] : []),
+      ...(after ? [after] : []),
+      SUPPORT_LINE,
+    ].join('\n\n'),
+    html: storeEmailHtml(live ? 'Your shop is open to customers' : 'Flash has opened partner shops', [
+      emailParagraph(`Hi ${storeName},`),
+      ...paragraphs.map(emailParagraph),
+      ...(link ? [emailButton(link.href, link.label)] : []),
+      ...(after ? [emailParagraph(after)] : []),
+    ].join('\n')),
+  });
+}
+
 module.exports = {
   EMAIL_SUBJECTS,
   TRACKED_EMAIL_KINDS,
@@ -1506,6 +1712,8 @@ module.exports = {
   sendStorePasswordResetEmail, sendStoreWelcomeEmail, sendStoreApplicationRejectedEmail,
   sendStorePayoutDestinationChangedEmail,
   sendStoreNewOrderEmail,
+  sendStoreWeeklyEmail, sendStoreLaunchAnnouncementEmail,
+  getStoreFinancialRecipients, getStoreOwnerRecipients,
   // The daily alert-email budget (founder, 2026-12-24). The 19:30 digest
   // reads alertEmailBudgetToday (the persisted row, with the in-memory count
   // as its fallback); alertEmailBudget is the synchronous in-memory view of

@@ -55,6 +55,28 @@ class DailyJobRun extends BaseModel {
     return result.rows[0] ? result.rows[0].ran_at : null;
   }
 
+  /**
+   * Every marker whose job name starts with `prefix`, with the prefix cut off
+   * as `key`. For the partner-shop emails (Stage 0 PR 14), which keep one row
+   * per shop: `store-weekly-email:sent:<store id>`.
+   *
+   * starts_with, not LIKE: `_` is a wildcard in LIKE.
+   *
+   * @returns {Promise<Array<{key: string, sastDate: string}>>} one SAST day's
+   *   rows, or every day's when no date is given
+   */
+  static async listByPrefix(prefix, { sastDate = null } = {}) {
+    const result = await this.query(
+      `SELECT substr(job_name, length($1::text) + 1) AS key, sast_date::text AS sast_date
+         FROM public.daily_job_runs
+        WHERE starts_with(job_name, $1::text)
+          AND ($2::date IS NULL OR sast_date = $2::date)
+        ORDER BY sast_date, job_name`,
+      [prefix, sastDate],
+    );
+    return result.rows.map((row) => ({ key: row.key, sastDate: row.sast_date }));
+  }
+
   /** @returns {Promise<number>} rows deleted: 1 if the claim was held, else 0. */
   static async release(jobName, sastDate) {
     const result = await this.query(RELEASE_SQL, [jobName, sastDate]);

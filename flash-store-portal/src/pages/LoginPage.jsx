@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useStoreAuth } from '../context/StoreAuthContext';
 import { getLandingRoute } from '../utils/roleNav';
 import { storeApi } from '../services/api';
+import SupportLine from '../components/SupportLine';
 
 export default function LoginPage() {
   const { login } = useStoreAuth();
@@ -98,6 +99,7 @@ export default function LoginPage() {
         <p style={{ fontSize: 13, textAlign: 'center', color: '#666', margin: '4px 0 0' }}>
           Want to sell on Flash? <Link to="/apply">Apply to open a store</Link>
         </p>
+        <SupportLine />
       </form>
     </div>
   );

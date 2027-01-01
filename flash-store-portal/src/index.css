@@ -99,6 +99,8 @@ input, textarea, select {
   max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .portal-main { padding: 24px; }
+.portal-footer { padding: 0 24px 24px; }
+.support-line { font-size: 13px; color: #666; text-align: center; margin: 8px 0 0; }
 
 .inventory-header-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
 .inventory-header-row button { padding: 8px 16px; border: none; background: #f59e0b; color: #1a1a1a; font-weight: 600; border-radius: 4px; cursor: pointer; }

@@ -1,6 +1,7 @@
 const Message = require("../models/Message");
 const ChatReport = require("../models/ChatReport");
 const UserBlock = require("../models/UserBlock");
+const { SUPPORT_EMAIL } = require("../config/support");
 
 class MessageController {
   static async getMessages(req, res) {
@@ -59,7 +60,7 @@ class MessageController {
       }
       if (err.message === "CONVERSATION_CLOSED") {
         return res.status(409).json({
-          error: "This conversation has closed for this order. Contact support@flashdelivery.co.za if you still need help.",
+          error: `This conversation has closed for this order. Contact ${SUPPORT_EMAIL} if you still need help.`,
         });
       }
       console.error("[Message] sendMessage error:", err.message);

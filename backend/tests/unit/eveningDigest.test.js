@@ -26,6 +26,7 @@ const DigestStats = require('../../src/models/DigestStats');
 const DriverWallet = require('../../src/models/DriverWallet');
 const DailyJobRun = require('../../src/models/DailyJobRun');
 const storeReview = require('../../src/services/storeReview');
+const storeWeeklyEmail = require('../../src/services/storeWeeklyEmailService');
 
 // 2026-12-26 17:30 UTC = 19:30 SAST, the real slot.
 const AT_1930 = new Date('2026-12-26T17:30:00.000Z');
@@ -442,6 +443,38 @@ describe('the evening digest', () => {
 
       expect(body).toContain('Wallets that disagree with their ledger right now: 2 (R45.50 in total)');
       expect(body).not.toContain('d-1');
+    });
+
+    // Stage 0 PR 14: the weekly shop email leaves a shop out when the day's
+    // email budget is low. That must not be visible only in a server log.
+    describe('weekly shop emails', () => {
+      test('says how many shops were skipped, asking about the digest\'s own day', async () => {
+        stubBudget();
+        const outcomes = jest.spyOn(storeWeeklyEmail, 'outcomesFor')
+          .mockResolvedValue({ sent: 4, skipped: 3 });
+        await build(BUSY);
+
+        expect(outcomes).toHaveBeenCalledWith('2026-12-26');
+        expect(lines).toContain(
+          "Weekly shop emails: 4 sent, 3 skipped because today's email budget ran low.",
+        );
+      });
+
+      test('says nothing when no shop was skipped', async () => {
+        stubBudget();
+        jest.spyOn(storeWeeklyEmail, 'outcomesFor').mockResolvedValue({ sent: 4, skipped: 0 });
+        await build(BUSY);
+
+        expect(lines.join('\n')).not.toMatch(/weekly shop email/i);
+      });
+
+      test('says so when it could not be read', async () => {
+        stubBudget();
+        jest.spyOn(storeWeeklyEmail, 'outcomesFor').mockRejectedValue(new Error('no table'));
+        await build(BUSY);
+
+        expect(lines).toContain('Whether any weekly shop email was skipped could not be read.');
+      });
     });
 
     test('a section that could not be read says so instead of printing 0', async () => {

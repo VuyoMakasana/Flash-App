@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { storeApi } from '../services/api';
+import SupportLine from '../components/SupportLine';
 
 // Admin Platform Phase 3 — always shows the same success message regardless
 // of whether the email matches a real account (storeAuthController's own
@@ -44,6 +45,7 @@ export default function ForgotPasswordPage() {
           </>
         )}
         <Link to="/login" style={{ fontSize: 13, marginTop: 8 }}>Back to sign in</Link>
+        <SupportLine />
       </form>
     </div>
   );

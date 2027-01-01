@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { storeApi } from '../services/api';
+import SupportLine from '../components/SupportLine';
 
 // Admin Platform Phase 3 — pairs with sendStorePasswordResetEmail
 // (backend/src/services/emailService.js), which currently emails the raw
@@ -60,6 +61,7 @@ export default function ResetPasswordPage() {
           </>
         )}
         <Link to="/login" style={{ fontSize: 13, marginTop: 8 }}>Back to sign in</Link>
+        <SupportLine />
       </form>
     </div>
   );

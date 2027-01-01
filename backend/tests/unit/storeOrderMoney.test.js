@@ -277,6 +277,32 @@ describe('buildSummary', () => {
       commissionRand: 348,
       shareRand: 3132,
       owedRand: 120,
+      // No rate columns in this row, so no percentage is claimed.
+      commissionRate: null,
+    });
+  });
+
+  describe('commissionRate: one percentage only when it is true of every order', () => {
+    const rateFor = (rates) => money.buildSummary({ summaryRow: { orders: 2, ...rates } }).commissionRate;
+
+    test('every settled order used the same rate', () => {
+      expect(rateFor({ min_rate: '0.1000', max_rate: '0.1000', unrated: 0 })).toBe(0.1);
+    });
+
+    test('a 0% rate is a real rate, not a missing one', () => {
+      expect(rateFor({ min_rate: '0.0000', max_rate: '0.0000', unrated: 0 })).toBe(0);
+    });
+
+    test('two rates in the period: no single percentage', () => {
+      expect(rateFor({ min_rate: '0.1000', max_rate: '0.1500', unrated: 0 })).toBeNull();
+    });
+
+    test('one order without a stamped rate: no single percentage', () => {
+      expect(rateFor({ min_rate: '0.1000', max_rate: '0.1000', unrated: 1 })).toBeNull();
+    });
+
+    test('nothing settled: no percentage', () => {
+      expect(rateFor({ min_rate: null, max_rate: null, unrated: 0 })).toBeNull();
     });
   });
 
@@ -320,7 +346,7 @@ describe('buildSummary', () => {
   test('empty rows are zeros, not NaN', () => {
     expect(money.buildSummary()).toEqual({
       orders: 0, checking: 0, itemSalesRand: 0, settledItemSalesRand: 0,
-      commissionRand: 0, shareRand: 0, owedRand: 0,
+      commissionRand: 0, shareRand: 0, owedRand: 0, commissionRate: null,
     });
   });
 
@@ -470,8 +496,16 @@ describe('the summary SQL only sums money it knows (founder review)', () => {
   });
 
   test('every counting clause uses the one checking definition', () => {
-    // Three uses: settled item sales, commission, and the count itself.
+    // Six uses: settled item sales, commission, the three that decide whether
+    // one commission rate is true (lowest, highest, missing), and the count
+    // itself.
     const uses = sql.split('o.store_commission IS NULL').length - 1;
-    expect(uses).toBe(3);
+    expect(uses).toBe(6);
+    // And no FILTER is written without it, however many are added later.
+    const filters = sql.split('FILTER (WHERE').slice(1);
+    expect(filters).toHaveLength(6);
+    for (const clause of filters) {
+      expect(clause.slice(0, clause.indexOf('AS '))).toContain(money.CHECKING_SQL);
+    }
   });
 });

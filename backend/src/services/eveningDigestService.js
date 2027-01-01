@@ -52,6 +52,8 @@ const DailyJobRun = require('../models/DailyJobRun');
 const DigestStats = require('../models/DigestStats');
 const DriverWallet = require('../models/DriverWallet');
 const storeReview = require('./storeReview');
+const storeWeeklyEmail = require('./storeWeeklyEmailService');
+const { formatRand: rand } = require('../utils/format');
 const { publicStock } = require('../utils/productCatalog');
 
 const JOB_NAME = 'evening-digest';
@@ -63,14 +65,6 @@ const ADMIN_PANEL_URL = 'https://api.flashdelivery.co.za/admin-panel';
 // not be able to break if that env var is ever repointed.
 
 const NOT_TRACKED = 'not tracked yet';
-
-// R4 820.00 — a thin space between thousands reads better on a phone than
-// 4820.00 and survives plain text. Never a currency symbol other than R.
-function rand(amount) {
-  const value = Number(amount || 0);
-  const [whole, cents] = value.toFixed(2).split('.');
-  return `R${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}.${cents}`;
-}
 
 // South African time is the only clock these numbers mean anything in. A Node
 // build without full ICU would throw on the time zone, so both fall back to
@@ -112,7 +106,7 @@ async function safely(label, fn, fallback) {
 }
 
 async function gather(sastDate) {
-  const [orders, events, cancellations, money, reports, digestTier, awaitingReview, catalogue, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday] =
+  const [orders, events, cancellations, money, reports, digestTier, awaitingReview, catalogue, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday, weeklyShopEmails] =
     await Promise.all([
       safely('orders placed', () => DigestStats.ordersPlaced(sastDate), {}),
       safely('order events', () => DigestStats.orderEvents(sastDate), {}),
@@ -132,6 +126,7 @@ async function gather(sastDate) {
       // founder opens from this very email (Stage 0 PR 10).
       safely('shops needing attention', () => storeReview.listForReview(), { attention: {} }),
       safely('shops that applied today', async () => ({ count: await DigestStats.storeApplicationsToday(sastDate) }), {}),
+      safely('weekly shop emails', () => storeWeeklyEmail.outcomesFor(sastDate), {}),
     ]);
 
   // Counted with the SAME publicStock() the customer-facing catalogue uses,
@@ -141,7 +136,7 @@ async function gather(sastDate) {
     soldOut = (catalogue.rows || []).filter((row) => publicStock(row).sold_out).length;
   }
 
-  return { orders, events, cancellations, money, reports, digestTier, awaitingReview, soldOut, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday };
+  return { orders, events, cancellations, money, reports, digestTier, awaitingReview, soldOut, wallets, reconciliationRanAt, budget, shops, shopsAppliedToday, weeklyShopEmails };
 }
 
 // How many shops sit in one of storeReview's buckets. The bucket keys come
@@ -311,6 +306,16 @@ function buildLines(data, now) {
     } else {
       lines.push(`The counter is reading from the ${budget.source === 'db' ? 'database' : 'in-memory count'}.`);
     }
+  }
+
+  // Only when a shop was left out: on every other day, and on a Monday when
+  // everybody was emailed, there is nothing here to act on (founder's change
+  // C, 2026-12-29).
+  const weekly = data.weeklyShopEmails || {};
+  if (weekly.unavailable) {
+    lines.push('Whether any weekly shop email was skipped could not be read.');
+  } else if (weekly.skipped > 0) {
+    lines.push(`Weekly shop emails: ${weekly.sent} sent, ${weekly.skipped} skipped because today's email budget ran low.`);
   }
 
   lines.push('');

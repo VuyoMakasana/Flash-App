@@ -4,6 +4,34 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2027-01-01 — Stage 0 PR 14: the Monday shop email, a way to reach Flash, and the launch announcement (`feat/store-weekly-email`)
+
+**Closes FI-404. Records FI-413. Records the founder's decisions on FI-411 and FI-412. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays false, nothing on production.**
+
+### What this adds
+
+- **Monday shop email.** At 08:00 SAST every Monday, each approved partner shop gets last week's orders, item sales, Flash's commission, its share and anything owed. It goes to active owners, store managers and finance staff. The figures come from `storeOrderMoney.js`, so they are the ones on the shop's own Analytics page. Nothing is sent while `partner_stores` is off, so on production today the job does nothing.
+- **How to reach Flash.** Every portal page, before and after sign-in, says "Need help?" with the support address, and so do the store emails. The address is one constant, `config/support.js`. `authController` and `messageController` only swap the address they already had for that constant.
+- **The launch announcement (FI-404).** A box on the admin Store Review page, preview first, owners only. Three versions: live, steps left, and only Flash's test order left.
+
+### Decisions worth remembering
+
+- **No new table.** "Already sent" is a row in `daily_job_runs` (v53), claimed per shop before the email goes out. A restart, a deploy with two instances running, or a double click cannot send a second copy.
+- **Alerts come first.** The Monday email stops while 20 of the day's 60 emails are still free. Skipped shops are named by id in the log, counted in the evening digest, and go first the next Monday.
+- **A failed weekly email shows only in the log**, not in the digest, which reports skipped shops only (as approved).
+- **A percentage is printed only when it is true.** If the week's orders used two commission rates, the email shows the rand amount alone. `commissionRate` is a new field in the Analytics answer; nothing was removed.
+- **No payout timing and no promise about how owed money is settled**, the same rule as PR 13.
+- **The audit record is written before the first email.** If it cannot be written, nothing is sent.
+
+### Evidence
+
+- **Before this code:** backend 3397 of 3398 (`healthRoutes`, 15 of 15 alone), portal 276 of 276.
+- **With it:** backend 3483 of 3488, portal 291 of 293. That is 90 new backend tests and 17 new portal tests.
+- **The five backend failures** are all in `storeTestWindow` and come from one check, "was this order placed after its window opened". The cause is this computer: measured over 60 seconds, the local test database's clock jumped **backwards by about 7.7 seconds, 9 times**. The file passes 21 of 21 alone, three times running. PR 14 does not touch that code.
+- **The two portal failures** are 20-second timeouts in `SignupPage.test.jsx`, on a run that took 604 s instead of 263 s. The page is not slower because of this change: back to back, main took 47 s and 27 s, this branch 26 s and 19 s, and every test passed.
+- **Mutation checks:** 27 of 27 caught, each file restored byte for byte.
+- **The admin page was clicked through for real**, in headless Edge against the real panel, the local database and captured emails: switch off, preview, send, one shop failing, sending again. That found a message that could hide a missed shop when two sends overlap. Fixed, with a test that failed first.
+
 ## 2026-12-29 — Stage 0 PR 13: the money on each order, in the store portal (`feat/store-order-money`)
 
 **Closes FI-407 and FI-409. Records FI-408 and FI-410. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays false, nothing on production.**
