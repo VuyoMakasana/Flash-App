@@ -9,6 +9,8 @@
  *     second refund while one is still in flight (a double click can't
  *     refund twice), failures counted for the 3-failure alert.
  *   - Every attempt is written to admin_actions (adminRefundAction.js).
+ *   - FI-412: a part refund says how much is goods, delivery and Flash
+ *     goodwill (refundParts.test.js has the rules for what is typed).
  */
 jest.mock('../../src/config/database');
 jest.mock('../../src/services/emailService', () => ({ sendPaymentAlertEmail: jest.fn().mockResolvedValue() }));
@@ -22,6 +24,7 @@ const { refundOrderAction } = require('../../src/adminRefundAction');
 
 const delivered = { id: 'order-1', user_id: 'user-1', status: 'delivered', payment_method: 'card', payment_status: 'paid' };
 const payment = { id: 'pay-1', provider: 'paystack', provider_transaction_id: '555', amount: '130.00' };
+const goodsOnly = (goods) => ({ goods, delivery: '0', goodwill: '0' });
 
 // A fake transaction client. `refundedSoFar` = completed refunds on the payment.
 function setup({ order = delivered, pay = payment, inFlight = false, refundedSoFar = 0 } = {}) {
@@ -52,7 +55,7 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('RefundService.adminRefund', () => {
-  test('full refund (no amount): everything still left, and the order moves to refund_pending', async () => {
+  test('full refund (no parts): everything still left, and the order moves to refund_pending', async () => {
     const calls = setup();
     await RefundService.adminRefund('order-1', { reason: 'Fraudulent order', adminId: 'admin-1' });
     const insert = calls.find(([s]) => /INSERT INTO payment_refunds/.test(s));
@@ -64,25 +67,26 @@ describe('RefundService.adminRefund', () => {
 
   test('partial refund: only that amount, and the order stays paid', async () => {
     const calls = setup();
-    await RefundService.adminRefund('order-1', { amount: '30', reason: 'One item damaged', adminId: 'admin-1' });
+    await RefundService.adminRefund('order-1', { parts: { goods: '20', delivery: '6', goodwill: '4' }, reason: 'One item damaged', adminId: 'admin-1' });
     const insert = calls.find(([s]) => /INSERT INTO payment_refunds/.test(s));
     expect(insert[1][3]).toBe(30);
-    expect(insert[1][5]).toBe('admin_partial:One item damaged');
-    expect(refundSpy).toHaveBeenCalledWith('555', 3000, 'admin_partial:One item damaged');
+    const saved = 'admin_partial:goods=20.00,delivery=6.00,goodwill=4.00:One item damaged';
+    expect(insert[1][5]).toBe(saved);
+    expect(refundSpy).toHaveBeenCalledWith('555', 3000, saved);
     expect(db.query.mock.calls.some(([s]) => /refund_pending/.test(String(s)))).toBe(false);
   });
 
   test('never more than what is left: R130 paid, R100 already refunded, R31 refused', async () => {
     setup({ refundedSoFar: 100 });
-    await expect(RefundService.adminRefund('order-1', { amount: '31', reason: 'x', adminId: 'a' }))
+    await expect(RefundService.adminRefund('order-1', { parts: goodsOnly('31'), reason: 'x', adminId: 'a' }))
       .rejects.toThrow(/can't be more than R30\.00/);
     expect(refundSpy).not.toHaveBeenCalled();
   });
 
   test('refunding exactly what is left counts as the full refund', async () => {
     const calls = setup({ refundedSoFar: 100 });
-    await RefundService.adminRefund('order-1', { amount: '30.00', reason: 'Rest of it', adminId: 'a' });
-    expect(calls.find(([s]) => /INSERT INTO payment_refunds/.test(s))[1][5]).toBe('admin_full:Rest of it');
+    await RefundService.adminRefund('order-1', { parts: goodsOnly('30.00'), reason: 'Rest of it', adminId: 'a' });
+    expect(calls.find(([s]) => /INSERT INTO payment_refunds/.test(s))[1][5]).toBe('admin_full:goods=30.00,delivery=0.00,goodwill=0.00:Rest of it');
   });
 
   test('already refunded in full: refused', async () => {
@@ -99,10 +103,12 @@ describe('RefundService.adminRefund', () => {
 
   test.each([
     ['no reason', { reason: '   ' }, /reason/],
-    ['a zero amount', { amount: '0', reason: 'x' }, /more than R0/],
-    ['a negative amount', { amount: '-5', reason: 'x' }, /more than R0/],
-    ['not a number', { amount: 'abc', reason: 'x' }, /more than R0/],
-    ['fractions of a cent', { amount: '10.005', reason: 'x' }, /cents/],
+    ['nothing in any part', { parts: goodsOnly('0'), reason: 'x' }, /more than R0/],
+    ['a negative amount', { parts: goodsOnly('-5'), reason: 'x' }, /like 45\.00/],
+    ['not a number', { parts: goodsOnly('abc'), reason: 'x' }, /like 45\.00/],
+    ['fractions of a cent', { parts: goodsOnly('10.005'), reason: 'x' }, /cents/],
+    ['a part left empty', { parts: { goods: '30', delivery: '0' }, reason: 'x' }, /Flash goodwill part/],
+    ['an amount with no parts (never read as a full refund)', { amount: '30', reason: 'x' }, /how much of the refund is goods/],
   ])('%s: refused before anything is written', async (_l, input, msg) => {
     const calls = setup();
     await expect(RefundService.adminRefund('order-1', { adminId: 'a', ...input })).rejects.toThrow(msg);
@@ -152,8 +158,11 @@ describe('finalizeRefund and admin refunds', () => {
   }
   const base = { id: 'ref-1', order_id: 'order-1', status: 'processing', amount: '30.00', payment_id: 'pay-1', payment_status: 'paid' };
 
-  test('a partial admin refund, once confirmed, leaves the order paid', async () => {
-    const calls = finalizeClient({ ...base, reason: 'admin_partial:One item damaged' });
+  test.each([
+    'admin_partial:goods=30.00,delivery=0.00,goodwill=0.00:One item damaged',
+    'admin_partial:One item damaged', // made before FI-412
+  ])('a partial admin refund, once confirmed, leaves the order paid (%s)', async (reason) => {
+    const calls = finalizeClient({ ...base, reason });
     await RefundService.finalizeRefund('9001', null, 'completed', {});
     expect(calls.some((s) => /UPDATE payment_refunds/.test(s))).toBe(true);
     expect(calls.some((s) => /UPDATE orders/.test(s))).toBe(false);
@@ -197,33 +206,59 @@ describe('the admin panel action (audited in admin_actions)', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  test('a refund is submitted and audited with the amount, kind and reason', async () => {
-    jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({ id: 'ref-1', amount: '30.00', reason: 'admin_partial:Damaged' });
-    const out = await action.handler({ method: 'post', payload: { amount: '30', reason: '  Damaged  ' } }, {}, context);
-    expect(RefundService.adminRefund).toHaveBeenCalledWith('order-1', { amount: '30', reason: 'Damaged', adminId: 'admin-1' });
-    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'order_refund_admin', 'orders', 'order-1',
-      expect.objectContaining({ amount: '30.00', refundId: 'ref-1', kind: 'partial', reason: 'Damaged' }));
-    expect(out.notice.type).toBe('success');
+  test('a part refund is submitted with its three parts, and audited with them as saved', async () => {
+    jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({
+      id: 'ref-1', amount: '30.00', reason: 'admin_partial:goods=20.00,delivery=6.00,goodwill=4.00:Damaged',
+    });
+    const out = await action.handler({
+      method: 'post', payload: { kind: 'part', goods: ' 20 ', delivery: '6', goodwill: '4', reason: '  Damaged  ' },
+    }, {}, context);
+    expect(RefundService.adminRefund).toHaveBeenCalledWith('order-1', {
+      parts: { goods: '20', delivery: '6', goodwill: '4' }, reason: 'Damaged', adminId: 'admin-1',
+    });
+    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'order_refund_admin', 'orders', 'order-1', {
+      refundId: 'ref-1', amount: '30.00', kind: 'partial', reason: 'Damaged', goods: '20.00', delivery: '6.00', goodwill: '4.00',
+    });
+    expect(out.notice).toEqual({
+      type: 'success',
+      message: 'Refund of R30.00 (partial) sent to Paystack: goods R20.00, delivery R6.00, Flash goodwill R4.00. '
+        + 'It shows as completed once Paystack confirms it.',
+    });
   });
 
-  test('an empty amount means a full refund', async () => {
-    jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({ id: 'ref-2', amount: '130.00', reason: 'admin_full:Fraud' });
-    await action.handler({ method: 'post', payload: { amount: '', reason: 'Fraud' } }, {}, context);
-    expect(RefundService.adminRefund).toHaveBeenCalledWith('order-1', { amount: null, reason: 'Fraud', adminId: 'admin-1' });
+  test('a full refund is chosen, never assumed, and has no parts (not even ones typed before choosing it)', async () => {
+    jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({
+      id: 'ref-2', amount: '130.00', reason: 'admin_full:goods=1.00,delivery=1.00,goodwill=1.00:typed by the admin',
+    });
+    await action.handler({ method: 'post', payload: { kind: 'full', goods: '5', reason: 'Fraud' } }, {}, context);
+    expect(RefundService.adminRefund).toHaveBeenCalledWith('order-1', { parts: null, reason: 'Fraud', adminId: 'admin-1' });
+    expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'order_refund_admin', 'orders', 'order-1',
+      { refundId: 'ref-2', amount: '130.00', kind: 'full', reason: 'Fraud' });
+  });
+
+  test.each([
+    ['a page opened before this change, part refund', { amount: '30', reason: 'x' }],
+    ['a page opened before this change, full refund', { amount: '', reason: 'x' }],
+    ['something else', { kind: 'both', reason: 'x' }],
+  ])('%s: refused, and told to choose or reload', async (_l, payload) => {
+    const spy = jest.spyOn(RefundService, 'adminRefund');
+    const out = await action.handler({ method: 'post', payload }, {}, context);
+    expect(spy).not.toHaveBeenCalled();
+    expect(out.notice).toEqual({ type: 'error', message: expect.stringMatching(/Choose a full or a part refund.*reload/) });
   });
 
   test('no reason: refused, nothing submitted', async () => {
     const spy = jest.spyOn(RefundService, 'adminRefund');
-    const out = await action.handler({ method: 'post', payload: { amount: '', reason: ' ' } }, {}, context);
+    const out = await action.handler({ method: 'post', payload: { kind: 'full', reason: ' ' } }, {}, context);
     expect(spy).not.toHaveBeenCalled();
     expect(out.notice.type).toBe('error');
   });
 
   test('a refused refund is audited too, with the reason it failed', async () => {
     jest.spyOn(RefundService, 'adminRefund').mockRejectedValue(new Error("The refund can't be more than R30.00"));
-    const out = await action.handler({ method: 'post', payload: { amount: '99', reason: 'x' } }, {}, context);
+    const out = await action.handler({ method: 'post', payload: { kind: 'part', ...goodsOnly('99'), reason: 'x' } }, {}, context);
     expect(AdminAction.log).toHaveBeenCalledWith('admin-1', 'order_refund_admin_failed', 'orders', 'order-1',
-      expect.objectContaining({ error: "The refund can't be more than R30.00" }));
+      { kind: 'part', ...goodsOnly('99'), reason: 'x', error: "The refund can't be more than R30.00" });
     expect(out.notice.type).toBe('error');
   });
 });
@@ -232,8 +267,8 @@ describe('the admin panel action (audited in admin_actions)', () => {
 describe('review fixes', () => {
   test('an amount that rounds to 0 cents is refused', async () => {
     const calls = setup();
-    await expect(RefundService.adminRefund('order-1', { amount: '0.000000001', reason: 'x', adminId: 'a' }))
-      .rejects.toThrow(/more than R0/);
+    await expect(RefundService.adminRefund('order-1', { parts: goodsOnly('0.000000001'), reason: 'x', adminId: 'a' }))
+      .rejects.toThrow(/rands and cents/);
     expect(calls.some(([s]) => /INSERT INTO payment_refunds/.test(s))).toBe(false);
   });
 

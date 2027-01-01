@@ -45,7 +45,11 @@ Built in #98, on the v44 `feature_switches` table. **The design was approved on 
 Flipping this switch is the moment partner shops become visible to customers. Everything below must be true first; each line says who owns it.
 
 1. **FI-326, the agreement's recovery clause.** A hard gate, and already enforced in code: `services/storeAgreement.js` holds the current version as a **draft**, and a draft satisfies no gate, so no partner shop can be visible until a real version is published. *Founder/legal.*
-2. **FI-412, what a shop owes after a partial refund.** Today a partial refund can record more than the shop received for those goods, and a refunded delivery fee is recorded as owed by the shop. Decided by the founder on 2026-12-31, **not built yet**. It must be merged before the switch goes on, because the shop is told this amount. *One small PR.*
+   - The draft's clause 5 (point 2) still says a shop owes "the item value refunded". The rule that was built (FI-412) is the shop's **share** of the refunded goods: the item value less Flash's commission, and nothing for a delivery or goodwill refund. The published version must say the same.
+2. **What a shop owes after a refund must be right, because the shop is told the amount.** Three parts:
+   - ~~FI-412, what a part refund records~~ **Done (PR #192).**
+   - **FI-415, a refund that fails and is sent again is recorded twice.** Not built yet. *One small PR, next.*
+   - **FI-416, an admin screen to mark a shop's debt as recovered or written off.** Not built yet. Without it, a shop that has paid is told every Monday that it still owes the money. *One small PR.*
 3. **The five gates are the real door, not this switch.** With the switch on, a partner shop is still invisible until all five hold (`services/storeGates.js`). So flipping it does not in itself make any shop visible — which is why the announcement below never tells a shop it is live unless it is.
 4. **Payouts open with it.** The whole `/api/store-payout` router answers `503` while the switch is off, and production's Paystack key is **live**: once the switch is on, a shop owner registering a bank account creates a real subaccount against a real bank account. That is the intended behaviour at that point, and the reason the router is guarded until then.
 

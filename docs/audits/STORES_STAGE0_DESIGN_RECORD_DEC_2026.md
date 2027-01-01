@@ -235,6 +235,17 @@ itself, that is the same admin action. Paystack's written answers on the exact p
 refund cap and settlement timing were asked on 2026-12-27 and are due by **8 January**; the design
 is arranged so those answers change **what an admin does with a row**, never a code path.
 
+**What a part refund owes** (FI-412, founder, 2026-12-31 and 2027-01-01). Only the shop's share of the
+**goods** that were refunded: goods less Flash's commission, at the rate stamped on the order, rounded
+as it was at payment, and never more in all than the shop was paid. A refunded delivery fee and Flash's
+own goodwill owe nothing. An admin making a part refund must fill in all three parts, 0 included; they
+are saved at the front of the refund's `reason` (`admin_partial:goods=100.00,delivery=40.00,goodwill=0.00:…`,
+built and read only by `services/refundParts.js`). What was typed always decides, even when it adds up
+to everything left, so a full refund given as goodwill is never charged to the shop. A return owes the
+share of the goods that came back: on a change of mind that includes the collection fee, because the
+shop has its stock again. A part refund that says neither what it was for nor what the shop keeps is
+never guessed: the customer is refunded and the "work it out by hand" alert goes out.
+
 **THE BOOKKEEPING CAN NEVER UNDO THE REFUND** (founder review, 2026-12-28 --
 FI-384). The recovery row is written in the refund's own transaction, which is
 right, but the first version called it with a swallowed `.catch`. Postgres

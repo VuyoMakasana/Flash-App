@@ -392,10 +392,10 @@ d('Stage 0 PR 7: the split at payment time', () => {
 
     test('a return is recorded as a return', async () => {
       const orderId = await paidPartnerOrder();
-      await RefundService.refundOrderPayment(orderId, ids.user, 'return', 50);
+      await RefundService.refundOrderPayment(orderId, ids.user, 'return', 50, { returnedGoods: 50 });
       const rows = await recoveries(orderId);
       expect(rows[0].cause).toBe('return');
-      expect(parseFloat(rows[0].amount)).toBe(50);   // capped by what was refunded
+      expect(parseFloat(rows[0].amount)).toBe(45);   // FI-412: what the store was paid for R50 of goods
     });
 
     test('a FLASH-OWNED order records nothing: nothing settled anywhere but Flash', async () => {

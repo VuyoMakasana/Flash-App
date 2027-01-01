@@ -4,6 +4,46 @@ Newest first. One entry per merged or open piece of work: date, branch/PR, what 
 
 ---
 
+## 2027-01-01 — What a shop owes after a part refund (`fix/fi412-part-refund-owed`)
+
+**Closes FI-412 and FI-414. Records FI-415, FI-416 and FI-417. No migration, no dependency, no env var, no app or portal change, `partner_stores` stays false, nothing on production.**
+
+### What changed
+
+- **The admin Refund page asks what a part refund is for.** The admin chooses full or part. A part refund has three required boxes: goods, delivery, and Flash goodwill. The server checks all of it again.
+- **A shop now owes only its share of the goods part**, at the commission rate stamped on the order. Delivery and goodwill owe nothing.
+- **Returns say what they are made of** from their own saved figures, and are now recorded with the cause `return`.
+- **A retried cancellation refund remembers the 10% the shop keeps** (FI-414).
+
+| Goods R348, delivery R40, 10% commission: the shop was paid R313.20 | Recorded before | Recorded now |
+|---|---|---|
+| R40 delivery | R40.00 | nothing |
+| R100 goods | R100.00 | R90.00 |
+| R50 goodwill | R50.00 | nothing |
+| R100 goods + R40 delivery | R140.00 | R90.00 |
+| Full refund | R313.20 | R313.20 |
+| Change of mind, all goods back (R60 collection fee) | R288.00 | R313.20 |
+| Wrong item: R100 goods + R40 delivery | R140.00 | R90.00 |
+| Cancelled after the shop prepared it, refund sent once | R278.40 | R278.40 |
+| The same, after one failed try | R313.20 | R278.40 |
+
+### Decisions worth remembering
+
+- **What was typed always decides.** A goodwill refund of everything left is stored as a full refund, so the order is closed as before, but the shop owes nothing. The plan had missed this case; it would have charged the shop in full.
+- **A later full refund still tops up to the whole share**, goodwill before it or not: full refunds work as they did.
+- **The parts have limits too:** no more for goods, or delivery, than was paid for it. When that can't be known (an earlier cancellation, or a refund from before this change), only the total is checked, so an honest refund is never blocked.
+- **A page left open from before the deploy is refused**, with a message to reload. Its bare amount would otherwise have become a full refund.
+- **One file more than the plan listed:** `services/refundParts.js`, so that the saved text is built and read in one place.
+
+### Evidence
+
+- **Before this code:** backend 3459 of 3488, portal 293 of 293. The 29 backend failures have one cause, this computer being slow to start: `unpaidStockHold` (28 tests) ran out of its 30-second setup time and left its test shop behind, and one test in `partnerStoresMigration` then counted that shop. Both files passed when run again.
+- **With it:** backend **3576 of 3576**, portal **293 of 293**. That is 88 new backend tests.
+- **Every "recorded now" amount is checked against a real local Postgres**, in `tests/integration/partRefundOwed.test.js`. The "before" amounts come from running the old rule on the same order. The order is paid through the same code that handles a real Paystack payment; Paystack itself is a mock.
+- **Mutation checks:** 28 of 28 caught, each file restored byte for byte. The first round caught 27. The one that got through showed that a return made under the old returns flow was not tested on a partner order, so that test was added.
+- **The Refund page was filled in for real**, in headless Edge against the real admin panel, the local database and a fake Paystack: a missing part, a double click, three refused refunds, a full refund of the rest, everything back as goodwill, and Flash's own shop. 21 of 21 checks passed.
+- **Not tested:** a real Paystack refund with the longer merchant note.
+
 ## 2027-01-01 — Stage 0 PR 14: the Monday shop email, a way to reach Flash, and the launch announcement (`feat/store-weekly-email`)
 
 **Closes FI-404. Records FI-413. Records the founder's decisions on FI-411 and FI-412. No migration, no dependency, no env var, no customer- or driver-app change, `partner_stores` stays false, nothing on production.**

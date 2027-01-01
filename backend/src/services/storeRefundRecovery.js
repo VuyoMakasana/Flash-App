@@ -31,6 +31,13 @@
  * unanswered questions change only what an admin does, never a code path.
  *
  * The customer is always refunded in full and at once, whatever this records.
+ *
+ * WHAT A SHOP OWES FOR A PART REFUND (FI-412, founder, 2026-12-31): only what
+ * it actually received for the goods refunded, which is the goods less Flash's
+ * commission at the rate stamped on the order. Nothing for a delivery fee, and
+ * nothing for Flash's own goodwill (founder, 2027-01-01): the shop never had
+ * that money. The first version recorded the whole of a part refund against
+ * the shop, because nothing told it what the refund was for.
  */
 
 const toCents = (value) => Math.round((parseFloat(value) || 0) * 100);
@@ -71,6 +78,33 @@ function storePartOfRefundCents({ refundC, storeShareC, storeKeepsC = 0, already
 }
 
 /**
+ * The store's part of some GOODS, in cents: what it was paid for them (FI-412).
+ *
+ * The commission is rounded exactly as storeSplitService rounded it at payment
+ * (one Math.round on whole cents), so refunding all the goods comes to exactly
+ * the share the store received. Capped like the function above, so several part
+ * refunds can never add up to more than that share.
+ *
+ * NOT capped at the refund itself, on purpose: on a change-of-mind return the
+ * customer pays for the collection out of the refund, so less cash goes back
+ * than the goods are worth, but the store has all of those goods again and
+ * owes its full share of them (founder, 2027-01-01).
+ */
+function storePartOfGoodsCents({ goodsC, rate, storeShareC, alreadyOwedC = 0 }) {
+  const paidForGoodsC = goodsC - Math.round(goodsC * rate);
+  return Math.max(0, Math.min(paidForGoodsC, storeShareC - alreadyOwedC));
+}
+
+/** The commission rate stamped on the order at payment. Never a default. */
+async function stampedRate(client, orderId) {
+  const result = await client.query('SELECT commission_rate_applied FROM orders WHERE id = $1', [orderId]);
+  const raw = result.rows[0] ? result.rows[0].commission_rate_applied : null;
+  const rate = raw == null ? NaN : Number(raw);
+  if (!(rate >= 0 && rate <= 1)) throw new Error('the order has no commission rate stamped on it');
+  return rate;
+}
+
+/**
  * Record what the store's part of this refund is, if anything.
  *
  * Called INSIDE the refund's own transaction, so the record cannot be lost
@@ -82,11 +116,18 @@ function storePartOfRefundCents({ refundC, storeShareC, storeKeepsC = 0, already
  * anywhere but Flash), for a payment with no recorded split, or when the
  * computed part is zero.
  *
+ * A refund of less than everything must say what it was for, in one of two
+ * ways, and this THROWS when it says neither (recordOwedSafely turns that into
+ * the "work it out by hand" alert; the customer's refund is not affected):
+ *   goods       rands of goods refunded, or returned to the store. 0 is an
+ *               answer: a delivery or goodwill refund records nothing.
+ *   storeKeeps  a cancellation, where the Terms already fix what it keeps.
+ *
  * @returns {Promise<{recorded: boolean, amountC: number, cause?: string}>}
  */
 async function recordOwed(client, {
   orderId, paymentId, refundAmount, reason, partial = false,
-  storeKeeps = 0, paystackRefundId = null,
+  storeKeeps = null, goods = null, paystackRefundId = null,
 }) {
   const paymentRow = await client.query(
     'SELECT order_id, metadata FROM payments WHERE id = $1',
@@ -122,12 +163,25 @@ async function recordOwed(client, {
     [orderId],
   );
 
-  const amountC = storePartOfRefundCents({
-    refundC: toCents(refundAmount),
-    storeShareC: settledC,
-    storeKeepsC: toCents(storeKeeps),
-    alreadyOwedC: toCents(alreadyOwed.rows[0]?.total ?? 0),
-  });
+  const alreadyOwedC = toCents(alreadyOwed.rows[0]?.total ?? 0);
+
+  let amountC;
+  if (goods != null) {
+    const goodsC = toCents(goods);
+    if (goodsC <= 0) return { recorded: false, amountC: 0 };
+    amountC = storePartOfGoodsCents({
+      goodsC, rate: await stampedRate(client, orderId), storeShareC: settledC, alreadyOwedC,
+    });
+  } else if (partial && storeKeeps == null) {
+    throw new Error('this part refund does not say how much of it was goods');
+  } else {
+    amountC = storePartOfRefundCents({
+      refundC: toCents(refundAmount),
+      storeShareC: settledC,
+      storeKeepsC: toCents(storeKeeps),
+      alreadyOwedC,
+    });
+  }
   if (amountC <= 0) return { recorded: false, amountC: 0 };
 
   const cause = causeFor(reason, { partial });
@@ -192,4 +246,6 @@ async function recordOwedSafely(client, args) {
   }
 }
 
-module.exports = { recordOwed, recordOwedSafely, storePartOfRefundCents, causeFor };
+module.exports = {
+  recordOwed, recordOwedSafely, storePartOfRefundCents, storePartOfGoodsCents, causeFor,
+};
