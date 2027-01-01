@@ -101,6 +101,19 @@ function refundAmountFor({ type, resolution, itemsSubtotal, deliveryFee, collect
   return 0;
 }
 
+// The other way round (FI-412): what a saved refund amount is made of, and the
+// value of the goods that came back. A partner shop owes its share of those
+// goods, the collection fee included (founder, 2027-01-01): the fee pays for
+// Flash's trip, and the shop has its stock again.
+function refundPartsFor({ type, refundAmount, collectionFee, deliveryFee }) {
+  const delivery = type === 'change_of_mind' ? 0 : round2(Number(deliveryFee) || 0);
+  const goods = round2((Number(refundAmount) || 0) - delivery);
+  return {
+    parts: { goods: goods.toFixed(2), delivery: delivery.toFixed(2), goodwill: '0.00' },
+    returnedGoods: round2(goods + (Number(collectionFee) || 0)),
+  };
+}
+
 function resolutionAllowed(type, resolution) {
   return (RESOLUTIONS_BY_TYPE[type] || []).includes(resolution);
 }
@@ -114,5 +127,6 @@ module.exports = {
   eligibility,
   collectionFeeFor,
   refundAmountFor,
+  refundPartsFor,
   resolutionAllowed,
 };

@@ -54,7 +54,7 @@ describe('reconcileMissingRefunds — split-aware retry amount (§2.9)', () => {
     db.query = jest.fn().mockResolvedValue({
       rows: [{
         id: 'order-2', user_id: 'user-2', refund_mode: 'pre_pickup_split',
-        customer_item_refund: '85.00', delivery_fee_refunded: '30.00',
+        customer_item_refund: '85.00', delivery_fee_refunded: '30.00', store_amount: '10.00',
       }],
     });
     RefundService.refundOrderPayment.mockResolvedValue({ status: 'processing' });
@@ -62,7 +62,7 @@ describe('reconcileMissingRefunds — split-aware retry amount (§2.9)', () => {
     await reconcileMissingRefunds();
 
     // 85 + 30 = 115, NOT the full original payment.
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-2', 'user-2', 'reconciliation_retry', 115, { manual: false });
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-2', 'user-2', 'reconciliation_retry', 115, { manual: false, storeKeeps: 10 }); // FI-414
   });
 
   test('store_arrival_split mode: also retries with the stored partial amount', async () => {
@@ -76,7 +76,7 @@ describe('reconcileMissingRefunds — split-aware retry amount (§2.9)', () => {
 
     await reconcileMissingRefunds();
 
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-3', 'user-3', 'reconciliation_retry', 122, { manual: false });
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith('order-3', 'user-3', 'reconciliation_retry', 122, { manual: false, storeKeeps: 0 });
   });
 
   test('skips a split order whose customer share is genuinely zero (nothing was ever meant to be refunded)', async () => {

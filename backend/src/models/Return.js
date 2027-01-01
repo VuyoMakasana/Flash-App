@@ -371,6 +371,8 @@ class Return extends BaseModel {
       ret.user_id,
       "return_refund",
       parseFloat(ret.refund_amount),
+      // FI-412: the goods that came back are worth the refund plus the fee.
+      { returnedGoods: parseFloat(ret.refund_amount) + parseFloat(ret.fee_amount || 0) },
     );
 
     await this.query(
@@ -596,10 +598,12 @@ class Return extends BaseModel {
       throw clientError("The new returns policy isn't active yet (migration v46).", 409);
     }
 
+    let deliveryFee = null;
     const claimed = await this.transaction(async (client) => {
       const r = await client.query(
-        `SELECT rr.*, ro.status AS return_order_status
+        `SELECT rr.*, ro.status AS return_order_status, o.delivery_fee AS order_delivery_fee
          FROM return_requests rr
+         JOIN orders o ON o.id = rr.order_id
          LEFT JOIN orders ro ON ro.id = rr.return_order_id
          WHERE rr.id = $1
          FOR UPDATE OF rr`,
@@ -607,6 +611,7 @@ class Return extends BaseModel {
       );
       if (!r.rows.length) throw clientError("Return not found", 404);
       const ret = r.rows[0];
+      deliveryFee = ret.order_delivery_fee;
       if (!ret.return_type) {
         throw clientError("This return was made under the old flow; use Finalize refund or Reject.", 409);
       }
@@ -650,7 +655,13 @@ class Return extends BaseModel {
     let refund;
     try {
       refund = await RefundService.adminRefund(claimed.order_id, {
-        amount: String(claimed.refund_amount),
+        // FI-412: how much of it is goods, from the return's own figures.
+        ...policy.refundPartsFor({
+          type: claimed.return_type,
+          refundAmount: claimed.refund_amount,
+          collectionFee: claimed.fee_amount,
+          deliveryFee,
+        }),
         reason: `Return (${claimed.return_type}) approved after inspection${text ? `: ${text}` : ""}`,
         adminId,
       });

@@ -370,7 +370,7 @@ function setupDecision(ret) {
 }
 const base = {
   id: 'ret-1', order_id: ORDER, user_id: USER, status: 'approved', return_order_status: 'completed',
-  return_type: 'damaged', resolution: 'refund', refund_amount: '240.00',
+  return_type: 'damaged', resolution: 'refund', refund_amount: '240.00', fee_amount: '0.00', order_delivery_fee: '90.00',
 };
 
 describe('Return.decideAfterInspection', () => {
@@ -382,8 +382,18 @@ describe('Return.decideAfterInspection', () => {
     const r = await Return.decideAfterInspection('ret-1', { decision: 'approve', notes: 'Torn seam confirmed', adminId: 'admin-1' });
     expect(calls.find(([s]) => /FROM return_requests rr/.test(s))[0]).toMatch(/FOR UPDATE OF rr/);
     expect(calls.find(([s]) => /UPDATE return_requests/.test(s))[1][1]).toBe('refunding');
-    expect(spy).toHaveBeenCalledWith(ORDER, { amount: '240.00', reason: 'Return (damaged) approved after inspection: Torn seam confirmed', adminId: 'admin-1' });
+    expect(spy).toHaveBeenCalledWith(ORDER, {
+      parts: { goods: '150.00', delivery: '90.00', goodwill: '0.00' }, returnedGoods: 150, // FI-412
+      reason: 'Return (damaged) approved after inspection: Torn seam confirmed', adminId: 'admin-1',
+    });
     expect(r.status).toBe('refunded');
+  });
+
+  test('FI-412: a change of mind says all the goods came back, the collection fee included', async () => {
+    setupDecision({ ...base, return_type: 'change_of_mind', refund_amount: '210.00', fee_amount: '90.00' });
+    const spy = jest.spyOn(RefundService, 'adminRefund').mockResolvedValue({ id: 'pr-1' });
+    await Return.decideAfterInspection('ret-1', { decision: 'approve', adminId: 'a' });
+    expect(spy.mock.calls[0][1]).toMatchObject({ parts: { goods: '210.00', delivery: '0.00', goodwill: '0.00' }, returnedGoods: 300 });
   });
 
   test.each([

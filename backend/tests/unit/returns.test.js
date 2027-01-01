@@ -242,7 +242,7 @@ describe('Return.finalizeRefund', () => {
   test('finalizes the refund with the pre-computed fee-netted amount once delivered', async () => {
     pool.query = jest.fn()
       .mockResolvedValueOnce({
-        rows: [{ id: RETURN_ID, status: 'approved', return_order_status: 'completed', order_id: ORDER_ID, user_id: USER_ID, refund_amount: '280.00' }],
+        rows: [{ id: RETURN_ID, status: 'approved', return_order_status: 'completed', order_id: ORDER_ID, user_id: USER_ID, refund_amount: '280.00', fee_amount: '100.00' }],
       })
       .mockResolvedValueOnce({ rows: [{ id: RETURN_ID, status: 'refunded' }] });
 
@@ -250,7 +250,7 @@ describe('Return.finalizeRefund', () => {
 
     const result = await Return.finalizeRefund(RETURN_ID, 'admin-uuid');
 
-    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith(ORDER_ID, USER_ID, 'return_refund', 280);
+    expect(RefundService.refundOrderPayment).toHaveBeenCalledWith(ORDER_ID, USER_ID, 'return_refund', 280, { returnedGoods: 380 });
     expect(result.status).toBe('refunded');
   });
 

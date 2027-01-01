@@ -1,6 +1,8 @@
 const db = require("../config/database");
 const paystackService = require("./paystackService");
 const StoreRefundRecovery = require("./storeRefundRecovery");
+// FI-412: what a part refund was for, and how that is saved on the refund.
+const refundParts = require("./refundParts");
 const { sendPaymentAlertEmail } = require("./emailService");
 // FI-382: Paystack's refund payloads carry the customer's name, email and
 // phone. Only a whitelist of them is ever stored.
@@ -205,7 +207,7 @@ class RefundService {
         lines: [
           `Order: ${orderId}`,
           `Refund: ${refundId}`,
-          `Database said: ${error}`,
+          `What went wrong: ${error}`,
           'The customer IS refunded. What is missing is the row saying how much'
           + " of it was the store's share, so it has to be worked out by hand.",
         ],
@@ -321,6 +323,11 @@ class RefundService {
   //
   // options.manual (Step 1, #102): an admin's manual retry. Automatic callers
   // stop after MAX_AUTOMATIC_REFUND_ATTEMPTS failures; a manual retry doesn't.
+  //
+  // FI-412: a refund of less than everything also says what it means for a
+  // partner shop, because the amount alone can't. One of:
+  //   options.storeKeeps     a cancellation: what the Terms let the shop keep.
+  //   options.returnedGoods  a return: the value of the goods that came back.
   static async refundOrderPayment(orderId, userId, reason = "customer_cancellation", overrideAmount = null, options = {}) {
     const client = await db.connect();
     let refundRow;
@@ -482,7 +489,8 @@ class RefundService {
         refundAmount,
         reason,
         partial: overrideAmount != null,
-        storeKeeps: options.storeKeeps || 0,
+        storeKeeps: options.storeKeeps ?? null,
+        goods: options.returnedGoods ?? null,
       });
 
       refundRow = createRefund.rows[0];
@@ -605,7 +613,7 @@ class RefundService {
   }
 
   // PR G1 (#106), audit H7: an admin refunds a delivered or cancelled card
-  // order, in full (amount null: everything still left) or in part, with a
+  // order, in full (no parts: everything still left) or in part, with a
   // typed reason. Every attempt is a payment_refunds row; a failure counts
   // for the 3-failure alert. Safety:
   //   - never more than what's left of what was paid (completed refunds on
@@ -616,24 +624,25 @@ class RefundService {
   // A refund that leaves money unrefunded is recorded as 'admin_partial:' and
   // never changes the order's payment_status; one that clears the balance is
   // 'admin_full:' and behaves like every other full refund.
-  static async adminRefund(orderId, { amount = null, reason, adminId } = {}) {
+  //
+  // FI-412: a part refund gives its `parts` (goods, delivery, goodwill; all
+  // three, 0 if none), saved at the front of the reason (refundParts.js). What
+  // the parts say always decides what a partner shop owes, even when they add
+  // up to everything left: a full refund typed as goodwill is still Flash's.
+  //
+  // `returnedGoods` (a return, from Return.decideAfterInspection): the value
+  // of the goods that came back. Its parts come from the return's own saved
+  // figures, so only the total is checked, as before.
+  static async adminRefund(orderId, { parts = null, amount = null, returnedGoods = null, reason, adminId } = {}) {
     const typedReason = String(reason ?? "").trim();
     if (!typedReason) throw new Error("Type a reason for the refund");
     if (typedReason.length > 500) throw new Error("Keep the reason under 500 characters");
-
-    let requestedCents = null;
-    if (amount !== null && amount !== undefined && String(amount).trim() !== "") {
-      const text = String(amount).trim();
-      const value = Number(text);
-      if (!Number.isFinite(value) || value <= 0) throw new Error("The refund must be more than R0");
-      if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) {
-        throw new Error("The refund amount can only have rands and cents");
-      }
-      requestedCents = Math.round(value * 100);
-      // Found in review: a tiny positive amount (e.g. 0.000000001) passed the
-      // checks above but rounds to 0 cents.
-      if (requestedCents < 1) throw new Error("The refund must be more than R0");
+    // A bare amount was how a part refund used to be asked for. Refused, never
+    // ignored: ignoring it would turn that part refund into a full one.
+    if (!parts && amount !== null) {
+      throw new Error("Say how much of the refund is goods, delivery and Flash goodwill");
     }
+    const split = parts ? refundParts.fromTyped(parts) : null;
 
     const client = await db.connect();
     let refundRow;
@@ -645,6 +654,7 @@ class RefundService {
       await client.query("BEGIN");
       const o = await client.query(
         `SELECT id, user_id, status, payment_method, payment_status,
+                subtotal, delivery_fee, premium_discount_applied,
                 (updated_at > NOW() - INTERVAL '5 minutes') AS changed_recently
          FROM orders WHERE id = $1 FOR UPDATE`,
         [orderId],
@@ -707,7 +717,7 @@ class RefundService {
       const leftCents = paidCents - refundedCents;
       if (leftCents <= 0) throw new Error("This order has already been refunded in full");
 
-      const cents = requestedCents === null ? leftCents : requestedCents;
+      const cents = split ? split.totalC : leftCents;
       if (cents > leftCents) {
         throw new Error(
           `The refund can't be more than R${(leftCents / 100).toFixed(2)} `
@@ -715,13 +725,23 @@ class RefundService {
         );
       }
       isFull = cents === leftCents;
+      if (split && returnedGoods === null) {
+        const earlier = await client.query(
+          `SELECT reason FROM payment_refunds WHERE payment_id = $1 AND status = 'completed'`,
+          [payment.id],
+        );
+        refundParts.assertWithinPaid(split, {
+          order: orderRow, paidC: paidCents, earlierReasons: earlier.rows.map((r) => r.reason),
+        });
+      }
+      const kind = isFull ? "admin_full" : "admin_partial";
 
       const created = await client.query(
         `INSERT INTO payment_refunds (order_id, user_id, payment_id, amount, provider, status, reason)
          VALUES ($1, $2, $3, $4, $5, 'processing', $6)
          RETURNING *`,
         [orderId, orderRow.user_id, payment.id, cents / 100, payment.provider,
-          `${isFull ? "admin_full" : "admin_partial"}:${typedReason}`],
+          split ? refundParts.toSaved(kind, split, typedReason) : `${kind}:${typedReason}`],
       );
 
       // Partner stores, founder review of PR 7 (2026-12-28). An admin refund
@@ -730,13 +750,15 @@ class RefundService {
       // this an admin refund on a partner order recorded nothing owed at all.
       // The admin's typed reason is NOT passed as the cause -- `causeFor` would
       // read words out of free text -- so the cause comes from whether this
-      // refund clears the balance, which is what `isFull` already decided.
+      // refund clears the balance, which is what `isFull` already decided, or
+      // from it being a return, which the return itself says.
       recovery = await StoreRefundRecovery.recordOwedSafely(client, {
         orderId,
         paymentId: payment.id,
         refundAmount: cents / 100,
-        reason: isFull ? 'admin_full' : 'admin_partial',
+        reason: returnedGoods === null ? kind : 'return',
         partial: !isFull,
+        goods: returnedGoods ?? (split ? split.goodsC / 100 : null),
       });
 
       refundRow = created.rows[0];

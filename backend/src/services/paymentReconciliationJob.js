@@ -369,10 +369,10 @@ async function reconcileStuckRefunds() {
 // The latest cancellation record for each order decides how much goes back:
 // the full payment, or only the customer's share of a split cancellation.
 const CANCELLED_ORDER_REFUND_SQL = `
-  SELECT o.id, o.user_id, oc.refund_mode, oc.customer_item_refund, oc.delivery_fee_refunded
+  SELECT o.id, o.user_id, oc.refund_mode, oc.customer_item_refund, oc.delivery_fee_refunded, oc.store_amount
   FROM orders o
   LEFT JOIN LATERAL (
-    SELECT refund_mode, customer_item_refund, delivery_fee_refunded
+    SELECT refund_mode, customer_item_refund, delivery_fee_refunded, store_amount
     FROM order_cancellations
     WHERE order_id = o.id
     ORDER BY created_at DESC
@@ -411,13 +411,17 @@ function cancelledOrderRetryPlan(order) {
   // at all -- cancelOrder itself only calls refundOrderPayment when
   // split.totalCustomerRefund > 0. Nothing to retry here.
   if (!(overrideAmount > 0)) return { retry: false };
-  return { retry: true, overrideAmount };
+  // FI-414: what the shop keeps by the Terms, as the first attempt had it
+  // (orderController.cancelOrder). Without it, a retry on a partner order
+  // recorded the shop's own 10% as owed back to Flash.
+  return { retry: true, overrideAmount, storeKeeps: parseFloat(order.store_amount || 0) };
 }
 
 async function retryCancelledOrderRefund(order, { manual = false, reason = "reconciliation_retry" } = {}) {
   const plan = cancelledOrderRetryPlan(order);
   if (!plan.retry) return null;
-  return RefundService.refundOrderPayment(order.id, order.user_id, reason, plan.overrideAmount, { manual });
+  const options = plan.storeKeeps == null ? { manual } : { manual, storeKeeps: plan.storeKeeps };
+  return RefundService.refundOrderPayment(order.id, order.user_id, reason, plan.overrideAmount, options);
 }
 
 // Admin "Retry refund" (Step 1, #102): one order, past the automatic cap.

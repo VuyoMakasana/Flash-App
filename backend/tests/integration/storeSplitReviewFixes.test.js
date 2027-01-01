@@ -339,11 +339,11 @@ d('PR 7 review fixes, against a real Postgres', () => {
       await applyOrderCharge(charge(orderId, 19000));
       await pool.query("UPDATE orders SET status = 'delivered' WHERE id = $1", [orderId]);
 
-      await RefundService.adminRefund(orderId, { amount: '50.00', reason: 'One item', adminId: 'admin-1' });
+      await RefundService.adminRefund(orderId, { parts: { goods: '50.00', delivery: '0', goodwill: '0' }, reason: 'One item', adminId: 'admin-1' });
 
       const rec = await recoveries(orderId);
       expect(rec).toHaveLength(1);
-      expect(parseFloat(rec[0].amount)).toBe(50);
+      expect(parseFloat(rec[0].amount)).toBe(45);   // FI-412: R50 of goods less 10%
       expect(rec[0].cause).toBe('partial_refund');
     });
 

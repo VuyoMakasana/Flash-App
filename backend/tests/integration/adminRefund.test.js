@@ -80,23 +80,23 @@ d('PR G1: admin full and partial refunds (real database)', () => {
     const id = await deliveredOrderPaid('130.00');
 
     // 1. Partial R30: recorded, the order stays paid, even once Paystack confirms.
-    const first = await RefundService.adminRefund(id, { amount: '30', reason: 'One item damaged', adminId: 'admin-1' });
-    expect(first.reason).toBe('admin_partial:One item damaged');
+    const first = await RefundService.adminRefund(id, { parts: { goods: '25', delivery: '5', goodwill: '0' }, reason: 'One item damaged', adminId: 'admin-1' });
+    expect(first.reason).toBe('admin_partial:goods=25.00,delivery=5.00,goodwill=0.00:One item damaged');
     expect(parseFloat(first.amount)).toBe(30);
     expect((await order(id)).payment_status).toBe('paid');
 
     // While it's in flight, a second refund is refused (no double refund).
-    await expect(RefundService.adminRefund(id, { amount: '10', reason: 'again', adminId: 'admin-1' }))
+    await expect(RefundService.adminRefund(id, { parts: { goods: '10', delivery: '0', goodwill: '0' }, reason: 'again', adminId: 'admin-1' }))
       .rejects.toThrow(/still being processed/);
 
     await RefundService.finalizeRefund(first.refund_reference, null, 'completed', {});
     expect((await order(id)).payment_status).toBe('paid');
 
     // 2. More than what's left (R100) is refused.
-    await expect(RefundService.adminRefund(id, { amount: '100.01', reason: 'too much', adminId: 'admin-1' }))
+    await expect(RefundService.adminRefund(id, { parts: { goods: '75', delivery: '25', goodwill: '0.01' }, reason: 'too much', adminId: 'admin-1' }))
       .rejects.toThrow(/can't be more than R100\.00 \(what's left of the R130\.00 paid\)/);
 
-    // 3. The rest (empty amount = everything left): a full refund, the order moves on.
+    // 3. The rest (no parts = everything left): a full refund, the order moves on.
     const second = await RefundService.adminRefund(id, { reason: 'Customer goodwill', adminId: 'admin-1' });
     expect(second.reason).toBe('admin_full:Customer goodwill');
     expect(parseFloat(second.amount)).toBe(100);
